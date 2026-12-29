@@ -1,0 +1,47 @@
+"""Check experiment arithmetic on non-Apple CI, including negative controls."""
+
+import tempfile
+from pathlib import Path
+from unittest import TestCase
+
+from benchmarks.agent_replay import analyze, table
+from scripts.measure_tools import verify_pair
+
+
+class AgentResultsTests(TestCase):
+    def test_replay(self):
+        a = analyze()
+        self.assertEqual(
+            [a["tools"][m]["aggregate_tps"] for m in ("base1", "mtp3", "df5")], [16.38, 24.47, 25.03]
+        )
+        self.assertTrue(all(h["desired_action"] == 4 for h in a["tools"].values()))
+        self.assertEqual(a["boundaries"][1]["new_per_lap"], [9802, 9802])
+        self.assertEqual(a["boundaries"][0]["new_per_lap"], [12767, 12767])
+        self.assertEqual(a["kv_mib"][4], [72, 135, 198])
+        self.assertEqual(a["kv_mib"][16], [256, 480, 704])
+        self.assertEqual(a["handoff"]["none"]["completed"], 3)
+        self.assertEqual(a["handoff"]["adaptive"]["completed"], 4)
+        self.assertEqual(a["handoff"]["4b-rescue"]["completed"], 1)
+        self.assertEqual(a["forks_passed"], 3)
+        self.assertFalse(a["client"]["stress"]["exact"])
+        self.assertEqual(a["client"]["stress"]["cap_hits"], 1)
+        self.assertEqual(a["disk"]["27b"]["restored"], 1853)
+        self.assertFalse(a["disk"]["27b"]["stable"])
+
+    def test_invalid_counters_rejected(self):
+        with tempfile.TemporaryDirectory() as d:
+            for entries in ("1,13,13", "1,12,-1", "1,10,9\n1,10,9"):
+                (Path(d) / "trace.csv").write_text("case,input,reused\n" + entries)
+                with self.assertRaises(ValueError):
+                    table("trace", "case", Path(d))
+
+    def test_head_comparison_requires_identical_target(self):
+        from dataclasses import replace
+
+        from .support import HYBRID
+
+        alt = replace(HYBRID, draft_kind="dflash")
+        verify_pair(HYBRID, alt)
+        for invalid in (HYBRID, replace(alt, path=Path("/different"))):
+            with self.assertRaises(ValueError):
+                verify_pair(HYBRID, invalid)

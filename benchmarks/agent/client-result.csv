@@ -1,0 +1,3 @@
+variant,exit,wall_s,cuts,passed,exact,contains_ticket,peak_pressure,swap_mib
+stress,0,213.111,2,4,0,1,1,0
+normal,0,109.126,0,4,1,1,1,0

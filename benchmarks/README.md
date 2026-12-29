@@ -1,5 +1,7 @@
 # Reproducing the 4B prefix benchmark
 
+For tool-use throughput, client compaction, multi-project KV reuse and restart probes, see the [27B agent experiments](agent27.md). Recheck the counters without weights with `python3 -m benchmarks.agent_replay`.
+
 [Project](../README.md) · [中文验收记录](../docs/verification.md) · [Measurements](m4-max-qwen3-4b.csv) · [Configuration](config.json) · [Benchmark code](../atelier_mlx/bench.py)
 
 The question is narrow. How much engine time does a resident 4-bit Qwen3 4B save when 2,184 or more of 2,198 input positions can be reused? The two paths use **the same engine and model**. The control clears the prompt state before processing the same request.
