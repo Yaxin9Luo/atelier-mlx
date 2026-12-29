@@ -50,17 +50,17 @@ def compatible(old_ids, ids, old_images, new_images):
     return n
 
 
-def attention_format(state, bits):
+def attention_format(state, bits, group=64):
     """Select storage once, before writing the first token. Leave GDN intact."""
     if bits == 16:
         return state
-    if bits not in (4, 8):
+    if bits not in (4, 8) or group not in (32, 64):
         raise ValueError("Unsupported attention precision")
     for i, layer in enumerate(state):
         if hasattr(layer, "offset"):
             if layer.offset or layer.keys is not None:
                 raise ValueError("Cannot convert live attention state")
-            state[i] = layer.to_quantized(group_size=64, bits=bits)
+            state[i] = layer.to_quantized(group_size=group, bits=bits)
     return state
 
 

@@ -15,14 +15,14 @@ def compact_at(context, cap):
 
 def estimate(spec, plan):
     fixed = spec.snapshot_bytes if spec.vision else 0
-    return layouts_for(spec.kv_bytes, fixed, plan.context, plan.output, plan.hot_mib)
+    return layouts_for(spec.kv_bytes, fixed, plan.context, plan.output, plan.hot_mib, plan.kv_group)
 
 
-def layouts_for(native, fixed, context, output, hot_mib):
+def layouts_for(native, fixed, context, output, hot_mib, group=64):
     rows = ((context + PAGE_ROWS - 1) // PAGE_ROWS) * PAGE_ROWS
     layouts = []
     for bits in (16, 8, 4):
-        stride = attention_stride(native, bits)
+        stride = attention_stride(native, bits, group)
         # Budget for a single parked entry with just one exact GDN copy.
         # Valid boundaries and other entries can only reduce usable positions.
         parked = 0
@@ -46,6 +46,7 @@ def layouts_for(native, fixed, context, output, hot_mib):
         prompt_limit=context - output,
         page_rows=PAGE_ROWS,
         snapshot_bytes=fixed,
+        group=group,
         layouts=layouts,
     )
 
@@ -73,7 +74,8 @@ def describe(spec, plan, budget):
             "",
             f"* Selected precision {plan.kv_bits} bits. Idle pool {plan.hot_mib} MiB. "
             f"One GDN snapshot {cost}.",
-            "Idle estimate assumes one free pool and a matching checkpoint. Packed KV is lossy.",
+            "Idle estimate assumes one free pool and a matching checkpoint.",
+            f"Packed KV uses groups of {plan.kv_group} and is lossy.",
             "The KV target adds one page. Excludes GDN, weights, images, drafts and workspace.",
             "This is a capacity estimate. No weights loaded.",
         ]

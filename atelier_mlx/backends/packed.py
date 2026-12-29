@@ -50,8 +50,8 @@ KEYS = r"""
         for (uint b = 0; b < 8; ++b) {
             k[b] = float(((b < 4 ? lo : hi) >> ((b % 4)*B)) & ((1 << B)-1));
         }
-        float mul = float(scale[g*scale_strides[1] + r*scale_strides[2] + (lane/8)*scale_strides[3]]);
-        float add = float(bias[g*bias_strides[1] + r*bias_strides[2] + (lane/8)*bias_strides[3]]);
+        float mul = float(scale[g*scale_strides[1] + r*scale_strides[2] + (i/G)*scale_strides[3]]);
+        float add = float(bias[g*bias_strides[1] + r*bias_strides[2] + (i/G)*bias_strides[3]]);
         #pragma clang loop unroll(full)
         for (uint j = 0; j < 6; ++j) {
             float y = 0;
@@ -84,7 +84,7 @@ def _kernel():
     )
 
 
-def key_scores(scaled, keys, bits):
+def key_scores(scaled, keys, bits, group=64):
     """Validated inputs only. Preserve MLX's rounding of Q before the dot."""
     import mlx.core as mx
 
@@ -92,11 +92,11 @@ def key_scores(scaled, keys, bits):
     n = keys[0].shape[2]
     if dim == 128:
         return mx.quantized_matmul(
-            scaled.reshape(1, 8, 4, dim), *keys, transpose=True, group_size=64, bits=bits
+            scaled.reshape(1, 8, 4, dim), *keys, transpose=True, group_size=group, bits=bits
         ).reshape(1, 32, 1, n)
     return _kernel()(
         inputs=[scaled, *keys],
-        template=[("T", scaled.dtype), ("B", bits)],
+        template=[("T", scaled.dtype), ("B", bits), ("G", group)],
         grid=(32 * ((n + 3) // 4), 4, 1),
         threadgroup=(128, 1, 1),
         output_shapes=[(1, 24, 1, n)],
@@ -104,12 +104,13 @@ def key_scores(scaled, keys, bits):
     )[0]
 
 
-def attention(q, keys, values, *, bits, scale, mask):
+def attention(q, keys, values, *, bits, scale, mask, group=64):
     """Return None for every layout not covered by the two pinned decoders."""
     import mlx.core as mx
 
     if (
         bits not in (4, 8)
+        or group not in (32, 64)
         or mask is not None
         or q.ndim != 4
         or q.dtype not in (mx.float16, mx.bfloat16)
@@ -132,7 +133,7 @@ def attention(q, keys, values, *, bits, scale, mask):
     ):
         return None
     packed = (1, kv, size, dim * bits // 32)
-    affine = (1, kv, size, dim // 64)
+    affine = (1, kv, size, dim // group)
     for data, scales, biases in (keys, values):
         if (
             data.shape != packed
@@ -143,10 +144,10 @@ def attention(q, keys, values, *, bits, scale, mask):
             or biases.dtype != q.dtype
         ):
             return None
-    scores = key_scores(q * scale, keys, bits)
+    scores = key_scores(q * scale, keys, bits, group)
     weights = mx.softmax(scores, axis=-1, precise=True).reshape(1, kv, heads // kv, 1, size)
     return mx.quantized_matmul(
-        weights, *(a[:, :, None] for a in values), transpose=False, group_size=64, bits=bits
+        weights, *(a[:, :, None] for a in values), transpose=False, group_size=group, bits=bits
     ).reshape(q.shape)
 
 
@@ -175,12 +176,14 @@ def dispatch(vision, bits, stats):
                 and queries.shape[2] == 1
                 and threading.get_ident() == owner
                 and type(cache).__name__ == "QuantizedKVCache"
-                and cache.group_size == 64
+                and cache.group_size in (32, 64)
                 and cache.bits == bits
                 and getattr(cache, "left_padding", None) is None
                 and getattr(cache, "_qwen3_5_decode_left_padding", None) is None
             ):
-                output = attention(queries, keys, values, bits=bits, scale=scale, mask=mask)
+                output = attention(
+                    queries, keys, values, bits=bits, scale=scale, mask=mask, group=cache.group_size
+                )
                 if output is not None:
                     stats["grouped_calls"] = stats.get("grouped_calls", 0) + 1
                     return output

@@ -50,9 +50,19 @@ def choose_plan(
     hot_mib=0,
     kv_mib=None,
     kv_bits=16,
+    kv_group=64,
 ):
     plan = policy(
-        spec, hw, context, output, block, prefill, hot_mib=hot_mib, kv_mib=kv_mib, kv_bits=kv_bits
+        spec,
+        hw,
+        context,
+        output,
+        block,
+        prefill,
+        hot_mib=hot_mib,
+        kv_mib=kv_mib,
+        kv_bits=kv_bits,
+        kv_group=kv_group,
     )
     profile = read_profile(spec, hw) if auto else None
     if not profile:

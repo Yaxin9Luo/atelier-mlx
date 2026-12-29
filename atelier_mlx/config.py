@@ -140,12 +140,18 @@ def weights(path):
 PAGE_ROWS = 256
 
 
-def attention_stride(native_bytes, bits):
-    """Payload across all full-attention layers, per position, for one stream."""
+def validate_kv(bits, group):
     if type(bits) is not int or bits not in (4, 8, 16):
         raise ValueError("Expected a 4, 8 or 16 bit attention cache")
-    # One pair of half-precision affine parameters per group of 64 values.
-    return native_bytes if bits == 16 else native_bytes * (64 * bits + 32) // 1024
+    if type(group) is not int or group not in (32, 64):
+        raise ValueError("Expected an attention group size of 32 or 64")
+
+
+def attention_stride(native_bytes, bits, group=64):
+    """Payload across all full-attention layers, per position, for one stream."""
+    validate_kv(bits, group)
+    # One pair of half-precision affine parameters per group.
+    return native_bytes if bits == 16 else native_bytes * (group * bits + 32) // (group * 16)
 
 
 def recurrent_bytes(text, count):
@@ -342,6 +348,7 @@ class Policy:
     lookup: int = 0
     resume_input: bool = False
     grouped_kv: bool = False
+    kv_group: int = 64
 
     def __post_init__(self):
         if type(self.grouped_kv) is not bool or (self.grouped_kv and self.kv_bits not in (4, 8)):
@@ -352,8 +359,9 @@ class Policy:
             raise ValueError("Expected lookup width 0, 8 or 16")
         if self.lookup and self.kv_bits != 16:
             raise ValueError("Prompt lookup requires native KV precision")
-        if type(self.kv_bits) is not int or self.kv_bits not in (4, 8, 16):
-            raise ValueError("Expected a 4, 8 or 16 bit attention cache")
+        validate_kv(self.kv_bits, self.kv_group)
+        if self.kv_bits == 16 and self.kv_group != 64:
+            raise ValueError("--kv-group 32 requires --kv-bits 4 or 8")
 
     def width(self, n):
         return self.long_block if n >= self.threshold else self.block
@@ -386,6 +394,8 @@ class Policy:
             data.pop("hot_mib")
         if self.kv_bits == 16:
             data.pop("kv_bits")
+        if self.kv_group == 64:
+            data.pop("kv_group")
         if not self.lookup:
             data.pop("lookup")
         if not self.resume_input:
@@ -396,7 +406,17 @@ class Policy:
 
 
 def policy(
-    spec, hw, context=None, output=None, block=None, prefill=None, *, hot_mib=0, kv_mib=None, kv_bits=16
+    spec,
+    hw,
+    context=None,
+    output=None,
+    block=None,
+    prefill=None,
+    *,
+    hot_mib=0,
+    kv_mib=None,
+    kv_bits=16,
+    kv_group=64,
 ):
     # Reserve space for the OS, MLX temporaries, vision and fixed recurrent states.
     # Only full-attention layers contribute to the per-token slope.
@@ -408,7 +428,7 @@ def policy(
     limit = min(spec.limit, (available // spec.kv_bytes // 256) * 256, 114688 if spec.vision else 65536)
     if limit < 1024:
         raise ValueError("Insufficient estimated unified memory for this model")
-    stride = attention_stride(spec.kv_bytes, kv_bits)
+    stride = attention_stride(spec.kv_bytes, kv_bits, kv_group)
     if kv_mib is not None:
         if type(kv_mib) is not int or not 1 <= kv_mib <= 32768:
             raise ValueError("Active KV target must be between 1 and 32768 MiB")
@@ -438,4 +458,5 @@ def policy(
         block or (spec.widths[1] if spec.draft else 1),
         hot_mib=hot_mib,
         kv_bits=kv_bits,
+        kv_group=kv_group,
     )

@@ -198,7 +198,7 @@
       " 当前精度下，若闲置池只放一个分支，最多约 " + number(active.one_parked_prefix) + " 个位置，实际取决于可恢复边界。" : "";
     const detail = b.snapshot_bytes == null ? "循环状态大小未知，仅计注意力。" : "";
     $("budgetNote").textContent = "拖动只改变估算。按 " + number(b.page_rows) +
-      " 个位置对齐，不含权重、闲置分支与工作区。低于 16 位可能损失精度。" + detail + park;
+      " 个位置对齐，不含权重、闲置分支与工作区。量化分组大小 " + number(b.group || 64) + "，低于 16 位可能损失精度。" + detail + park;
   }
   $("planRows").addEventListener("input", projectedUse);
   $("planCopies").addEventListener("change", projectedUse);
@@ -238,7 +238,7 @@
       meter(active + idle, [cache?.kv_mib, cache?.recurrent_mib, idle, visual]) +
       '<div class="mem-key"><span>注意力 KV</span><span>循环状态</span><span>闲置分支</span>' + (visual ? '<span>图像特征</span>' : '') + '</div>' +
       kv([
-        ["注意力精度", plan.kv_bits ? number(plan.kv_bits) + " 位 · 有损" + (plan.grouped_kv ? " · 分组读取 K" : "") : "模型原生精度"],
+        ["注意力精度", plan.kv_bits ? number(plan.kv_bits) + " 位 · 有损 · 每组 " + number(plan.kv_group || 64) + (plan.grouped_kv ? " · 共享读 K" : "") : "模型原生精度"],
         ["注意力 KV · 已分配位置", MiB(cache?.kv_mib) + " · " + number(cache?.kv_capacity)],
         ["循环状态 · 快照数", MiB(cache?.recurrent_mib) + " · " + number(cache?.checkpoints)],
         ...(visual ? [["图像特征及网格", MiB(visual)]] : []),

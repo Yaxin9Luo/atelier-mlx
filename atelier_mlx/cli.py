@@ -95,6 +95,13 @@ def parser():
             help="Attention KV precision. 4/8 are lossy, may slow prefill and never quantize GDN",
         )
         cmd.add_argument(
+            "--kv-group",
+            type=int,
+            choices=(32, 64),
+            default=64,
+            help="Values sharing an affine scale and bias. Smaller groups cost more space and can preserve detail with packed KV",
+        )
+        cmd.add_argument(
             "--hot-mib",
             type=number(0, 4096),
             default=0,
@@ -462,6 +469,7 @@ def execute(a):
             hot_mib=a.hot_mib,
             kv_mib=a.kv_mib,
             kv_bits=a.kv_bits,
+            kv_group=a.kv_group,
         )
         budget = estimate(spec, plan)
         if a.json:
@@ -526,6 +534,7 @@ def execute(a):
                 hot_mib=a.hot_mib,
                 kv_mib=a.kv_mib,
                 kv_bits=a.kv_bits,
+                kv_group=a.kv_group,
             )
             if a.kv_mib is not None:
                 print(
@@ -534,7 +543,7 @@ def execute(a):
                 )
             if a.kv_bits < 16:
                 print(
-                    f"Opt-in {a.kv_bits}-bit KV changes attention numerics. "
+                    f"Opt-in {a.kv_bits}-bit KV (groups of {a.kv_group}) changes attention numerics. "
                     "Context admission limits are unchanged.",
                     flush=True,
                 )

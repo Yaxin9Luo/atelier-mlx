@@ -25,7 +25,7 @@ else:
     from measure_roots import layout
 
 
-def exercise(lm, tasks, bits, check, grouped=False):
+def exercise(lm, tasks, bits, check, grouped=False, group=64):
     import mlx.core as mx
 
     # A new transcript, a rewritten old log, then a handoff and exact retry.
@@ -39,7 +39,7 @@ def exercise(lm, tasks, bits, check, grouped=False):
     assert not a["cut"] and b["cut"] and root == b["root"] == c["root"]
 
     def empty():
-        return attention_format(lm.make_cache(), bits)
+        return attention_format(lm.make_cache(), bits, group)
 
     def run(bank, ids, info, expected, *, disk=None, repeat=None):
         use = bank.begin(lm, ids, [], empty)
@@ -98,7 +98,7 @@ def exercise(lm, tasks, bits, check, grouped=False):
             replay(lm, bits, tasks, root, fork, refs, run, empty)
         if not stats.get("grouped_calls"):
             raise AssertionError("The hybrid attention hook did not run")
-        print(json.dumps(dict(bits=bits, **stats)), flush=True)
+        print(json.dumps(dict(bits=bits, group=group, **stats)), flush=True)
     else:
         replay(lm, bits, tasks, root, fork, refs, run, empty)
 
@@ -150,7 +150,7 @@ def replay(lm, bits, tasks, root, fork, refs, run, empty):
     )
 
 
-def main(alias, grouped=False):
+def main(alias, grouped=False, group=64):
     import mlx.core as mx
     from mlx_vlm.utils import load_model
 
@@ -184,7 +184,7 @@ def main(alias, grouped=False):
         for bits in (8, 4) if grouped else (16, 8, 4):
             check()
             mx.reset_peak_memory()
-            exercise(lm, tasks, bits, check, grouped)
+            exercise(lm, tasks, bits, check, grouped, group)
             mx.clear_cache()
 
 
@@ -192,5 +192,6 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("model")
     p.add_argument("--grouped", action="store_true")
+    p.add_argument("--kv-group", type=int, choices=(32, 64), default=64)
     args = p.parse_args()
-    main(args.model, args.grouped)
+    main(args.model, args.grouped, args.kv_group)

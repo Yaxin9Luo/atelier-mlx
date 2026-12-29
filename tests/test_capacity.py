@@ -12,6 +12,20 @@ from .support import HYBRID, MAC, TEXT, HomeTest
 
 
 class Capacity(HomeTest):
+    def test_group_cost_and_namespace(self):
+        default = policy(HYBRID, MAC, kv_bits=4)
+        small = policy(HYBRID, MAC, kv_bits=4, kv_group=32)
+        self.assertNotIn("kv_group", default.public())
+        self.assertEqual(small.public()["kv_group"], 32)
+        report = estimate(HYBRID, small)
+        self.assertEqual([r["window_bytes"] // MIB for r in report["layouts"]], [2048, 1152, 640])
+        self.assertEqual(report["group"], 32)
+        with self.assertRaises(ValueError):
+            policy(TEXT, MAC, kv_bits=16, kv_group=32)
+        for bad in (0, 16, 32.0, True, None):
+            with self.assertRaises(ValueError):
+                policy(TEXT, MAC, kv_bits=4, kv_group=bad)
+
     def test_metadata_matches_physical_hybrid_sample(self):
         path = self.model(hybrid=True)
         cfg = json.loads((path / "config.json").read_text())

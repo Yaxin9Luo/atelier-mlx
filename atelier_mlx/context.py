@@ -33,7 +33,7 @@ def preview_budget(turn, n, policy, spec, *, stats=None):
         action = "rotate_at_boundary"
     else:
         action = "continue"
-    stride = attention_stride(spec.kv_bytes, policy.kv_bits)
+    stride = attention_stride(spec.kv_bytes, policy.kv_bits, policy.kv_group)
     report = dict(
         context=policy.context,
         output_limit=policy.output,

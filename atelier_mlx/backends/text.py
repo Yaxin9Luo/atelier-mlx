@@ -63,7 +63,7 @@ class Text:
         from mlx_lm.sample_utils import make_sampler
 
         def create():
-            return attention_format(make_prompt_cache(self.model), policy.kv_bits)
+            return attention_format(make_prompt_cache(self.model), policy.kv_bits, policy.kv_group)
 
         n = common(self.history, ids)
         if self.disk:

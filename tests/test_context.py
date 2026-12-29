@@ -23,8 +23,8 @@ class MemoryTests(HomeTest):
     def test_budget_counts_only_attention_and_distinguishes_growth_from_overflow(self):
         body = dict(messages=trace(1), max_tokens=64, atelier_preflight=True, atelier_next_tokens=100)
         turn = parse(COUNT, body, HYBRID, PLAN)
-        for bits, kib in ((16, 64), (8, 34), (4, 18)):
-            policy = replace(PLAN, kv_bits=bits)
+        for bits, group, kib in ((16, 64, 64), (8, 64, 34), (4, 64, 18), (8, 32, 36), (4, 32, 20)):
+            policy = replace(PLAN, kv_bits=bits, kv_group=group)
             for n, ok, action in (
                 (1884, True, "continue"),
                 (1885, True, "rotate_at_boundary"),

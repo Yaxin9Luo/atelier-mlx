@@ -13,7 +13,7 @@ from atelier_mlx.memory import read_vm
 from atelier_mlx.telemetry import device_lock
 
 
-def measure(shape, size, bits, dtype, laps, *, extreme=False):
+def measure(shape, size, bits, dtype, laps, *, extreme=False, group=64):
     import mlx.core as mx
     from mlx_lm.models.base import quantized_scaled_dot_product_attention as ordinary
 
@@ -25,7 +25,7 @@ def measure(shape, size, bits, dtype, laps, *, extreme=False):
     def packed():
         # Leave non-contiguous head and row strides, including the last partial page.
         values = mx.random.normal((1, groups, size + 43, width), dtype=dtype)
-        data = mx.quantize(values, group_size=64, bits=bits)
+        data = mx.quantize(values, group_size=group, bits=bits)
         return tuple(t[:, :, :size] for t in data)
 
     query = mx.random.normal((1, 3, heads, width), dtype=dtype).swapaxes(1, 2)[:, :, 1:2]
@@ -37,19 +37,21 @@ def measure(shape, size, bits, dtype, laps, *, extreme=False):
     mx.eval(query, keys, values)
 
     def old():
-        return ordinary(mx.array(query), keys, values, scale=scale, mask=mask, bits=bits, group_size=64)
+        return ordinary(
+            mx.array(query), keys, values, scale=scale, mask=mask, bits=bits, group_size=group
+        )
 
     def new():
-        return attention(query, keys, values, bits=bits, scale=scale, mask=mask)
+        return attention(query, keys, values, bits=bits, scale=scale, mask=mask, group=group)
 
     reference = mx.quantized_matmul(
         (query * scale).reshape(1, groups, heads // groups, 1, width),
         *(t[:, :, None] for t in keys),
         transpose=True,
-        group_size=64,
+        group_size=group,
         bits=bits,
     ).reshape(1, heads, 1, size)
-    scores = key_scores(query * scale, keys, bits)
+    scores = key_scores(query * scale, keys, bits, group)
     if not mx.array_equal(reference, scores).item():
         raise AssertionError(f"Grouped key scores differ at {shape=} {size=} {bits=} {dtype=}")
     if not mx.array_equal(old(), new()).item():
@@ -73,6 +75,7 @@ def measure(shape, size, bits, dtype, laps, *, extreme=False):
         dim=width,
         positions=size,
         bits=bits,
+        group=group,
         dtype=str(dtype).split(".")[-1],
         extreme=extreme,
         scores_equal=True,
@@ -135,7 +138,7 @@ def dispatching_after_close(original, language):
     return original is not language.scaled_dot_product_attention
 
 
-def main(laps):
+def main(laps, group=64):
     import mlx.core as mx
 
     with device_lock():
@@ -160,15 +163,19 @@ def main(laps):
                         32770,
                         65037,
                     ):
-                        measure(shape, size, bits, dtype, 0, extreme=size in (997, 2047, 32770))
+                        measure(
+                            shape, size, bits, dtype, 0, group=group, extreme=size in (997, 2047, 32770)
+                        )
                         mx.clear_cache()
                 if laps:
                     for size in (4096, 16387, 32768):
-                        measure(shape, size, bits, mx.bfloat16, laps)
+                        measure(shape, size, bits, mx.bfloat16, laps, group=group)
                         mx.clear_cache()
 
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--laps", type=int, choices=range(0, 21), default=0)
-    main(p.parse_args().laps)
+    p.add_argument("--kv-group", type=int, choices=(32, 64), default=64)
+    args = p.parse_args()
+    main(args.laps, args.kv_group)

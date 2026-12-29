@@ -132,7 +132,7 @@ class Vision:
         p, d = self.positions(ids, imgs)
 
         def create():
-            return attention_format(lm.make_cache(), policy.kv_bits)
+            return attention_format(lm.make_cache(), policy.kv_bits, policy.kv_group)
 
         tool = stats.get("tool_anchor") if self.bank.extra >= 2 else None
         root = stats.get("root_anchor") if self.bank.extra >= 2 else None
