@@ -97,6 +97,7 @@
   }
   function digest() {
     const rows = data.rows.filter((r) => r.status === 200);
+    timings(rows);
     const n = sum(rows, "input"),
       hits = sum(rows, "reused"),
       count = sum(rows, "output");
@@ -146,6 +147,39 @@
       if (data.info.unloads) system.push(["上次卸载释放 MLX", fmt(data.info.standby_freed_mib, " MiB", 1)]);
     }
     html("system", system.map(([k, v]) => `<span>${k}<b>${v}</b></span>`).join(""));
+  }
+  // A sum of request intervals is useful for comparing runs. In a busy
+  // queue multiple callers can wait at once. Never call this wall time.
+  function timings(completed) {
+    const rows = completed.filter(r => Number.isFinite(r.ttft_s) && r.ttft_s >= 0 &&
+      Number.isFinite(r.decode_s) && r.decode_s >= 0);
+    const queued = hasWait(rows) && rows.every(r => r.wait_s >= 0);
+    const split = rows.every(r => Number.isFinite(r.prepare_s) && r.prepare_s >= 0 && r.prepare_s <= r.ttft_s);
+    const pieces = [
+      ...(queued ? [["等待执行", "wait", r => r.wait_s]] : []),
+      ...(split ? [["输入准备", "prepare", r => r.prepare_s]] : []),
+      [split ? "预填充及首字" : "引擎首字", "prompt", r => r.ttft_s - (split ? r.prepare_s : 0)],
+      ["后续解码", "generation", r => r.decode_s],
+    ].map(([name, key, read]) => ({
+      name, key, read, cost: rows.reduce((s, r) => s + read(r), 0),
+    }));
+    const total = sum(pieces, "cost");
+    $("timings").hidden = !(total > 0);
+    if (!(total > 0)) return;
+    const heavy = pieces.reduce((a,b) => a.cost >= b.cost ? a : b);
+    const slow = rows.reduce((a,b) => heavy.read(a) >= heavy.read(b) ? a : b);
+    const focus = $("slowStage");
+    focus.dataset.focus = slow.id;
+    focus.textContent = heavy.name + "最久 " + label(slow.id) + " ↗";
+    const fresh = rows.every(r => newInput(r) != null) ? rows.reduce((s, r) => s + newInput(r), 0) : null;
+    $("costTotal").textContent = number(rows.length) + " 次成功请求合计 " + fmt(total) +
+      (fresh == null ? "" : "  ·  实际新算 " + number(fresh) + " 个输入 token");
+    html("costBar", pieces.map(p => `<i class="cost-${p.key}" style="width:${100*p.cost/total}%"></i>`).join(""));
+    html("costLabels", pieces.map(p =>
+      `<div><span><i class="cost-${p.key}"></i>${p.name}</span><b>${fmt(p.cost, " s", p.cost < 0.1 ? 3 : 2)}</b> ${percent(ratio(p.cost,total))}</div>`).join(""));
+    $("costNote").textContent = (queued ? "等待执行可含唤醒，多条请求的等待可能重叠。" : "缺少统一的排队计时，仅统计引擎耗时。") +
+      (split ? "预填充及首字含缓存恢复。" : "首字时间含输入准备。") +
+      "不含客户端工具执行时间。" + (rows.length < completed.length ? "已略过缺少分段计时的请求。" : "");
   }
   const scenarios = {
     cold: "首次冷算", repeat: "完整重放", suffix: "更改末尾", control: "末尾冷算",

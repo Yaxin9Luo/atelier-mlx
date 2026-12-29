@@ -107,11 +107,15 @@ def run():
             disk_skipped_parts=1,
         )
         combined = median(r["wait_s"] + r["ttft_s"] for r in fixture["rows"])
+        elapsed = sum(r["wait_s"] + r["ttft_s"] + r["decode_s"] for r in fixture["rows"])
+        slowest = max(fixture["rows"], key=lambda r: r["decode_s"])["id"]
         archive = export(fixture, Path(temp) / "preview.html")
         interrupted = demo()
         interrupted["info"]["loading"] = dict(done=24, layers=64)
         interrupted["rows"][1]["status"] = 499
         interrupted["rows"][2].pop("reused")
+        interrupted["rows"][3].pop("prepare_s")
+        interrupted["rows"][4].pop("wait_s")
         partial = export(interrupted, Path(temp) / "partial.html")
         fixture["info"].update(
             resident=dict(cache_mib=0, idle_mib=0, checkpoints=0, kv_mib=0, recurrent_mib=0),
@@ -156,6 +160,16 @@ def run():
             fits()
             assert "首字中位 · 含排队" in page.locator("#summary").inner_text()
             assert f"{combined:.2f}" in page.locator("#summary .num").nth(1).inner_text()
+            assert f"{elapsed:.2f} s" in page.locator("#costTotal").inner_text()
+            assert page.locator("#costBar i").count() == 4
+            assert "等待执行" in page.locator("#costLabels").inner_text()
+            assert "预填充及首字" in page.locator("#costLabels").inner_text()
+            assert "后续解码" in page.locator("#slowStage").inner_text()
+            page.locator("#slowStage").click()
+            assert f"#{slowest:03d}" in page.locator("#currentTitle").inner_text()
+            page.locator("#latest").click()
+            page.locator("#timings").screenshot(path=files / f"time-{w}.png")
+            page.evaluate("window.scrollTo(0, 0)")
             page.screenshot(path=files / f"demo-{w}.png")
             page.locator("#theme").click()
             for metric in ("reuse", "ttft_s", "new_input", "peak_mib", "decode_tps"):
@@ -261,6 +275,10 @@ def run():
             page.locator("[data-screen=overview]").click()
             page.screenshot(path=files / f"dark-{w}.png")
             page.goto(partial.as_uri())
+            assert page.locator("#costBar i").count() == 2
+            assert "20 次成功请求" in page.locator("#costTotal").inner_text()
+            assert "实际新算" not in page.locator("#costTotal").inner_text()
+            assert "引擎首字" in page.locator("#costLabels").inner_text()
             page.locator("[data-metric=new_input]").click()
             path = page.locator('[data-series="input"]').get_attribute("d")
             assert path.count("M") == 2 and path.count("L") == 17
@@ -279,6 +297,7 @@ def run():
             page.goto(noisy.as_uri())
             page.locator("#warning").wait_for()
             assert "首字中位 · 引擎" in page.locator("#summary").inner_text()
+            assert page.locator("#costBar i").count() == 3
             page.locator("[data-metric=ttft_s]").click()
             assert "引擎首字" in page.locator("#scale").inner_text()
             assert page.locator('[data-series="engine"]').count() == 0
@@ -291,6 +310,7 @@ def run():
             page.goto(measured.as_uri())
             assert page.locator("#runs button").count() == 5
             assert "1,764" in page.locator("#finding").inner_text()
+            assert "1,764" in page.locator("#costTotal").inner_text()
             assert "#013" in page.locator("#currentTitle").inner_text()
             assert "交接后" in page.locator("#detail").inner_text()
             assert "新算输入" in page.locator("#scale").inner_text()
