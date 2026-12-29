@@ -264,6 +264,36 @@ select {
   margin-bottom: 14px;
   border-radius: 10px;
 }
+#study {
+  margin-bottom: 18px;
+}
+#runs {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+#runs button {
+  background: var(--pad);
+  color: var(--mid);
+  font-weight: 550;
+  font-size: 13px;
+  padding: 8px 12px;
+}
+#runs button[aria-pressed="true"] {
+  background: var(--green);
+  color: var(--sheet);
+}
+#finding {
+  margin-top: 10px;
+  font-size: 14px;
+  line-height: 1.65;
+}
+@media (max-width: 500px) {
+  #runs { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); }
+  #runs button { grid-column: span 2; padding: 6px 8px; font-size: 12px; }
+  #runs button:nth-child(n+4) { grid-column: span 3; }
+  #finding { font-size: 13px; }
+}
 article,
 #summary,
 #system {

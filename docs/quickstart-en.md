@@ -6,7 +6,7 @@ Atelier serves one Qwen checkpoint on a Mac and shows where latency and unified 
 
 ## Run
 
-From the repository root, `python3 -m benchmarks.replay --open` recomputes the published 4B measurements and opens the offline dashboard in a browser. Python 3.11+ is sufficient. `./atelier demo --open` is a separate, simulated session with invented 27B timings.
+From the repository root, `python3 -m benchmarks.replay27 --open` opens five measured 27B runs in a single offline dashboard. Select a client handoff policy or switch between keeping and dropping the idle branch. For the 4B measurements use `python3 -m benchmarks.replay --open`. Both use only the Python 3.11+ standard library. `./atelier demo --open` is a separate simulated session with illustrative timings.
 
 Use an arm64 terminal with [uv](https://docs.astral.sh/uv/) or CPython 3.12. Run these from the checkout. The service binds to `127.0.0.1:8765`. The first explicit download is about 2.3 GB.
 
@@ -21,7 +21,17 @@ From a second terminal in the same directory, run `./atelier ask 'How does a pre
 
 For the Qwen3.8-27B vision and MTP path, stop the 4B instance, run `./install.sh vision`, then `./atelier fetch qwen27` and `./atelier serve qwen27 --open --idle 600`. Allow about 16.3 GB for this separate download. For existing trusted MLX files, skip `fetch` and point `./atelier link NAME DIRECTORY [--draft MTP_DIRECTORY]` at local copies.
 
-The small preset is Qwen3-4B-Instruct-2507. The new standalone service was tested end to end with that checkpoint. The hybrid tests use a tiny random model and actual MLX kernels. Full 27B timing, long-context stability and agent task quality still need a separate run.
+The small preset is Qwen3-4B-Instruct-2507. Both models were run locally. The [27B agent tests](../benchmarks/agent27.md) cover short coding tasks and cache behavior on one Mac. Long multi-project sessions remain experimental.
+
+For a first 27B session, stop the 4B process. Use `plan` to see how a 1 GiB attention budget would constrain a native KV cache. Planning never changes the service. The separate example below uses a fixed 16,384-token window, with a 2,048-token reply limit inside it.
+
+```sh
+./atelier plan qwen27 --kv-mib 1024 --hot-mib 320
+./atelier serve qwen27 --context 16384 --max-output 2048 --cache-edits \
+    --start-standby --cache-idle 120 --standby-after 300 --no-record --open
+```
+
+Add `--hot-mib 320` to the service to keep short idle branches. At native precision an attention position uses 64 KiB and each complete recurrent boundary adds about 147 MiB on this checkpoint. A branch needs both. Budget separately for weights, temporary memory, memory held by other apps and the client.
 
 ## Connect a client
 

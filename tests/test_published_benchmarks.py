@@ -4,10 +4,22 @@ from pathlib import Path
 from statistics import median
 
 from atelier_mlx.report import standalone
-from benchmarks import replay
+from benchmarks import replay, replay27
 
 
 class PublishedSamples(unittest.TestCase):
+    def test_agent_replay_reconciles_request_and_task_records(self):
+        first = replay27.snapshot()
+        runs = [first, *first["alternatives"]]
+        self.assertEqual([len(r["rows"]) for r in runs], [16, 16, 14, 7, 7])
+        self.assertEqual([sum(s.get("handoff", 0) for s in r["rows"]) for r in runs], [1, 3, 0, 0, 0])
+        self.assertEqual([s["rows"][2]["reused"] for s in runs[3:]], [1836, 0])
+        for run in runs:
+            self.assertNotIn("since", run["info"])
+            for row in run["rows"]:
+                self.assertTrue(row.keys().isdisjoint(("prompt", "at", "text", "arguments", "scope")))
+        self.assertIn("1,764", standalone(first))
+
     def test_4b_evidence_and_offline_report(self):
         data = replay.snapshot()
         self.assertEqual(len(data["rows"]), 12)

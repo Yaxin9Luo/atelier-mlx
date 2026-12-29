@@ -10,6 +10,7 @@ from playwright.sync_api import sync_playwright
 from atelier_mlx.bench import summarize
 from atelier_mlx.capacity import layouts_for
 from atelier_mlx.report import demo, export
+from benchmarks.replay27 import snapshot as agent_runs
 
 
 def run():
@@ -82,6 +83,7 @@ def run():
             state="replay", total=4, system=dict(pressure=1, peak_pressure=2, timing_unstable=True)
         )
         noisy = export(fixture, Path(temp) / "noisy.html")
+        measured = export(agent_runs(), Path(temp) / "measured.html")
         browser = api.chromium.launch(executable_path=os.environ.get("ATELIER_BROWSER"))
         files = Path(".local")
         files.mkdir(exist_ok=True)
@@ -192,6 +194,31 @@ def run():
             assert "采样峰值压力" in page.locator("#system").inner_text()
             page.locator("[data-screen=memory]").click()
             assert page.locator("#projectedUse").is_hidden()
+            fits()
+            page.goto(measured.as_uri())
+            assert page.locator("#runs button").count() == 5
+            assert "1,764" in page.locator("#finding").inner_text()
+            assert "#013" in page.locator("#currentTitle").inner_text()
+            assert "交接后" in page.locator("#detail").inner_text()
+            fits()
+            page.screenshot(path=files / f"agent-{w}.png")
+            page.locator("[data-screen=memory]").click()
+            for i, count in enumerate((1, 3, 0)):
+                page.locator("#runs button").nth(i).click()
+                assert page.locator(".mem-flow").filter(has_text="交接后").count() == count
+                fits()
+            assert "未完成" in page.locator("#finding").inner_text()
+            page.locator("#runs button").nth(3).click()
+            assert page.locator(".mem-flow").count() == 7
+            assert "320.0" in page.locator("#residentUse").inner_text()
+            page.locator("[data-screen=overview]").click()
+            assert "#003" in page.locator("#currentTitle").inner_text()
+            assert "0.054 秒" in page.locator("#finding").inner_text()
+            fits()
+            page.screenshot(path=files / f"return-{w}.png")
+            page.locator("#runs button").nth(4).click()
+            assert "13.973 秒" in page.locator("#finding").inner_text()
+            assert "回到原项目" in page.locator("#detail").inner_text()
             fits()
             assert not problems, problems
             page.close()

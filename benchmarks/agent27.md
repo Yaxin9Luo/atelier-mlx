@@ -8,6 +8,8 @@ Run the arithmetic checks from the repository root with `python3 -m benchmarks.a
 
 ## Can an agent finish after context replacement?
 
+Open `python3 -m benchmarks.replay27 --open` to inspect [60 measured requests](agent/requests27.csv) from the first three conditions below and the two short detours with and without 320 MiB of RAM. Use `--out run.html` to export a self-contained file. The replay checks each task's phase totals or switch result against the corresponding CSV. The four-file task has a client-side handoff marker. Its recorded tool excerpt count stayed at zero. A predicted overflow in the control stopped the client before another generation, so the table of successful HTTP requests by itself cannot tell you if the task finished.
+
 A four-file task with a 2,304-position budget forces a decision early. The client reads the task rules and source, invokes edits, runs checks and validates the patch shape. Generation is capped at 384 tokens per request. The test client holds immutable instructions and file and verification records outside the model. A cut retires prior conversation, keeping a checkable handoff. It does not fine-tune the model.
 
 | 27B client strategy | Phases passed | Cuts | Requests | New input positions | Output tokens | Wall time |

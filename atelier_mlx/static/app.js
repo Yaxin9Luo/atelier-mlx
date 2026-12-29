@@ -107,7 +107,7 @@
           queued ? "首字中位 · 含排队" : "首字中位 · 引擎",
           number(median(rows.map((x) => firstToken(x, queued))), 2),
           "s",
-          number(ok) + " 次成功 · " + number(data.rows.length - ok) + " 次未完成",
+          number(ok) + " 次请求成功 · " + number(data.rows.length - ok) + " 次未完成",
         ) +
         stat(
           "cache",
@@ -141,7 +141,12 @@
     }
     html("system", system.map(([k, v]) => `<span>${k}<b>${v}</b></span>`).join(""));
   }
-  const scenarios = { cold: "首次冷算", repeat: "完整重放", suffix: "更改末尾", control: "末尾冷算" };
+  const scenarios = {
+    cold: "首次冷算", repeat: "完整重放", suffix: "更改末尾", control: "末尾冷算",
+    open: "主任务", isolated: "其他项目", return: "回到原项目", side: "临时任务",
+    resume: "恢复主任务", retry: "重试", shrink: "缩短输入",
+    stage1: "阶段一", stage2: "阶段二", stage3: "阶段三", stage4: "阶段四",
+  };
   function comparison() {
     const items = data.info.benchmark;
     $("benchmark").hidden = !items;
@@ -249,8 +254,9 @@
     html("residentUse",
       "<h2>缓存分配" + (when ? " · " + when : "") + "</h2>" +
       '<div class="amount">' + number(active + idle, 1) + '<span class="unit"> MiB</span></div>' +
-      meter(active + idle, [cache?.kv_mib, cache?.recurrent_mib, idle, visual]) +
-      '<div class="mem-key"><span>注意力 KV</span><span>循环状态</span><span>闲置分支</span>' + (visual ? '<span>图像特征</span>' : '') + '</div>' +
+      (cache && cache.kv_mib == null ? '<p class="note">本次只记录了缓存合计，未分项。</p>' :
+        meter(active + idle, [cache?.kv_mib, cache?.recurrent_mib, idle, visual]) +
+        '<div class="mem-key"><span>注意力 KV</span><span>循环状态</span><span>闲置分支</span>' + (visual ? '<span>图像特征</span>' : '') + '</div>') +
       kv([
         ["注意力精度", plan.kv_bits && plan.kv_bits < 16 ? number(plan.kv_bits) + " 位 · 有损 · 每组 " + number(plan.kv_group || 64) + (plan.grouped_kv ? " · 共享读 KV" : "") : "模型原生精度"],
         ["注意力 KV · 已分配位置", MiB(cache?.kv_mib) + " · " + number(cache?.kv_capacity)],
@@ -283,6 +289,8 @@
     const markup = recent.map((q) => {
       const id = Number(q.id), known = Number.isFinite(q.input);
       const notes = [];
+      if (data.info.study && scenarios[q.scenario]) notes.push(scenarios[q.scenario]);
+      if (q.handoff) notes.push("交接后");
       if (q.context_full) notes.push("超窗");
       else if (q.status >= 400) notes.push("未完成");
       if (q.output_limit) notes.push("输出用尽");
@@ -384,6 +392,7 @@
         ? number(r.prefill_done) + " / " + number(r.input - r.reused)
         : fmt(r.decode_tps, " tok/s", 1);
     const stats = [
+      ...(data.info.study && scenarios[r.scenario] ? [["实验步骤", scenarios[r.scenario] + (r.handoff ? " · 交接后" : "")]] : []),
       ["输入 · 复用", number(r.input) + " · " + percent(pct(r)).replace("&lt;", "<")],
       ["复用 · 需计算", number(r.reused) + " · " + number(r.input - r.reused) + " token"],
       ["输出 · " + (r.phase === "prefill" ? "预填充进度" : "解码"), number(r.output) + " · " + speed],
@@ -632,9 +641,11 @@
           ? paused
             ? "已暂停"
             : "同步于 " + local(Date.now() / 1000)
-          : Number.isFinite(data.info.since)
-            ? new Date(data.info.since * 1000).toLocaleString("zh-CN")
-            : "已移除时间戳";
+          : data.info.study
+            ? "本机实测 · 每个条件各跑一次"
+            : Number.isFinite(data.info.since)
+              ? new Date(data.info.since * 1000).toLocaleString("zh-CN")
+              : "已移除时间戳";
     $("sid").textContent = data.info.id;
     $("freeze").hidden = !live;
     $("freeze").textContent = paused ? "继续刷新" : "暂停刷新";
@@ -767,6 +778,33 @@
     } finally {
       requesting = false;
     }
+  }
+  // Only the offline replay can supply comparisons. Preserve the chosen tab
+  // but reset per-run request IDs, filters and the most informative metric.
+  if (snap && data.info.study && Array.isArray(data.alternatives)) {
+    const trials = [data, ...data.alternatives];
+    const runs = $("runs");
+    $("study").hidden = false;
+    function switchRun(i) {
+      data = trials[i];
+      const trial = data.info.study;
+      $("finding").textContent = trial.note;
+      Array.from(runs.children).forEach((b, j) => b.setAttribute("aria-pressed", String(i === j)));
+      $("filter").selectedIndex = 0;
+      selected = trial.focus;
+      hover = null;
+      signal = trial.metric;
+      document.querySelectorAll("[data-metric]").forEach((b) =>
+        b.setAttribute("aria-pressed", String(b.dataset.metric === signal)));
+      render();
+    }
+    trials.forEach((trial, i) => {
+      const button = document.createElement("button");
+      button.textContent = trial.info.study.label;
+      button.addEventListener("click", () => switchRun(i));
+      runs.append(button);
+    });
+    switchRun(0);
   }
   if (location.hash === "#memory") screen("memory");
   if (snap) render();
