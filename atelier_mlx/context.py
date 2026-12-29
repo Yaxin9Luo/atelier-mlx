@@ -180,7 +180,7 @@ class ToolWindows:
     def clear(self):
         self.cuts.clear()
 
-    def plan(self, turn, policy, encode, *, anchor=False):
+    def plan(self, turn, policy, encode, *, anchor=False, resume=None):
         groups = exchanges(turn.messages)
         if turn.images or not groups:
             return encode(turn.messages), {}, None
@@ -193,6 +193,10 @@ class ToolWindows:
             old = self.cuts.get((turn.scope, size, digests[size]))
             if old:
                 break
+        restored = False
+        if old is None and end and resume is not None:
+            old = resume(turn, {group.stop for group in groups[:-1]})
+            restored = old is not None
         # Positions are advisory. Use them only after checking the whole
         # prefix. Keep planning side-effect free on rejected requests.
         ranges = dict(old.ranges) if old else {}
@@ -223,6 +227,9 @@ class ToolWindows:
 
         if old:
             shrink(0, old.end)
+            if restored:
+                stats["disk_cut_restored"] = 1
+                old = Cut(old.end, old.digest, old.rounds, tuple(ranges.items()))
         ids = encode(msgs)
 
         def planned(tokens, cut):

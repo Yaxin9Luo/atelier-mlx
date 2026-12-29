@@ -868,7 +868,7 @@ footer {
 .mem-flow:hover,.mem-flow:focus-visible { background:var(--faint); }
 .mem-flow b { font-weight:600; color:var(--green); }
 .mem-n { text-align:right; }
-.mem-note { font-size:12px; color:var(--mid); text-align:right; }
+.mem-note { min-width:0; white-space:normal; overflow-wrap:anywhere; font-size:12px; color:var(--mid); text-align:right; }
 @media(max-width:800px) {
   .memory-grid { grid-template-columns:1fr; }
   nav { gap:14px; }

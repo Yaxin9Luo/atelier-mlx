@@ -152,7 +152,7 @@ def parser():
         "--ssd-mib",
         type=number(0, 32768),
         default=0,
-        help="opt in to caching sensitive KV and recurrent tensors locally (0 disables)",
+        help="opt in to sensitive local KV and recurrent checkpoints, including digest-only excerpt boundaries with --compact-tools (0 disables)",
     )
     launch.add_argument("--no-record", action="store_true", help="only keep metrics in memory")
     launch.add_argument(
@@ -419,6 +419,7 @@ def execute(a):
         return
     if a.command == "cache":
         from .config import MIB, private_dir
+        from .cursors import markers
         from .snapshots import files
 
         root = home() / "snapshots"
@@ -430,10 +431,10 @@ def execute(a):
             if not a.yes:
                 raise ValueError("Add --yes to remove all local SSD checkpoints")
             with device_lock():
-                for path in files(root):
+                for path in markers(root) + files(root):
                     path.unlink()
         paths = files(root)
-        size = sum(p.stat().st_size for p in paths)
+        size = sum(p.stat().st_size for p in paths + markers(root))
         print(f"{len(paths)} SSD checkpoints · {size / MIB:.2f} MiB")
         return
     if a.command == "unlink":

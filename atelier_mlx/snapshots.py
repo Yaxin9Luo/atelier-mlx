@@ -20,10 +20,10 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import cursors
 from .cache import capacity, save_linear, state_position
 from .config import MIB, home, private_dir
 from .memory import read_vm
-from .tune import key as model_key
 
 PATTERN = re.compile(
     r"([0-9]{1,7})-([0-9a-f]{64})-([0-9a-f]{64})(?:-([0-9]{1,7})-([0-9a-f]{64}))?\.safetensors"
@@ -78,6 +78,8 @@ def checksum(p):
 
 
 def namespace(spec, hardware, policy):
+    from .tune import key as model_key
+
     # Full content identity, not just the much cheaper tuning fingerprint.
     h = hashlib.sha256(b"atelier-ssd-1")
     h.update(model_key(spec, hardware).encode())
@@ -264,10 +266,36 @@ class Snapshots:
         # later rows actually extended a particular snapshot. Weak ownership
         # prevents a cold cache from pinning the model or an evicted branch.
         self.origins = weakref.WeakKeyDictionary()
+        self.written_page = None
         # Restore hashes every payload read from disk. A verified live
         # ancestor can supply KV directly while its file remains unchanged.
         self.verified = {}
+        pages = {Page.read(p).uid for p in files(self.root)}
+        for marker in cursors.markers(self.root):
+            if cursors.NAME.fullmatch(marker.name)[1] not in pages:
+                marker.unlink(missing_ok=True)
         self._trim(0)
+
+    def resume_cut(self, turn, ends):
+        try:
+            pages = [Page.read(p) for p in files(self.root)][:MAX_FILES]
+            return cursors.restore(pages, self.identity, turn, ends)
+        except CACHE_ERRORS:
+            return None
+
+    def remember_cut(self, scope, cut, stats):
+        """Publish only after success, alongside this request's latest write."""
+        page = self.written_page
+        if (
+            not page
+            or not stats.get("disk_rows")
+            or page.end != stats["disk_rows"] + stats.get("disk_base", 0)
+        ):
+            return
+        with measured(stats):
+            used = sum(p.stat().st_size for p in files(self.root) + cursors.markers(self.root))
+            if used + cursors.MAX_SIZE <= self.limit and cursors.write(page, self.identity, scope, cut):
+                stats["disk_cut_saved"] = 1
 
     @staticmethod
     def _stamp(p):
@@ -289,7 +317,7 @@ class Snapshots:
         ordered = sorted(
             (Page.read(p) for p in files(self.root)), key=lambda p: p.path.stat().st_mtime_ns
         )
-        total = sum(p.path.stat().st_size for p in ordered)
+        total = sum(p.path.stat().st_size + cursors.size(p) for p in ordered)
         while ordered and (
             total + additional > self.limit or len(ordered) + bool(additional) > MAX_FILES
         ):
@@ -298,7 +326,8 @@ class Snapshots:
             if not victim:
                 raise ValueError("No room for snapshot chain")
             ordered.remove(victim)
-            total -= victim.path.stat().st_size
+            total -= victim.path.stat().st_size + cursors.size(victim)
+            cursors.remove(victim)
             victim.path.unlink()
 
     def _shared(self, chain, live, source, root, marks):
@@ -342,6 +371,7 @@ class Snapshots:
         Keep the live state until the disk chain passes validation. A corrupt
         leaf or insufficient headroom must not displace a usable RAM prefix.
         """
+        self.written_page = None
         minimum = 1 if resident is None else resident + MIN_DISK_GAIN
         if len(ids) <= minimum:
             return None
@@ -491,7 +521,7 @@ class Snapshots:
                 chain = ()
             start = chain[-1].end if chain else 0
             tensors = pack(state, n, start)
-            protected = sum(p.path.stat().st_size for p in chain)
+            protected = sum(p.path.stat().st_size + cursors.size(p) for p in chain)
             payload = sum(v.nbytes for v in tensors.values())
             if chain and protected + payload + 65536 > self.limit:
                 tensors = pack(state, n)
@@ -515,8 +545,9 @@ class Snapshots:
                     self._trim(size, protect=chain)
                     final = self.root / f"{n}-{owner}-{digest}{suffix}.safetensors"
                     os.replace(tmp, final)
+                    self.written_page = Page.read(final)
                     if self.interval:
-                        page = Page.read(final)
+                        page = self.written_page
                         self.verified[page.uid] = self._stamp(page)
                         self.origins[layer] = (*chain, page)
                     stats.update(

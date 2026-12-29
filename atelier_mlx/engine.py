@@ -13,6 +13,7 @@ from .encoding import TextSpans, supports
 from .memory import WorkerGuard, read_vm
 from .protocol import ContextFull, Invalid, Visible, qwen_tokens
 from .resident import Branches
+from .snapshots import Snapshots
 
 
 @dataclass
@@ -158,7 +159,7 @@ class Engine:
         mx.clear_cache()
         return max(0, before - mx.get_active_memory())
 
-    def prepare(self, turn, count=False, *, stats=None):
+    def prepare(self, turn, count=False, *, stats=None, accepted=None):
         encoding = self.spans.prepare(turn.scope) if self.spans and not turn.images else None
 
         def encode(messages):
@@ -167,8 +168,10 @@ class Engine:
         try:
             measured = {}
             if self.policy.compact_tools:
+                disk = getattr(self.backend, "disk", None)
+                source = {"resume": disk.resume_cut} if isinstance(disk, Snapshots) else {}
                 ids, measured, cut = self.windows.plan(
-                    turn, self.policy, encode, anchor=self.spec.vision and not count
+                    turn, self.policy, encode, anchor=self.spec.vision and not count, **source
                 )
             else:
                 ids = encode(turn.messages)
@@ -225,6 +228,8 @@ class Engine:
                 self.spans.clear()
             if self.policy.compact_tools:
                 self.windows.commit(turn.scope, cut)
+                if cut and accepted is not None:
+                    accepted.append(cut)
                 if stats is not None:
                     stats.update(measured)
             if stats is not None:
@@ -253,7 +258,8 @@ class Engine:
         progress(phase="prepare")
         stats = {}
         before = self.windows.cuts.copy() if self.policy.compact_tools else None
-        ids, anchors = self.prepare(turn, stats=stats)
+        accepted = []
+        ids, anchors = self.prepare(turn, stats=stats, accepted=accepted)
         prepared = time.monotonic()
         stats.update(phase="prefill", images=len(turn.images), prepare_s=round(prepared - start, 5))
 
@@ -290,6 +296,8 @@ class Engine:
             if first is None or not finish:
                 raise RuntimeError("No completion")
             parts = visible.finish(limited=finish == "length")
+            if accepted and isinstance(self.backend.disk, Snapshots):
+                self.backend.disk.remember_cut(turn.scope, accepted[0], stats)
             stats["prefill_done"] = stats["input"] - stats["reused"]
             end = time.monotonic()
             stats.update(self.residency())

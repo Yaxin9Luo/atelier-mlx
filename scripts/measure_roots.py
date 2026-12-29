@@ -65,8 +65,8 @@ def cases(spec, plan):
 class Paired(Engine):
     pin = True
 
-    def prepare(self, turn, count=False, *, stats=None):
-        answer = super().prepare(turn, count, stats=stats)
+    def prepare(self, turn, count=False, *, stats=None, accepted=None):
+        answer = super().prepare(turn, count, stats=stats, accepted=accepted)
         if stats and not self.pin and stats.get("tool_anchor"):
             stats.pop("root_anchor", None)
         return answer

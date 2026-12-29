@@ -266,6 +266,7 @@
       if (q.fork_prefix) notes.push("保留主任务");
       if (q.compacted) notes.push("摘录 −" + number(q.saved_tokens));
       if (q.indexed_excerpts && !q.compacted) notes.push("沿用摘录 " + number(q.indexed_excerpts));
+      if (q.disk_cut_restored) notes.push("恢复摘录边界");
       if (q.cut_deferred) notes.push("暂缓摘录");
       if (q.hot_hit) notes.push("热命中");
       if (q.disk_hits) notes.push("SSD");
@@ -402,6 +403,7 @@
       if (r.visual_mib) stats.push(["图像特征及网格", fmt(r.visual_mib, " MiB", 2)]);
       if (r.excerpts) stats.push(["摘录条数 · 本次新省", number(r.excerpts) + " · " + number(r.saved_tokens || 0) + " token"]);
       if (r.indexed_excerpts) stats.push(["沿用摘录位置", number(r.indexed_excerpts) + " 条 · 跳过重新筛选"]);
+      if (r.disk_cut_saved || r.disk_cut_restored) stats.push(["SSD 摘录边界", [r.disk_cut_restored && "已核验并恢复", r.disk_cut_saved && "已保存"].filter(Boolean).join(" · ")]);
       if (r.cut_suffix != null) stats.push(["新摘录前后 · 相同开头 / 变化后缀", number(r.cut_prefix) + " / " + number(r.cut_suffix) + " token"]);
       if (r.cut_deferred) stats.push(["本次保留前缀", "窗口仍够用，暂缓摘录"]);
       if (r.context_full) stats.push(["窗口不足", "请先压缩历史或减小输出预算"]);
