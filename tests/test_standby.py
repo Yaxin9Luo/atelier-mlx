@@ -42,6 +42,21 @@ class Offline(Synthetic):
 
 
 class StandbyTests(HomeTest):
+    def test_reuse_only_matching_cpu_resources_within_one_worker(self):
+        for spec in (TEXT, HYBRID):
+            engine = Offline(spec, PLAN)
+            counter = Counter.detach(engine)
+            tokenizer, processor = counter.resources(spec, PLAN)
+            self.assertIs(tokenizer, engine.backend.tok)
+            self.assertIs(processor, engine.backend.vision.pre if spec.vision else None)
+            with self.assertRaises(ValueError):
+                counter.resources(replace(spec), PLAN)
+            with self.assertRaises(ValueError):
+                counter.resources(spec, replace(PLAN))
+            counter.geometry = None if spec.vision else (1, 2, None)
+            with self.assertRaises(ValueError):
+                counter.resources(spec, PLAN)
+
     def test_detached_counter_does_not_own_model_or_last_prompt(self):
         engine = Offline(HYBRID, PLAN)
         engine.backend.model = Mock(config=engine.backend.model.config)

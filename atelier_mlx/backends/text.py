@@ -17,10 +17,16 @@ def parent_end(prompt, cursor, interval, alignment):
 class Text:
     disk = None
 
-    def __init__(self, spec):
-        from mlx_lm import load
+    def __init__(self, spec, *, tokenizer=None):
+        if tokenizer is None:
+            from mlx_lm import load
 
-        self.model, self.tok = load(str(spec.path))
+            self.model, self.tok = load(str(spec.path))
+        else:
+            from mlx_lm.utils import load_model
+
+            self.model, _ = load_model(spec.path)
+            self.tok = tokenizer
         self.model.eval()
         self.reset()
 

@@ -277,6 +277,7 @@
           ["加载前拦截超窗", number(data.info.wake_overflows || 0) + " 次"],
           ...(data.info.last_wake_floor_mib ? [["最近请求的唤醒下限", MiB(data.info.last_wake_floor_mib)]] : []),
         ] : []),
+        ...(data.info.host_reuses ? [["唤醒时沿用分词器", number(data.info.host_reuses) + " 次"]] : []),
         ...(data.info.counter_ready_s != null ? [
           ["启动 CPU 计数", fmt(data.info.counter_ready_s, " s", 2)],
         ] : []),

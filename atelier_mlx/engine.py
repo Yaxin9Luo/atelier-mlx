@@ -72,7 +72,8 @@ class Counter:
     entire model alive. No previous token IDs or image features are needed.
     """
 
-    def __init__(self, policy, tok, disk, geometry):
+    def __init__(self, spec, policy, tok, disk, geometry):
+        self.spec = spec
         self.policy = policy
         self.tok = tok
         self.disk = disk
@@ -86,7 +87,7 @@ class Counter:
         if engine.spec.vision:
             config = backend.model.config
             geometry = config.video_token_id, config.image_token_id, backend.vision.pre
-        counter = cls(engine.policy, backend.tok, backend.disk, geometry)
+        counter = cls(engine.spec, engine.policy, backend.tok, backend.disk, geometry)
         counter.windows.cuts.update(engine.windows.cuts)
         return counter
 
@@ -94,16 +95,26 @@ class Counter:
     def start(cls, spec, policy, disk):
         """No model creation, weight tensor mapping or accelerator forwards."""
         offline()
-        from mlx_lm.utils import load_tokenizer
+        from mlx_lm.utils import load_config, load_tokenizer
 
-        config = load_json(spec.path / "config.json")
+        # Match the respective native paths. The text checkpoint's
+        # generation_config can extend the set of stop tokens.
+        config = load_json(spec.path / "config.json") if spec.vision else load_config(spec.path)
         tok = load_tokenizer(spec.path, eos_token_ids=config.get("eos_token_id"))
         geometry = None
         if spec.vision:
             from .backends.pixels import load_processor
 
             geometry = config["video_token_id"], config["image_token_id"], load_processor(spec.path)
-        return cls(policy, tok, disk, geometry)
+        return cls(spec, policy, tok, disk, geometry)
+
+    def resources(self, spec, policy):
+        """Only hand back this worker's CPU assets, after its file stamp check."""
+        if self.spec is not spec or self.policy is not policy:
+            raise ValueError("Standby counter belongs to another model or policy")
+        if bool(self.geometry) != spec.vision:
+            raise ValueError("Standby processor does not match this backend")
+        return self.tok, self.geometry[2] if self.geometry else None
 
     def estimate(self, ids, images):
         from .backends.pixels import Pixels
@@ -157,9 +168,10 @@ class Engine:
     retained_input = 0
     windows = None
 
-    def __init__(self, spec, policy):
+    def __init__(self, spec, policy, *, resources=None):
         if policy.aligned_prefill and spec.vision:
             raise ValueError("Full-attention text model required for aligned prefill")
+        tok, processor = resources if resources is not None else (None, None)
         self.guard = WorkerGuard(spec)
         offline()
         import mlx.core as mx
@@ -168,11 +180,11 @@ class Engine:
         if spec.vision:
             from .backends.vision import Vision
 
-            self.backend = Vision(spec)
+            self.backend = Vision(spec, tokenizer=tok, processor=processor)
         else:
             from .backends.text import Text
 
-            self.backend = Text(spec)
+            self.backend = Text(spec, tokenizer=tok)
         self.spec = spec
         self.policy = policy
         self.scope = None

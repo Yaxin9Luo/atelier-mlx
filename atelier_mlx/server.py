@@ -19,6 +19,7 @@ import threading
 import time
 import zlib
 from collections import OrderedDict
+from functools import partial
 from pathlib import Path
 
 from .capacity import estimate, wake_budget
@@ -364,15 +365,23 @@ class Gateway:
                 if counter is not None and self._model_stamp() != stamp:
                     raise RuntimeError("Local model files changed during standby. Restart the service.")
                 baseline = mon.system.get("swap_mib", 0) if counter is not None else 0
+                # Third-party factories and protocol fixtures retain the
+                # existing two-argument construction contract.
+                factory = make_engine
+                if counter is not None and getattr(make_engine, "__init__", None) is Engine.__init__:
+                    factory = partial(make_engine, resources=counter.resources(self.spec, self.policy))
                 with loaded_engine(
-                    self.spec, self.policy, make_engine, mon, self.stopping, swap_baseline=baseline
+                    self.spec, self.policy, factory, mon, self.stopping, swap_baseline=baseline
                 ) as engine:
+                    del factory
                     if stamp is not None and self._model_stamp() != stamp:
                         raise RuntimeError(
                             "Local model files changed during loading. Restart the service."
                         )
                     if counter is not None:
                         engine.windows.cuts.update(counter.windows.cuts)
+                        if isinstance(engine, Engine) and engine.backend.tok is counter.tok:
+                            mon.info["host_reuses"] = mon.info.get("host_reuses", 0) + 1
                         counter = None
                         mon.info["reloads"] = mon.info.get("reloads", 0) + 1
                     if not self.dispatch(engine):

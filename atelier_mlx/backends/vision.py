@@ -14,7 +14,7 @@ MIN_EDIT_REUSE = 64
 class Vision:
     disk = None
 
-    def __init__(self, spec):
+    def __init__(self, spec, *, tokenizer=None, processor=None):
         import mlx.core as mx
         from mlx_lm.utils import load_tokenizer
         from mlx_vlm.speculative.drafters import load_drafter, validate_drafter_compatibility
@@ -29,9 +29,11 @@ class Vision:
         mx.eval(self.model.language_model.parameters())
         self.draft = None
         self.draft_kind = getattr(spec, "draft_kind", "mtp")
-        self.tok = load_tokenizer(
-            spec.path, eos_token_ids=load_json(spec.path / "config.json")["eos_token_id"]
-        )
+        self.tok = tokenizer
+        if self.tok is None:
+            self.tok = load_tokenizer(
+                spec.path, eos_token_ids=load_json(spec.path / "config.json")["eos_token_id"]
+            )
         if spec.draft:
             self.draft, kind = load_drafter(str(spec.draft))
             if kind != self.draft_kind:
@@ -39,7 +41,7 @@ class Vision:
             self.draft.eval()
             validate_drafter_compatibility(self.model, self.draft, kind)
             mx.eval(self.draft.parameters())
-        self.vision = Pixels(self.model, spec.path)
+        self.vision = Pixels(self.model, spec.path, processor=processor)
         self.bank = Checkpoints(self.model, extra=2, spacing=12288)
         self.restore = enable(self.model.language_model, "qk") if self.draft else None
 

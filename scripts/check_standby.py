@@ -40,7 +40,7 @@ else:
 def preflight(alias):
     """Exercise the same prompt counter with local CPU assets and no weights."""
     offline()
-    from mlx_lm.utils import load_tokenizer
+    from mlx_lm.utils import load_config, load_tokenizer
 
     from atelier_mlx.backends.pixels import Pixels
     from atelier_mlx.backends.text import Text
@@ -48,7 +48,7 @@ def preflight(alias):
 
     spec = resolve(alias)
     plan = replace(policy(spec, Hardware.detect(), 4096, 512), compact_tools=True)
-    cfg = load_json(spec.path / "config.json")
+    cfg = load_json(spec.path / "config.json") if spec.vision else load_config(spec.path)
     backend = Vision.__new__(Vision) if spec.vision else Text.__new__(Text)
     backend.tok = load_tokenizer(spec.path, eos_token_ids=cfg.get("eos_token_id"))
     if spec.vision:
@@ -62,6 +62,13 @@ def preflight(alias):
     engine.spec, engine.policy, engine.backend = spec, plan, backend
     engine.windows = ToolWindows()
     cold = Counter.start(spec, plan, None)
+    tokenizer, pre = cold.resources(spec, plan)
+    assert tokenizer is cold.tok and tokenizer.eos_token_ids == backend.tok.eos_token_ids
+    assert tokenizer.detokenizer is not tokenizer.detokenizer
+    if spec.vision:
+        assert pre is cold.geometry[2]
+    else:
+        assert pre is None
     checks = images = excerpts = large = 0
     requests = []
 
@@ -183,7 +190,7 @@ def check_initial_idle(spec, plan, requests):
                 assert not session_path(ports[0]).exists()
 
 
-def test(alias, *, disk=False, bits=16, start_cold=False):
+def test(alias, *, disk=False, bits=16, start_cold=False, reload_tokenizer=False):
     spec = resolve(alias)
     hw = Hardware.detect()
     require_runtime(spec, hw)
@@ -220,7 +227,12 @@ def test(alias, *, disk=False, bits=16, start_cold=False):
             port.append(value)
             ready.set()
 
-        job = pool.submit(serve, gateway, 0, announce=announce)
+        def fresh(spec, plan):
+            # A two-argument factory opts out of host object reuse. Keep CPU
+            # preflight and every other wake step identical for the control.
+            return Engine(spec, plan)
+
+        job = pool.submit(serve, gateway, 0, fresh if reload_tokenizer else Engine, announce)
 
         def guard():
             if job.done():
@@ -276,6 +288,7 @@ def test(alias, *, disk=False, bits=16, start_cold=False):
                 row = after["rows"][-1]
                 info = after["info"]
                 assert info.get("reloads", 0) == i + start_cold
+                assert info.get("host_reuses", 0) == (0 if reload_tokenizer else i + start_cold)
                 assert after["total"] == i + 1 and row["status"] == 200
                 assert row["excerpts"] == 2 and all(n == row["input"] for n in counts)
                 if i:
@@ -292,6 +305,7 @@ def test(alias, *, disk=False, bits=16, start_cold=False):
                             ssd=disk,
                             exact=exact,
                             reloads=info.get("reloads", 0),
+                            host_reuses=info.get("host_reuses", 0),
                             freed_mib=info.get("standby_freed_mib"),
                             idle_mib=info.get("standby_active_mib"),
                             active_mib=row["active_mib"],
@@ -329,8 +343,17 @@ if __name__ == "__main__":
         "--preflight-only", action="store_true", help="Compare counters without loading weights"
     )
     parser.add_argument("--kv-bits", type=int, choices=(4, 8, 16), default=16)
+    parser.add_argument(
+        "--reload-tokenizer", action="store_true", help="control: reload CPU assets on every wake"
+    )
     args = parser.parse_args()
     if args.preflight_only:
         preflight(args.model)
     else:
-        test(args.model, disk=args.ssd, bits=args.kv_bits, start_cold=args.start_standby)
+        test(
+            args.model,
+            disk=args.ssd,
+            bits=args.kv_bits,
+            start_cold=args.start_standby,
+            reload_tokenizer=args.reload_tokenizer,
+        )

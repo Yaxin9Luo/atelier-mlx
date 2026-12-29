@@ -14,8 +14,8 @@ def load_processor(path):
 
 
 class Pixels:
-    def __init__(self, model, path):
-        self.pre = load_processor(path)
+    def __init__(self, model, path, *, processor=None):
+        self.pre = processor if processor is not None else load_processor(path)
         self.model = model
         self.clear()
 
