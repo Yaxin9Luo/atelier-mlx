@@ -270,6 +270,40 @@ class BoundaryTests(TestCase):
 
 
 class ColdTierTests(HomeTest):
+    def test_secondary_fork_reserves_a_third_recurrent_state(self):
+        disk = Snapshots("case", 1, interval=512)
+        state = blank()
+        advance(state, 600)
+        for kv in (state[0], state[2]):
+            kv.keys = SimpleNamespace(shape=(1, 1, 768, 8))
+            kv.nbytes = 768 * 8
+        state[1].cache[0].nbytes = 300_000
+        ids = list(range(1700))
+        with (
+            patch(
+                "atelier_mlx.snapshots.read_vm",
+                return_value=SimpleNamespace(pressure=1, reclaimable=4096),
+            ),
+            patch.object(disk, "write") as write,
+        ):
+            disk.write_root("a", ids, 600, 1600, state, {}, following=2)
+            write.assert_not_called()
+            disk.write_root("a", ids, 600, 1600, state, {})
+            write.assert_called_once()
+
+    def test_subdivide_only_a_newly_written_trim_segment(self):
+        disk = Snapshots("case", 1, interval=512)
+        page = Page(disk.root, 1234, "a", "b", 0, "")
+        stats = {"disk_trim_saved": 1234}
+        self.assertFalse(disk._eligible(page, 1240, stats))
+        disk.written_page = page
+        self.assertFalse(disk._eligible(page, 1234, stats))
+        self.assertFalse(disk._eligible(page, 1240, {}))
+        self.assertTrue(disk._eligible(page, 1240, stats))
+        self.assertTrue(disk._eligible(page, 1746, {}))
+        disk.written_page = None
+        self.assertFalse(disk._eligible(page, 1240, stats))
+
     def test_disk_only_supersedes_a_resident_branch_with_safe_headroom_and_gain(self):
         disk = Snapshots("case", 4)
         ids = list(range(2200))

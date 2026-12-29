@@ -11,6 +11,20 @@ from scripts.measure_tools import verify_pair
 
 
 class AgentResultsTests(TestCase):
+    def test_replaying_a_second_trim_with_and_without_weight_unloads(self):
+        data = memory()
+        for key, n in (("growth_wakes", 3), ("paired_forks", 2)):
+            old, new = (data[key][mode] for mode in ("single", "two"))
+            self.assertEqual([r["new"] for r in old], [13933] * n)
+            self.assertEqual([r["new"] for r in new], [10677] * n)
+            for a, b in zip(old, new, strict=True):
+                self.assertGreater(b["read_mib"], a["read_mib"])
+                self.assertLess(b["write_mib"], a["write_mib"])
+        for rows, seconds in ((old, 30.91031), (new, 24.65936)):
+            self.assertAlmostEqual(sum(r["seconds"] for r in rows), seconds)
+        cold = data["growth_wakes"]
+        self.assertGreater(cold["two"][0]["wall_s"], cold["single"][0]["wall_s"])
+
     def test_summary_triggers_do_not_change_the_enforced_window(self):
         rows = memory()["client_timing"]
         self.assertFalse(rows["large"][22]["passed"])

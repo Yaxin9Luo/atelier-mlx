@@ -465,25 +465,39 @@ class Snapshots:
             if layer in self.origins:
                 self.origins[layer] = tuple(p for p in self.origins[layer] if p.end <= matched)
 
-    def write_root(self, scope, ids, n, end, state, stats):
-        """Only split a cold segmented prefill if both snapshots can fit.
+    def write_root(self, scope, ids, n, end, state, stats, *, following=1):
+        """Split a segmented prefill only if all planned checkpoints can fit.
 
-        Capture the recurrent tensors while they still match the schema.
-        The later write adds just the KV delta and its own full recurrent state.
+        A possible second cut may subdivide one large eligible write.
+        Reserve the fixed cost of every recurrent snapshot before splitting.
         """
         if not self.interval or n < MIN_DISK_GAIN or end - n < self.interval:
             return
+        chain = self.origins.get(attention_layer(state), ())
+        if chain and not self._eligible(chain[-1], n, stats):
+            return
+        depth = len(chain) + 1 + following
+        if depth > MAX_CHAIN:
+            return
         slope = sum(c.nbytes // capacity(c) for c in state if hasattr(c, "offset"))
         fixed = sum(x.nbytes for _, buf, _, _ in save_linear(state) for x in buf if x is not None)
-        if self.limit < end * slope + 2 * (fixed + 65536):
+        if self.limit < end * slope + depth * (fixed + 65536):
             return
         vm = read_vm()
         if not vm or vm.pressure != 1 or vm.reclaimable < 1536 + (n * slope + fixed) // MIB:
             stats["disk_skips"] = stats.get("disk_skips", 0) + 1
             return
         self.write(scope, ids, [], n, state, stats)
-        if stats.get("disk_rows") == n:
+        if self.written_page and self.written_page.end == n:
             stats["disk_root_saved"] = n
+            if following == 2:
+                stats["disk_trim_saved"] = n
+
+    def _eligible(self, parent, n, stats):
+        # Only subdivide a new segment within *this same request*. A page
+        # restored or held over from an earlier one must meet the interval.
+        split = parent is self.written_page and parent.end == stats.get("disk_trim_saved")
+        return n > parent.end and (n - parent.end >= self.interval or split)
 
     def write(self, scope, ids, anchors, n, state, stats):
         if n < 512 or n >= len(ids):
@@ -492,7 +506,7 @@ class Snapshots:
 
         layer = attention_layer(state)
         chain = self.origins.get(layer, ()) if self.interval else ()
-        if chain and n < chain[-1].end + self.interval:
+        if chain and not self._eligible(chain[-1], n, stats):
             return
         with measured(stats):
             owner = prefix_key(self.identity, scope, ids, anchors, n)

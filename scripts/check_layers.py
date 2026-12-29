@@ -41,7 +41,7 @@ def exercise(lm, tasks, bits, check, grouped=False, group=64):
     def empty():
         return attention_format(lm.make_cache(), bits, group)
 
-    def run(bank, ids, info, expected, *, disk=None, repeat=None, anchor=root):
+    def run(bank, ids, info, expected, *, disk=None, repeat=None, anchor=root, paired=False):
         use = bank.begin(lm, ids, [], empty)
         state, start = use.cache, use.n
         if start != expected:
@@ -67,7 +67,9 @@ def exercise(lm, tasks, bits, check, grouped=False, group=64):
                 assert state_position(state) == pos
                 if pos in cuts:
                     bank._mark(pos)
-                if disk and pos == anchor:
+                if disk and paired and pos == root:
+                    disk.write_root("project", ids, pos, end, state, stats, following=2)
+                elif disk and pos == anchor:
                     disk.write_root("project", ids, pos, end, state, stats)
                 if disk and pos == end:
                     disk.write("project", ids, [], pos, state, stats)
@@ -144,6 +146,25 @@ def replay(lm, bits, tasks, root, fork, refs, run, empty):
     bank.ids, bank.prompt_end = revised[:n_edit], n_edit
     bank._mark(n_edit)
     edit_verified = run(bank, revised, b, n_edit, repeat=refs[1])
+    # Exercise a close pair of boundaries inside a single segmented
+    # prefill. The two forks are only 75 positions apart in this fixture.
+    pair = Snapshots(f"pair-{bits}", 256, interval=512)
+    bank.clear()
+    _, saved = run(bank, before, a, 0, disk=pair, anchor=fork, paired=True)
+    assert saved["disk_trim_saved"] == root and saved["disk_root_saved"] == fork
+    pair_verified = 0
+    for ids, info, expected, ref, parts in (
+        (before, a, n, refs[0], 3),
+        (revised, b, fork, refs[1], 2),
+        (after, c, root, refs[2], 1),
+    ):
+        bank.clear()
+        stats = {}
+        end, bank.state = pair.load("project", ids, [], empty, stats)
+        assert end == expected and stats["disk_parts"] == parts
+        bank.ids, bank.prompt_end = ids[:end], end
+        bank._mark(end)
+        pair_verified += run(bank, ids, info, end, repeat=ref)
     print(
         json.dumps(
             dict(
@@ -154,6 +175,7 @@ def replay(lm, bits, tasks, root, fork, refs, run, empty):
                 restored=n,
                 comparisons=verified,
                 tool_comparisons=edit_verified,
+                split_comparisons=pair_verified,
                 cache_mib=round(mem / MIB, 2),
                 peak_mib=round(mx.get_peak_memory() / MIB, 1),
                 exact=True,

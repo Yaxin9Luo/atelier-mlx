@@ -29,6 +29,7 @@ cut_prefix cut_suffix cut_deferred indexed_excerpts disk_cut_saved disk_cut_rest
 trimmed_excerpts trim_saved
 aligned_replay
 cache_mib idle_mib idle_branches evictions hot_hit reclaimed_mib tool_anchor root_anchor pinned_root fork_prefix
+trim_anchor disk_trim_saved
 kv_mib recurrent_mib kv_capacity checkpoints park_saved_mib parked_prefix output_limit tool_rejected
 pressure_step pressure_trim disk_parts disk_rows disk_base disk_skips disk_delta disk_root_saved disk_root_hit
 disk_live disk_avoided_mib disk_skipped_parts

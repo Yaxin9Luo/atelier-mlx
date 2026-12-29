@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 from statistics import mean, median
 
-from .agent_replay import EVIDENCE, require, sum_field, table
+from .agent_replay import EVIDENCE, require, sum_field, table, work
 
 
 def branches(root):
@@ -763,6 +763,88 @@ def trim_answers(root):
     return report
 
 
+def growth_wakes(root):
+    rows = table("growth_wakes4", "order index", root)
+    require(len(rows) == 42, "Missing repeated-wake trials")
+    report = {}
+    for mode, orders in (("single", (1, 4, 5)), ("two", (2, 3, 6))):
+        paired = mode == "two"
+        series = []
+        for order in orders:
+            group = [rows[order, i] for i in range(7)]
+            for i, r in enumerate(group):
+                require(r["policy"] == mode and r["start_cold"] and r["ssd"], "Invalid growth arm")
+                require(r["bits"] == 16 and r["exact"] and r["output"] == 4, "Wrong field")
+                require(r["input"] == rows[1, i]["input"] and r["preflights"] == 3, "Counter change")
+                require(r["reloads"] == r["host_reuses"] == i + 1, "Worker carried across turns")
+                require(r["excerpts"] == min(i + 13, 18) and r["symbol_lines"] == 1, "Excerpt count")
+                require(
+                    r["trimmed_excerpts"] == (11, 11, 11, 11, 15, 16, 16)[i], "Unexpected second cut"
+                )
+                require(r["trim_saved"] == (693, 0, 0, 0, 252, 63, 0)[i], "Wrong second-stage savings")
+                require(
+                    r["reused"] == (0, 1951, 1951, 1951, 1628 * paired, 1628 * paired, 3397)[i],
+                    "Wrong growth reuse",
+                )
+                if i:
+                    require(r["idle_mib"] == 0 and r["freed_mib"] > 0, "Failed growth unload")
+                require(
+                    bool(r["disk_parts"]) == bool(r["reused"]) == bool(r["disk_mib"]), "Invalid SSD hit"
+                )
+                require(
+                    0 < r["startup_s"] <= r["queue_s"] and 0 < r["ttft_s"] <= r["wall_s"], "Invalid wake"
+                )
+            series.append(
+                dict(
+                    new=work(group),
+                    read_mib=round(sum_field(group, "disk_mib"), 2),
+                    write_mib=round(sum_field(group, "disk_saved"), 2),
+                    wall_s=round(sum_field(group, "wall_s"), 3),
+                )
+            )
+        report[mode] = series
+    return report
+
+
+def paired_forks(root):
+    rows = table("paired_forks4", "lap policy index", root)
+    require(len(rows) == 28, "Missing alternating fork tests")
+    report = {"single": [], "two": []}
+    for lap in (0, 1):
+        for mode, series in report.items():
+            two = mode == "two"
+            group = [rows[lap, mode, i] for i in range(7)]
+            for i, r in enumerate(group):
+                require(r["order"] == (i + lap + two) % 2, "Pair order did not reverse")
+                require(r["step"] == min(i + 14, 19), "Wrong replay step")
+                require(r["exact"] == r["same_input"] == r["same_output"] == 1, "Pair drift")
+                for key in ("input", "output", "trimmed_excerpts", "trim_saved", "trim_anchor"):
+                    require(r[key] == rows[0, "single", i][key], "Growth control mismatch")
+                require(r["disk_cut_restored"] == int(i > 0), "Wrong cut after reopen")
+                require(
+                    r["reused"] == (0, 1951, 1951, 1951, 1628 * two, 1628 * two, 3397)[i],
+                    "Wrong disk fork",
+                )
+                require(bool(r["reused"]) == bool(r["disk_parts"]) == bool(r["disk_mib"]), "False hit")
+                require(
+                    r["disk_trim_saved"] == (r["trim_anchor"] if two and i in (0, 5) else 0),
+                    "Wrong second fork saved",
+                )
+                require(
+                    0 < r["disk_s"] <= r["seconds"] and 0 < r["ttft_s"] <= r["seconds"], "Bad duration"
+                )
+            series.append(
+                dict(
+                    new=work(group),
+                    read_mib=round(sum_field(group, "disk_mib"), 2),
+                    write_mib=round(sum_field(group, "disk_saved"), 2),
+                    first_s=round(sum_field(group, "ttft_s"), 5),
+                    seconds=round(sum_field(group, "seconds"), 5),
+                )
+            )
+    return report
+
+
 def analyze(root=EVIDENCE):
     return dict(
         branches=branches(root),
@@ -787,6 +869,8 @@ def analyze(root=EVIDENCE):
         enforced_windows=enforced_windows(root),
         client_timing=client_timing(root),
         symbol_answers=symbol_answers(root),
+        growth_wakes=growth_wakes(root),
+        paired_forks=paired_forks(root),
         trim_answers=trim_answers(root),
     )
 

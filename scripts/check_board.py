@@ -33,7 +33,9 @@ def run():
             reserve_mib=1024,
             room_refusals=1,
         )
-        fixture["info"]["policy"].update(compact_tools=True, keep_symbols=True, hot_mib=768, kv_bits=8)
+        fixture["info"]["policy"].update(
+            compact_tools=True, keep_symbols=True, trim_excerpts=True, hot_mib=768, kv_bits=8
+        )
         fixture["info"]["budget"] = layouts_for(65536, 153944064, 32768, 4096, 768)
         fixture["rows"][-2].update(output_limit=1, tool_rejected=1)
         for i, row in enumerate(fixture["rows"]):
@@ -47,7 +49,9 @@ def run():
             request_floor_mib=1188,
             credited_mib=32,
             compacted=1,
-            excerpts=2,
+            excerpts=6,
+            trimmed_excerpts=3,
+            trim_saved=104,
             indexed_excerpts=1,
             symbol_lines=1,
             aligned_replay=49,
@@ -55,7 +59,9 @@ def run():
             disk_cut_saved=1,
             disk_cut_restored=1,
             saved_tokens=600,
-            tool_anchor=180,
+            tool_anchor=1620,
+            trim_anchor=960,
+            disk_trim_saved=960,
             cache_mib=622.5,
             kv_mib=182.5,
             recurrent_mib=440,
@@ -190,6 +196,9 @@ def run():
             assert "107.9 MiB" in page.locator("#detail").inner_text()
             assert "沿用摘录位置" in page.locator("#detail").inner_text()
             assert "摘录匹配代码标识符" in page.locator("#detail").inner_text()
+            assert "3 条在用 · 本次节省 104 token" in page.locator("#detail").inner_text()
+            assert "旧摘录快照目标" in page.locator("#detail").inner_text()
+            assert "SSD 旧摘录前缀写入" in page.locator("#detail").inner_text()
             assert "入队到首 token" in page.locator("#detail").inner_text()
             assert "SSD 摘录边界" in page.locator("#detail").inner_text()
             assert "已核验并恢复" in page.locator("#detail").inner_text()
@@ -199,6 +208,7 @@ def run():
                 assert page.locator("#table tr[data-id]").count() == 1
             page.locator("[data-screen=tuning]").click()
             assert "MTP" in page.locator("#config").inner_text()
+            assert "二次缩短旧摘录" in page.locator("#config").inner_text()
             assert "34.0 KiB" in page.locator("#config").inner_text()
             assert "4.91 s" in page.locator("#config").inner_text()
             assert "闲置卸载权重" in page.locator("#config").inner_text()

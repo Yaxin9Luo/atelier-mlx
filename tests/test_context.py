@@ -20,6 +20,27 @@ def tokens(messages):
 
 
 class MemoryTests(HomeTest):
+    def test_secondary_fork_tracks_the_first_new_trim_without_changing_model_input(self):
+        from atelier_mlx.cache import common
+
+        p = replace(PLAN, compact_tools=True, trim_excerpts=True, context=3800)
+        w = ToolWindows()
+        first = case(8)
+        ids, stats, cut = w.plan(first, p, tokens, anchor=True)
+        plain, bare, same = w.plan(first, p, tokens)
+        self.assertEqual((plain, same), (ids, cut))
+        self.assertNotIn("trim_anchor", bare)
+        self.assertEqual(sanitize(stats), stats)
+        self.assertLess(stats["trim_anchor"], stats["tool_anchor"])
+        w.commit(first.scope, cut)
+        added, a, c = w.plan(case(9), p, tokens, anchor=True)
+        self.assertEqual(common(ids, added), stats["tool_anchor"])
+        self.assertEqual(a["trim_anchor"], stats["trim_anchor"])
+        w.commit(first.scope, c)
+        changed, b, _ = w.plan(case(10), p, tokens, anchor=True)
+        self.assertEqual(common(added, changed), stats["trim_anchor"])
+        self.assertGreater(b["trim_anchor"], stats["trim_anchor"])
+
     def test_second_stage_respects_the_reply_budget_and_never_touches_recent_groups(self):
         with self.assertRaisesRegex(ValueError, "compact-tools"):
             replace(PLAN, trim_excerpts=True)

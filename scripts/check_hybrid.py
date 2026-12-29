@@ -134,6 +134,7 @@ def exercise(path):
         edits=False,
         anchor=0,
         root=0,
+        trim=0,
         bits=16,
         lookup=0,
         hot=0,
@@ -153,6 +154,8 @@ def exercise(path):
         row = {"tool_anchor": anchor} if anchor else {}
         if root:
             row["root_anchor"] = root
+        if trim:
+            row["trim_anchor"] = trim
         tokens = [
             v[0]
             for v in backend.generate(full, anchors, turn, policy, row, update or (lambda **k: None))
@@ -525,6 +528,33 @@ def exercise(path):
         # Force the identical partition at the edit in a cold computation.
         assert resumed == window(revised, 3, anchor=730, root=545, bits=bits)[0]
     print("tool edits after a cold restart recover simultaneous attention and recurrent state")
+    for bits in (16, 8, 4):
+        backend.reset()
+        backend.disk = Snapshots("trim-" + str(bits), 32, interval=512)
+        marks = dict(anchor=797, trim=545, bits=bits)
+        original, cold = window(large, 3, **marks)
+        assert cold["disk_trim_saved"] == 545 and cold["disk_root_saved"] == 797, cold
+        assert {545, 797}.issubset(backend.bank.marks)
+        backend.reset()
+        replay, row = window(large, 3, **marks)
+        assert row["disk_root_hit"] == 545 and row["disk_parts"] == 3 and original == replay
+        storage = backend.disk
+        for fork in (545, 797):
+            backend.disk = storage
+            backend.reset()
+            revised = large[:fork] + [90] * 370
+            resumed, row = window(revised, 3, **marks)
+            assert row["disk_hits"] == fork and row["reused"] == fork
+            backend.disk = None
+            backend.reset()
+            assert resumed == window(revised, 3, **marks)[0]
+        # A template root has priority over the expendable trim mark.
+        backend.reset()
+        backend.disk = Snapshots("priority-" + str(bits), 32, interval=512)
+        _, cold = window(large, 3, anchor=880, trim=760, root=600, bits=bits)
+        assert not cold.get("disk_trim_saved") and cold["disk_root_saved"] == 600
+        backend.disk = None
+    print("two tool forks retain distinct KV and GDN state without replacing a template")
     backend.reset()
     raw, _ = window(seq, 3)
     entry = backend.prompt()

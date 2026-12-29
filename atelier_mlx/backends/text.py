@@ -151,9 +151,15 @@ class Text:
                 # result, often thousands of rows before the volatile tail.
                 # All layers here support taking a prefix of a later cache.
                 tool = stats.get("tool_anchor")
-                if tool and self.disk.interval and not used:
+                if tool and self.disk.interval:
                     pos = parent_end(len(ids), tool, self.disk.interval, alignment)
-                    self.disk.write_root(scope, ids, pos, end, self.state, stats)
+                    older = parent_end(
+                        len(ids), stats.get("trim_anchor", 0), self.disk.interval, alignment
+                    )
+                    if used < older < pos:
+                        self.disk.write_root(scope, ids, older, end, self.state, stats, following=2)
+                    if used < pos:
+                        self.disk.write_root(scope, ids, pos, end, self.state, stats)
                 self.disk.write(scope, ids, [], end, self.state, stats)
 
         sampler = make_sampler(temp=turn.temp, top_p=turn.top_p)

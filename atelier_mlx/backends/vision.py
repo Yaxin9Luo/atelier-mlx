@@ -138,6 +138,13 @@ class Vision:
 
         tool = stats.get("tool_anchor") if self.bank.extra >= 2 else None
         root = stats.get("root_anchor") if self.bank.extra >= 2 else None
+        # A second, earlier tool change can use the spare text-only mark
+        # when no shared template is pinned. Never add a recurrent slot.
+        older = stats.get("trim_anchor") if tool and not root else None
+        if older and 0 < older < tool:
+            root = older
+        else:
+            older = None
         durable = root or tool
         if self.disk:
             live = self.bank.usable(ids, anchors) if self.bank.state is not None else None
@@ -246,9 +253,12 @@ class Vision:
                 reserve(state, initial)
             # Save only on a real prefill boundary, while KV and the
             # recurrent state are simultaneous. Keep the existing template
-            # root when enabled, otherwise protect the impending tool cut.
-            if self.disk and not matched and not imgs and pos == durable and not self.conserve:
-                self.disk.write_root(turn.scope, ids, pos, n_in - tail, state, stats)
+            # priority and permit advancing an old tool parent on append.
+            if self.disk and not imgs and not self.conserve:
+                if pos == older:
+                    self.disk.write_root(turn.scope, ids, pos, n_in - tail, state, stats, following=2)
+                elif pos == durable or (older and pos == tool):
+                    self.disk.write_root(turn.scope, ids, pos, n_in - tail, state, stats)
             # If an edit fell between checkpoints, keep the last natural
             # chunk before that fork. A future sibling can then reuse it.
             # Never split a matmul or copy a snapshot from the old branch.

@@ -199,8 +199,28 @@ def check_initial_idle(spec, plan, requests):
                 assert not session_path(ports[0]).exists()
 
 
+def log_request(alias, step, setting=None):
+    return dict(
+        model=alias,
+        system="Answer user questions based on the recorded build results.",
+        tools=[INSPECT],
+        messages=setting.messages(step) if setting else trace(step),
+        max_tokens=32,
+        temperature=0,
+        top_p=1,
+    )
+
+
 def test(
-    alias, *, disk=False, bits=16, start_cold=False, reload_tokenizer=False, symbols=False, trim=False
+    alias,
+    *,
+    disk=False,
+    bits=16,
+    start_cold=False,
+    reload_tokenizer=False,
+    symbols=False,
+    trim=False,
+    growth=False,
 ):
     spec = resolve(alias)
     hw = Hardware.detect()
@@ -214,15 +234,7 @@ def test(
     setting = SETTINGS[0] if symbols else None
 
     def body(step):
-        return dict(
-            model=alias,
-            system="Answer user questions based on the recorded build results.",
-            tools=[INSPECT],
-            messages=setting.messages(step) if setting else trace(step),
-            max_tokens=32,
-            temperature=0,
-            top_p=1,
-        )
+        return log_request(alias, step, setting)
 
     with (
         device_lock(),
@@ -281,6 +293,10 @@ def test(
             recovery = wait_state("standby" if start_cold else "ready")
             client = Local(port[0])
             steps = (14, 15, 15) if trim else (3, 4, 4)
+            if growth:
+                last = 16 if spec.vision else 19
+                steps = (*range(14, last + 1), last)
+            prior_trim = 0
             for i, step in enumerate(steps):
                 counts = []
                 if i:
@@ -298,7 +314,8 @@ def test(
                         res = client.call(COUNT, dict(body(step), atelier_preflight=True), "project")
                         assert res["atelier"]["tool_window"]["symbol_lines"] == int(symbols)
                         if trim:
-                            assert res["atelier"]["tool_window"]["trimmed_excerpts"] == 11
+                            count = res["atelier"]["tool_window"]["trimmed_excerpts"]
+                            assert prior_trim <= count <= step - 3 and count >= 11
                         assert res["atelier"]["fits"]
                         counts.append(res["input_tokens"])
                     count_s = (time.monotonic() - start) / len(counts)
@@ -318,11 +335,15 @@ def test(
                 assert row["excerpts"] == (step - 1 if trim else 2)
                 assert all(n == row["input"] for n in counts)
                 if trim:
-                    assert row["trimmed_excerpts"] == 11
-                    assert (row.get("trim_saved", 0) > 0) == (i == 0)
+                    current = row["trimmed_excerpts"]
+                    assert prior_trim <= current <= step - 3 and current >= 11
+                    assert not counts or current == count
+                    assert (row.get("trim_saved", 0) > 0) == (current > prior_trim)
+                    prior_trim = current
                 assert row.get("symbol_lines", 0) == int(symbols)
                 if i:
-                    assert bool(row.get("disk_hits")) == disk
+                    if not growth or not disk or i == len(steps) - 1:
+                        assert bool(row.get("disk_hits")) == disk
                     assert row.get("disk_hits", 0) == row["reused"]
                     assert row["indexed_excerpts"] == (steps[i - 1] - 1 if trim else 2)
                 expected = setting.exact if setting else EXPECTED
@@ -350,8 +371,13 @@ def test(
                             trimmed_excerpts=row.get("trimmed_excerpts", 0),
                             trim_saved=row.get("trim_saved", 0),
                             disk_root_saved=row.get("disk_root_saved", 0),
+                            disk_trim_saved=row.get("disk_trim_saved", 0),
                             disk_parts=row.get("disk_parts", 0),
                             tool_anchor=row.get("tool_anchor", 0),
+                            trim_anchor=row.get("trim_anchor", 0),
+                            disk_saved=row.get("disk_saved", 0),
+                            disk_mib=row.get("disk_mib", 0),
+                            disk_s=row.get("disk_s", 0),
                             recovery_s=recovery,
                             queue_s=row["wait_s"],
                             startup_s=info["startup"]["ready_s"],
@@ -379,6 +405,9 @@ if __name__ == "__main__":
     parser.add_argument("--start-standby", action="store_true")
     parser.add_argument("--trim-excerpts", action="store_true", help="use 14 then 15 build logs")
     parser.add_argument(
+        "--growth", action="store_true", help="append logs through multiple trim boundaries"
+    )
+    parser.add_argument(
         "--keep-symbols", action="store_true", help="check named values through restarts"
     )
     parser.add_argument(
@@ -389,6 +418,8 @@ if __name__ == "__main__":
         "--reload-tokenizer", action="store_true", help="control: reload CPU assets on every wake"
     )
     args = parser.parse_args()
+    if args.growth and not args.trim_excerpts:
+        parser.error("--growth requires --trim-excerpts")
     if args.trim_excerpts and (not args.keep_symbols or args.preflight_only):
         parser.error("the long exercise requires --keep-symbols and real generations")
     if args.preflight_only:
@@ -402,4 +433,5 @@ if __name__ == "__main__":
             reload_tokenizer=args.reload_tokenizer,
             symbols=args.keep_symbols,
             trim=args.trim_excerpts,
+            growth=args.growth,
         )

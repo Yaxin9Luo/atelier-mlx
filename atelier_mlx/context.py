@@ -287,6 +287,25 @@ class ToolWindows:
 
         def planned(tokens, cut):
             if anchor:
+                if cut and cut.trim_end:
+                    # A later squeeze can rewrite an older excerpt before
+                    # the next uncut tool. Derive its own causal fork from
+                    # the original result, without moving either cursor.
+                    for i in range(cut.trim_end, cut.end):
+                        if msgs[i] is turn.messages[i]:
+                            continue
+                        raw = turn.messages[i]["content"]
+                        index = ranges.get(i) or Excerpt.locate(raw, self.select, names)
+                        if not index.can_trim(raw):
+                            continue
+                        short = index.render(raw, i, trim=True)
+                        if short == msgs[i]["content"]:
+                            continue
+                        probe = msgs[:i] + [dict(msgs[i], content=short)]
+                        pos = common(tokens, encode(probe))
+                        if 512 <= pos < len(tokens):
+                            stats["trim_anchor"] = pos
+                        break
                 # Locate the *next* edit in rendered token space, even if the
                 # tool result is protected this turn. Never splice token IDs.
                 for group in groups:

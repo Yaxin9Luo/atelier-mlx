@@ -226,6 +226,25 @@ python -m scripts.check_standby qwen4 --start-standby --keep-symbols --trim-exce
 python -m scripts.check_layers qwen27
 ```
 
+### Two different points of change
+
+Shortening an old excerpt can invalidate the checkpoint just before a newer tool result. On a text request without a reserved template, save both if the SSD quota and memory allow. We tested 14, 15, 16, 17, 18 and 19 synthetic build logs followed by a retry of 19. All requests used named excerpts, second-stage trimming and native KV. The two policies processed the same 23,183 input positions per sequence. At log 18 the earlier fork became useful.
+
+| 4B strategy | SSD positions reused in turn order | New positions | MiB read | MiB written |
+| --- | --- | ---: | ---: | ---: |
+| One tool fork | 0 / 1,951 / 1,951 / 1,951 / 0 / 0 / 3,397 | 13,933 | 1,300.82 | 1,833.38 |
+| Also save the earlier fork | 0 / 1,951 / 1,951 / 1,951 / 1,628 / 1,628 / 3,397 | 10,677 | 1,758.72 | 1,375.52 |
+
+The second row saved 23.4% of the prefill work measured in positions. It read more and wrote fewer checkpoint bytes. The table counts file sizes per sequence. The operating system can serve reads from memory or delay writes.
+
+* [One model load, alternating requests](agent/paired_forks4.csv). Each call reset the live KV, CPU index and cut history, and reopened that arm's private snapshot directory. Both orders ran, alternating the first arm by step and reversing it on the second lap. All 14 pairs had identical input and output IDs and all 28 answers were exact. Seven-request totals were **15.12 → 12.19 s** and **15.79 → 12.47 s**, a combined 20.2% saving, excluding setup. This isolates an SSD return with resident weights. A session with useful live KV behaves differently.
+* [Reload weights at each turn](agent/growth_wakes4.csv). Six sessions used order A B B A A B, where A used the earlier single-fork package at `7c49b4d`. All 42 answers and 126 preflight counts matched. Active MLX allocation returned to zero between requests. Request totals including queue and reload were 16.73, 17.77, 15.56 s with A and 19.36, 23.58, 12.73 s with B. Two paired runs took longer with B. These trials do **not** establish a cold-wake time saving. The earlier 12-request trial above also used the single-fork policy.
+
+```sh
+python -m scripts.check_tool_forks qwen4
+python -m scripts.check_standby qwen4 --start-standby --keep-symbols --trim-excerpts --growth --ssd
+```
+
 ### Releasing weights without losing the endpoint
 
 Six [native-KV 4B sessions](agent/standby4.csv) each made three local generations through an authenticated HTTP endpoint. The test configuration uses a one-second idle timer to force two unloads per session. The last two sessions also start with a CPU-only counter. All 18 replies matched the expected two project names. All 42 counts while idle agreed with generation. At the 12 unloads, the MLX active allocator dropped by 2,411.78–2,555.78 MiB, ending at zero. This measures MLX buffers, not system RAM or the Python process footprint.

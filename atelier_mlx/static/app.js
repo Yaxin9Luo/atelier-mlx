@@ -351,6 +351,7 @@
       ["断开后保留已计算的文本输入", p.resume_input ? "已启用" : "关闭"],
       ["旧工具结果摘录", p.compact_tools ? "启用 · 有损" : "关闭"],
       ...(p.keep_symbols ? [["优先保留首轮点名的代码片段", "每条摘录至多两处"]] : []),
+      ...(p.trim_excerpts ? [["二次缩短旧摘录", "普通摘录仍超预算时尝试"]] : []),
       ["默认思考档位", data.info.mode],
     ];
     const startup = data.info.startup;
@@ -436,6 +437,8 @@
       if (Number.isFinite(r.headroom)) stats.push(["输出预算 · 空余位置", number(r.requested_output) + " · " + number(r.headroom)]);
       if (Number.isFinite(r.cache_mib)) stats.push(["注意力 KV · 循环状态", fmt(r.kv_mib, " MiB", 1) + " · " + fmt(r.recurrent_mib, " MiB", 1)]);
       if (r.tool_anchor) stats.push(["工具快照目标", number(r.tool_anchor)]);
+      if (r.trim_anchor) stats.push(["旧摘录快照目标", number(r.trim_anchor)]);
+      if (r.disk_trim_saved) stats.push(["SSD 旧摘录前缀写入", number(r.disk_trim_saved)]);
       if (r.root_anchor) stats.push([r.pinned_root ? "共享前缀已固定" : "共享快照目标", number(r.root_anchor)]);
       if (r.hot_hit) stats.push(["命中来源", "闲置分支"]);
       if (r.retained_input) stats.push(["断开后保留的输入", number(r.retained_input) + " token"]);
@@ -459,7 +462,7 @@
       if (r.park_anchor) stats.push(["切换时可保留边界", number(r.park_anchor) + " token"]);
       if (r.visual_mib) stats.push(["图像特征及网格", fmt(r.visual_mib, " MiB", 2)]);
       if (r.excerpts) stats.push(["摘录条数 · 本次新省", number(r.excerpts) + " · " + number(r.saved_tokens || 0) + " token"]);
-      if (r.trimmed_excerpts) stats.push(["二次缩短 · 计入上项", number(r.trimmed_excerpts) + " 条 · " + number(r.trim_saved || 0) + " token"]);
+      if (r.trimmed_excerpts) stats.push(["其中二次缩短", number(r.trimmed_excerpts) + " 条在用 · 本次节省 " + number(r.trim_saved || 0) + " token"]);
       if (r.symbol_lines) stats.push(["摘录匹配代码标识符", number(r.symbol_lines) + " 处"]);
       if (r.indexed_excerpts) stats.push(["沿用摘录位置", number(r.indexed_excerpts) + " 条 · 跳过重新筛选"]);
       if (r.disk_cut_saved || r.disk_cut_restored) stats.push(["SSD 摘录边界", [r.disk_cut_restored && "已核验并恢复", r.disk_cut_saved && "已保存"].filter(Boolean).join(" · ")]);
