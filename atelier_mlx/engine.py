@@ -261,6 +261,10 @@ class Engine:
         first = None
         finish = None
         stream = self.backend.generate(ids, anchors, turn, self.policy, stats, progress)
+        if self.policy.grouped_kv:
+            from .backends.packed import stream as packed_stream
+
+            stream = packed_stream(stream, self.spec.vision, self.policy.kv_bits, stats)
         try:
             for token, part, reason in stream:
                 finish = reason

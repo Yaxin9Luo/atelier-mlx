@@ -152,6 +152,29 @@ class PolicyTests(HomeTest):
                 cli.execute(args)
             serve.assert_called_once()
 
+    def test_grouped_attention_is_opt_in_and_has_separate_policy_identity(self):
+        baseline = policy(HYBRID, MAC)
+        self.assertNotIn("grouped_kv", baseline.public())
+        for value in (True, "false", 1):
+            with self.assertRaisesRegex(ValueError, "kv-bits"):
+                replace(baseline, grouped_kv=value)
+        args = cli.parser().parse_args(["serve", "spec", "--grouped-kv", "--no-profile"])
+        with (
+            patch("atelier_mlx.cli.Hardware.detect", return_value=MAC),
+            patch("atelier_mlx.cli.resolve", return_value=HYBRID),
+            patch("atelier_mlx.cli.require_runtime"),
+            patch("atelier_mlx.cli.signal.signal"),
+            patch("atelier_mlx.cli.serve") as serve,
+            redirect_stdout(io.StringIO()),
+        ):
+            with self.assertRaisesRegex(ValueError, "kv-bits"):
+                cli.execute(args)
+            serve.assert_not_called()
+            for bits in (4, 8):
+                args.kv_bits = bits
+                cli.execute(args)
+                self.assertTrue(serve.call_args.args[0].policy.public()["grouped_kv"])
+
     def test_memory_and_unsupported_policy_guards(self):
         for kw in (dict(context=1000000), dict(block=2), dict(output=33000), dict(prefill=2)):
             with self.assertRaises(ValueError):

@@ -25,7 +25,7 @@ else:
     from measure_roots import layout
 
 
-def exercise(lm, tasks, bits, check):
+def exercise(lm, tasks, bits, check, grouped=False):
     import mlx.core as mx
 
     # A new transcript, a rewritten old log, then a handoff and exact retry.
@@ -88,6 +88,25 @@ def exercise(lm, tasks, bits, check):
         return copied, stats
 
     refs = [run(Checkpoints(lm), ids, info, 0)[0] for ids, info in tasks[1:4]]
+    # Always compute the reference with stock attention. A numerically
+    # different kernel can be self-consistent across save and restore.
+    if grouped:
+        from atelier_mlx.backends.packed import dispatch
+
+        stats = {}
+        with dispatch(True, bits, stats):
+            replay(lm, bits, tasks, root, fork, refs, run, empty)
+        if not stats.get("grouped_calls"):
+            raise AssertionError("The hybrid attention hook did not run")
+        print(json.dumps(dict(bits=bits, **stats)), flush=True)
+    else:
+        replay(lm, bits, tasks, root, fork, refs, run, empty)
+
+
+def replay(lm, bits, tasks, root, fork, refs, run, empty):
+    import mlx.core as mx
+
+    (before, a), (revised, b), (after, c) = tasks[1:4]
     disk = Snapshots(f"layers-{bits}", 256, interval=512)
     bank = Checkpoints(lm)
     _, report = run(bank, before, a, 0, disk=disk)
@@ -131,7 +150,7 @@ def exercise(lm, tasks, bits, check):
     )
 
 
-def main(alias):
+def main(alias, grouped=False):
     import mlx.core as mx
     from mlx_vlm.utils import load_model
 
@@ -162,14 +181,16 @@ def main(alias):
         if [x.is_linear for x in lm.layers] != [True, True, True, False]:
             raise ValueError("Unexpected first block layout")
         mx.eval(lm.model.parameters())
-        for bits in (16, 8, 4):
+        for bits in (8, 4) if grouped else (16, 8, 4):
             check()
             mx.reset_peak_memory()
-            exercise(lm, tasks, bits, check)
+            exercise(lm, tasks, bits, check, grouped)
             mx.clear_cache()
 
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("model")
-    main(p.parse_args().model)
+    p.add_argument("--grouped", action="store_true")
+    args = p.parse_args()
+    main(args.model, args.grouped)

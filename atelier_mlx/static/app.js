@@ -196,7 +196,7 @@
       meter(active + idle, [cache?.kv_mib, cache?.recurrent_mib, idle, visual]) +
       '<div class="mem-key"><span>注意力 KV</span><span>循环状态</span><span>闲置分支</span>' + (visual ? '<span>图像特征</span>' : '') + '</div>' +
       kv([
-        ["注意力精度", plan.kv_bits ? number(plan.kv_bits) + " 位 · 有损" : "模型原生精度"],
+        ["注意力精度", plan.kv_bits ? number(plan.kv_bits) + " 位 · 有损" + (plan.grouped_kv ? " · 分组读取 K" : "") : "模型原生精度"],
         ["注意力 KV · 已分配位置", MiB(cache?.kv_mib) + " · " + number(cache?.kv_capacity)],
         ["循环状态 · 快照数", MiB(cache?.recurrent_mib) + " · " + number(cache?.checkpoints)],
         ...(visual ? [["图像特征及网格", MiB(visual)]] : []),
@@ -348,6 +348,7 @@
       if (r.parked_prefix) stats.push(["缩存位置 · 释放", number(r.parked_prefix) + " · " + fmt(r.park_saved_mib, " MiB", 1)]);
       if (r.tokenizer_reused) stats.push(["CPU 跳过分词", number(r.tokenizer_reused) + " token"]);
       if (r.tokenizer_local) stats.push(["同次试算复用分词", number(r.tokenizer_local) + " token"]);
+      if (r.grouped_calls) stats.push(["分组读取 K · 各层调用", number(r.grouped_calls)]);
       if (r.park_anchor) stats.push(["切换时可保留边界", number(r.park_anchor) + " token"]);
       if (r.visual_mib) stats.push(["图像特征及网格", fmt(r.visual_mib, " MiB", 2)]);
       if (r.excerpts) stats.push(["摘录条数 · 本次新省", number(r.excerpts) + " · " + number(r.saved_tokens || 0) + " token"]);

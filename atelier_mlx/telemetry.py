@@ -28,7 +28,7 @@ cut_prefix cut_suffix cut_deferred
 cache_mib idle_mib idle_branches evictions hot_hit reclaimed_mib tool_anchor root_anchor pinned_root fork_prefix
 kv_mib recurrent_mib kv_capacity checkpoints park_saved_mib parked_prefix output_limit tool_rejected
 pressure_step pressure_trim disk_parts disk_rows disk_base disk_skips disk_delta disk_root_saved disk_root_hit
-tokenizer_reused tokenizer_local park_anchor visual_mib
+tokenizer_reused tokenizer_local park_anchor visual_mib grouped_calls
 lookup_rounds lookup_proposed lookup_accepted retained_input
 """.split()
 )

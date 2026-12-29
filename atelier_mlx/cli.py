@@ -103,6 +103,11 @@ def parser():
         default=16,
         help="Attention KV precision. 4/8 are lossy, may slow prefill and never quantize GDN",
     )
+    launch.add_argument(
+        "--grouped-kv",
+        action="store_true",
+        help="Experimental grouped QK decode for supported 4/8-bit affine KV",
+    )
     launch.add_argument("--block", type=int, choices=(1, 2, 3, 5, 8))
     launch.add_argument("--mode", choices=("off", "low", "medium", "xhigh"), default="off")
     launch.add_argument("--no-profile", action="store_true")
@@ -503,6 +508,12 @@ def execute(a):
                 print(
                     f"Opt-in {a.kv_bits}-bit KV changes attention numerics. "
                     "Context admission limits are unchanged.",
+                    flush=True,
+                )
+            if a.grouped_kv:
+                plan = replace(plan, grouped_kv=True)
+                print(
+                    "Experimental grouped KV selected. Unsupported layouts keep MLX attention.",
                     flush=True,
                 )
             if a.lookup:

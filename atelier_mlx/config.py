@@ -307,8 +307,11 @@ class Policy:
     kv_bits: int = 16
     lookup: int = 0
     resume_input: bool = False
+    grouped_kv: bool = False
 
     def __post_init__(self):
+        if type(self.grouped_kv) is not bool or (self.grouped_kv and self.kv_bits not in (4, 8)):
+            raise ValueError("--grouped-kv requires --kv-bits 4 or 8")
         if type(self.resume_input) is not bool:
             raise ValueError("Invalid disconnect policy")
         if type(self.lookup) is not int or self.lookup not in (0, 8, 16):
@@ -353,6 +356,8 @@ class Policy:
             data.pop("lookup")
         if not self.resume_input:
             data.pop("resume_input")
+        if not self.grouped_kv:
+            data.pop("grouped_kv")
         return data
 
 
