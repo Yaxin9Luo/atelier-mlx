@@ -95,6 +95,45 @@ python -m scripts.check_native_repair qwen4 --standby --trace-counts --failure-r
 
 To exercise the line check run `.venv/bin/python -m scripts.check_native_repair qwen4 --cases budget --standby --max-identical-rounds 3 --trace-counts`. Add `--dependencies` for the package fixture. Try `--test-line` or `--full-read` independently. The report retains only counters and closed categories. Never execute the proposed edits to reproduce this check.
 
+### When native compaction loses the task
+
+We gave local **4B** the [four-file release](agent27.md#native-claude-code) through Claude Code with Read and Edit only. A separate test process checked the comparison operators and ticket. Each row is one fresh, sandboxed session on the same Mac. The enforced context includes a 1,536-token reply cap. The client hint uses a 100,000-position reference. It does not change the server limit.
+
+| Window | Client hint | Summaries | Summary seconds | New input | Files passed | Exact ticket | Total seconds |
+| ---: | ---: | ---: | ---: | ---: | ---: | :---: | ---: |
+| 12,288 | 8% | 0 | 0 | 3,397 | 2/4 | Yes | 9.619 |
+| 6,144 | 3% | 3 | 48.803 | 10,289 | 2/4 | No | 61.495 |
+| 6,144 | 4% | 1 | 17.100 | 6,102 | 2/4 | Yes | 29.013 |
+| 6,144 | 5% | 0 | 0 | 3,397 | 2/4 | Yes | 13.650 |
+| 6,144, excerpts enabled | 5% | 0 | 0 | 3,391 | 2/4 | Yes | 9.916 |
+
+In the 3% run the ticket was present on request 7, the first summary, and absent on requests 8–11. Request 9 hit the output cap. No server cut took place in any of these sessions. The 5% hint is a diagnostic **above** the 4,608-position input budget. It worked here only because the fixture ended early. A larger tool result can be rejected before that trigger. Runtime differences between these two 5% runs cannot be credited to excerpts.
+
+### Can a new client finish after a failed release?
+
+We checked the edited directory using only the fixture's public tests to decide whether to make one additional request. The second client had a fresh history and the same service, session label and working directory. It could reuse an exact prefix. The decision and follow-up message were fixed before evaluating hidden cases. All runs used a 12,288-position context. Costs include both clients, when applicable, and the checks. The test script exits nonzero on incomplete work even if the client returned a well-formed ticket.
+
+| Additional request | Model forwards | Fresh input | Files passed, before → after | Total seconds |
+| --- | ---: | ---: | ---: | ---: |
+| None | 9 | 3,397 | 2 → 2 | 9.619 |
+| Repeat original instruction | 22 | 6,706 | 2 → 2 | 29.828 |
+| Reopen the rules and failed files from a checkpoint | 12 | 4,960 | 2 → 3 | 19.218 |
+| Also show the public assertions | 12 | 5,007 | 2 → 3 | 21.994 |
+| Attach the `handoff brief` note to the task | 12 | 4,982 | 2 → 3 | 43.850 |
+
+Shipping and quota passed initially. All three targeted requests repaired renewal while booking still failed. In the last run the first booking edit changed the comparison but failed the final check. The next edit violated the permitted syntax structure. The same local formatter as `handoff brief` supplied the note from a live manifest. The benchmark also supplied its own task constraints and filenames, with no generated summary. The CLI's on-disk verification has separate tests.
+
+Returning the ticket alone did not imply completion. These are separate development runs with different temporary directories and background load. The first pass reached the same file outcomes. Its exact tokens could differ. In the last run even the initial client took 23.84 seconds. Fewer processed tokens need not mean a faster run under contention. None of these runs measures 27B performance.
+
+The [session counters](agent/native4.csv) encode passed files in a bit mask with shipping = 1, booking = 2, quota = 4 and renewal = 8. The [request counters](agent/native4_turns.csv) include input, actual reuse and summary costs. The replay checks their arithmetic.
+
+```sh
+# One arm per invocation. Change the client percentage or the follow-up policy.
+python -m scripts.check_native_project qwen4 --reserve-mib 5632 --context 6144 --client-percent 4
+python -m scripts.check_native_project qwen4 --reserve-mib 5632 --on-failure handoff
+python -m scripts.check_native_project qwen4 --reserve-mib 5632 --on-failure brief
+```
+
 ### Making a long prefill interruptible
 
 With a positive `--reserve-mib`, the hybrid worker evaluates the cache graph in groups of four layers for chunks of 512 positions or more and eight layers for shorter chunks. It samples memory between groups. Only a completed token chunk becomes a reusable cursor. The same token boundaries and projections are used. Changes in other applications can still outpace sampling.

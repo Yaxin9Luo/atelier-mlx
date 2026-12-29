@@ -57,6 +57,19 @@
 
 给上面的 `check_reserve` 加上 `--parked`，在 1,024 MiB 闲置池里交替两个项目。[两组实测](../benchmarks/agent/parked_admission.csv)各答对六次，包含两次从闲置池切回以及一次带有其他闲置分支的原地重试。三次都按表中“原项目需要”放行。首次进入第二个项目时复用为零。比抵扣后的下限再少 1 MiB 时会拒绝返回。在下限处换到从未出现的项目也会拒绝。仅下调了准入检查的可用量，真实系统并未被填到只剩这些内存。27B 分组载入权重并加了实验用内存保护，系统曾短暂告警。
 
+## 原生客户端压缩与交接
+
+```sh
+.venv/bin/python -m scripts.check_native_project qwen4 --reserve-mib 5632 \
+  --context 6144 --max-output 1536 --client-percent 4
+.venv/bin/python -m scripts.check_native_project qwen4 --reserve-mib 5632 \
+  --context 12288 --max-output 1536 --on-failure brief
+```
+
+客户端在隔离目录中只能执行 Read 和 Edit。第一次命令比较触发摘要的时机，百分比基于客户端的十万位置参考值。服务端上限不变。第二次允许在公开测试失败后用同一目录启动一次新的客户端。`retry` 重复原请求，`handoff` 给出失败目标和检查记录，`examples` 另附公开断言，`brief` 使用本地交接命令相同的文本格式。默认 `stop` 不追加请求。交接内容确定后才检查隐藏用例，第二次也会核对前面通过的文件是否保持原样。
+
+退出码不为零时先看末尾计数。客户端正常返回工单号、文件测试未全过也会返回失败。`initial` 与 `tests` 分别记录首次和最终的文件验收结果。`outcomes` 中的 `unchanged` 指没有改动，`structure` 表示不符合只改比较运算符的限制，`comparison` 表示通过了语法结构检查，功能测试仍有失败。[4B 结果及计数](../benchmarks/serving.md#when-native-compaction-loses-the-task)
+
 ## 在隔离的仓库副本里验证修复
 
 `python3 -m scripts.check_native_repair --check-only` 使用标准库，先验证三项原版测试会分别发现预设错误，再验证可信原件能通过。`parent` 复现旧版磁盘父段错误。`budget` 与 `fork` 是人工引入的内存预算和前缀边界错误。

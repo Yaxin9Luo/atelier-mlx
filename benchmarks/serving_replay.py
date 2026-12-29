@@ -683,6 +683,80 @@ def repairs(model, root, trials, *, reports=False):
     return result
 
 
+def native_projects(root):
+    runs = table("native4", "arm", root)
+    steps = groups(table("native4_turns", "arm request", root))
+    short = {"hint3": 3, "hint4": 4, "hint5": 5, "hint5ex": 5}
+    restarts = {"retry", "handoff", "examples", "brief"}
+    require(set(steps) == set(short) | restarts | {"wide"}, "Missing local client arm")
+    require({k[0] for k in runs} == set(steps), "Session mix")
+    result = {}
+    for name, rows in steps.items():
+        row = runs[name,]
+        require(
+            row["context"] == (6144 if name in short else 12288)
+            and row["percent"] == short.get(name, 8)
+            and row["compact_tools"] == (name == "hint5ex")
+            and row["reserve_mib"] == 5632
+            and row["kv_bits"] == 16
+            and row["cap"] == 1536,
+            "Different client settings",
+        )
+        require(
+            [r["request"] for r in rows] == list(range(1, row["requests"] + 1))
+            and not rows[0]["reused"]
+            and all(
+                r["input"] + row["cap"] <= row["context"]
+                and 0 < r["output"] <= row["cap"]
+                and 0 < r["ttft_s"] <= r["seconds"]
+                for r in rows
+            ),
+            "Invalid client request",
+        )
+        require(
+            work(rows) == row["new_input"]
+            and sum_field(rows, "output") == row["output"]
+            and sum_field(rows, "compacted") == row["cuts"]
+            and max(r["peak_mib"] for r in rows) == row["peak_mib"]
+            and not row["swap_mib"],
+            "Unexpected project counters",
+        )
+        summaries = [r for r in rows if r["summary_request"]]
+        require(
+            len(summaries) == row["summary_requests"]
+            and sum_field(summaries, "truncated") == row["summary_cap_hits"]
+            and abs(sum_field(summaries, "seconds") - row["summary_s"]) <= 0.001,
+            "Client summary costs disagree",
+        )
+        split = row["first_requests"]
+        before, after = row["before"], row["after"]
+        require(
+            0 < split <= len(rows)
+            and (name in restarts) == (split < len(rows))
+            and row["strict"] <= row["retained"]
+            and 0 <= before < 16
+            and 0 <= after < 16
+            and row["elapsed_s"] >= row["summary_s"],
+            "Invalid task result",
+        )
+        if name in restarts:
+            require(row["untouched"] and before & after == before, "Regressed a passing file")
+        else:
+            require(before == after and row["untouched"] is None, "Extra attempt")
+        result[name] = dict(
+            calls=len(rows),
+            new=work(rows),
+            seconds=row["elapsed_s"],
+            ticket=row["strict"],
+            summaries=len(summaries),
+            before=before.bit_count(),
+            after=after.bit_count(),
+            extra=len(rows) - split,
+            extra_positions=work(rows[split:]),
+        )
+    return result
+
+
 def analyze(root=EVIDENCE):
     return dict(
         prefill_groups=prefill_groups(root),
@@ -702,6 +776,7 @@ def analyze(root=EVIDENCE):
         edits=file_edits(root),
         repairs4=repairs("4", root, 3),
         reported4=repairs("4", root, 1, reports=True),
+        native4=native_projects(root),
         rounds=rounds(root),
         failure_stops=failure_stops(root),
         evidence=repair_evidence(root),

@@ -11,6 +11,19 @@ from scripts.measure_tools import verify_pair
 
 
 class AgentResultsTests(TestCase):
+    def test_native_summary_timing_and_fresh_followups_are_charged_to_the_release(self):
+        data = serving()["native4"]
+        for pct, count, strict in [(3, 3, 0), (4, 1, 1), (5, 0, 1)]:
+            run = data[f"hint{pct}"]
+            self.assertEqual((run["summaries"], run["ticket"], run["after"]), (count, strict, 2))
+        self.assertEqual(data["retry"]["extra"], 13)
+        self.assertEqual(data["retry"]["after"], 2)
+        self.assertEqual(data["handoff"]["extra"], 3)
+        self.assertEqual(data["handoff"]["after"], 3)
+        self.assertEqual(data["examples"]["after"], 3)
+        self.assertEqual((data["brief"]["after"], data["brief"]["extra_positions"]), (3, 1585))
+        self.assertGreater(data["retry"]["extra_positions"], data["handoff"]["extra_positions"])
+
     def test_inline_test_report_is_not_counted_as_a_tool_read_or_a_pass(self):
         r = serving()["reported4"]
         self.assertEqual((r["requests"], r["status_errors"], r["truncated"]), (9, 0, 0))
