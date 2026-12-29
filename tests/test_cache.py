@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from atelier_mlx import cli
 from atelier_mlx.cache import Checkpoints, common, compatible, signature, state_position
-from atelier_mlx.snapshots import Snapshots, files, measured, prefix_key, unpack
+from atelier_mlx.snapshots import Page, Snapshots, ancestry, files, measured, pack, prefix_key, unpack
 
 from .support import HomeTest
 
@@ -145,6 +145,42 @@ class BoundaryTests(TestCase):
 
 
 class ColdTierTests(HomeTest):
+    def test_never_slice_a_mixed_stack_to_an_earlier_position(self):
+        state = blank()
+        advance(state, 33)
+        with self.assertRaises(ValueError):
+            pack(state, 32)
+
+    def test_incremental_links_are_scoped_and_eviction_is_leaf_first(self):
+        disk = Snapshots("case", 1, interval=512)
+        with self.assertRaises(ValueError):
+            Snapshots("case", 1, interval=17)
+
+        def page(end, digit, base=None):
+            suffix = f"-{base.end}-{base.uid}" if base else ""
+            f = disk.root / f"{end}-{'0' * 64}-{digit * 64}{suffix}.safetensors"
+            f.write_bytes(b"x" * 400000)
+            return Page.read(f)
+
+        a = page(700, "a")
+        b = page(1800, "b", a)
+        c = page(2200, "c", a)
+        index = {p.uid: p for p in (a, b, c)}
+        self.assertEqual(ancestry(c, index), (a, c))
+        self.assertEqual(ancestry(b, index), (a, b))
+        with self.assertRaises(ValueError):
+            ancestry(b, {})
+        layer = KV()
+        disk.origins[layer] = (a, c)
+        disk.rewind([layer], 1001)
+        self.assertEqual(disk.origins[layer], (a,))
+        disk.rewind([layer], 699)
+        self.assertEqual(disk.origins[layer], ())
+        disk._trim(0, protect=(a, b))
+        self.assertEqual(set(files(disk.root)), {a.path, b.path})
+        disk._trim(500000)
+        self.assertEqual(files(disk.root), [a.path])
+
     def test_content_key_includes_history_before_cut_and_all_scopes(self):
         ids = [2, 3, 5, 7]
 

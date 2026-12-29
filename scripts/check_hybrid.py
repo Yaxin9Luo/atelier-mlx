@@ -18,7 +18,7 @@ from unittest.mock import patch
 from atelier_mlx.backends.vision import Vision
 from atelier_mlx.config import Policy, pressure
 from atelier_mlx.resident import Branches
-from atelier_mlx.snapshots import Snapshots, pack
+from atelier_mlx.snapshots import Page, Snapshots, files, pack, prefix_key
 from atelier_mlx.telemetry import device_lock
 
 
@@ -223,6 +223,43 @@ def exercise(path):
         backend.reset()
         assert window(sibling, 3, bits=bits)[0] == other
     print("short side branches preserve both histories and independent KV allocations")
+    for bits in (16, 8, 4):
+        backend.reset()
+        backend.disk = Snapshots("chain-" + str(bits), 32, interval=512)
+        _, first = window(seq, 3, bits=bits)
+        bigger = seq * 2
+        previous, second = window(bigger, 3, bits=bits)
+        assert first["disk_rows"] == len(seq) - 128
+        assert second["disk_rows"] == len(seq) and second["disk_base"] == len(seq) - 128, second
+        backend.reset()
+        restored, stats = window(bigger, 3, bits=bits)
+        assert stats["disk_hits"] == len(bigger) - 128 and stats["disk_parts"] == 2
+        assert restored == previous
+        # Damage only this temporary fixture's newest checkpoint. A corrupt
+        # descendant must not invalidate its independent, complete ancestor.
+        owner = prefix_key(backend.disk.identity, "fixture", bigger, [], len(bigger) - 128)
+        pages = [Page.read(p) for p in files(backend.disk.root)]
+        (last,) = [p for p in pages if p.owner == owner and p.parent]
+        (base,) = [p for p in pages if p.uid == last.parent]
+        last.path.write_bytes(b"truncated")
+        backend.reset()
+        recovered, stats = window(bigger, 3, bits=bits)
+        assert stats["disk_hits"] == len(seq) - 128 and stats["disk_errors"] == 1, stats
+        assert recovered == previous
+        # A correct leaf by itself is unusable. Losing an ancestor must
+        # permit a new independent write for that exact same prefix.
+        base.path.write_bytes(b"truncated")
+        backend.reset()
+        repaired, stats = window(bigger, 3, bits=bits)
+        assert repaired == previous and not stats.get("disk_hits")
+        assert stats["disk_base"] == 0 and stats["disk_saved"] > 0, stats
+        backend.reset()
+        reloaded, stats = window(bigger, 3, bits=bits)
+        assert stats["disk_parts"] == 1 and reloaded == previous, stats
+        backend.disk = None
+    print(
+        "incremental KV, complete GDN at each boundary, checked restore and corrupt-leaf fallback passed"
+    )
     backend.reset()
     raw, _ = window(seq, 3)
     entry = backend.prompt()

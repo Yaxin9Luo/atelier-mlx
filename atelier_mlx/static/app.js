@@ -195,6 +195,7 @@
         ["闲置分支 · 预算", plan.hot_mib ? MiB(idle) + " / " + MiB(plan.hot_mib) : "关闭"],
         ["分支命中 · 驱逐", number(sum(completed,"hot_hit")) + " · " + number(cache?.evictions || 0)],
         ["SSD 恢复位置", data.info.ssd_mib ? number(sum(completed, "disk_hits")) : "关闭"],
+        ...(data.info.ssd_step ? [["增量写入间隔", number(data.info.ssd_step) + " token"]] : []),
         ["进程内清空 · 退让及过期回收", number(resets) + " · " + MiB(freed)],
       ]));
     const recent = rows.slice(-40).reverse();
@@ -211,6 +212,7 @@
       if (q.compacted) notes.push("摘录 −" + number(q.saved_tokens));
       if (q.hot_hit) notes.push("热命中");
       if (q.disk_hits) notes.push("SSD");
+      if (q.disk_base) notes.push("增量写入");
       if (q.reclaimed_mib) notes.push("回收 " + MiB(q.reclaimed_mib));
       const newTokens = known ? q.input - (q.reused || 0) : null;
       const text = label(id) + "，输入 " + number(q.input) + "，复用 " + number(q.reused) +
@@ -316,6 +318,8 @@
       if (Number.isFinite(r.cache_mib)) stats.push(["注意力 KV · 循环状态", fmt(r.kv_mib, " MiB", 1) + " · " + fmt(r.recurrent_mib, " MiB", 1)]);
       if (r.root_anchor || r.tool_anchor) stats.push([r.tool_anchor ? "工具快照目标" : "共享快照目标", number(r.tool_anchor || r.root_anchor)]);
       if (r.hot_hit) stats.push(["命中来源", "闲置分支"]);
+      if (r.disk_parts) stats.push(["SSD 恢复片段", number(r.disk_parts)]);
+      if (r.disk_rows) stats.push(["SSD 新写 KV 行 · 继承位置", number(r.disk_rows) + " · " + number(r.disk_base)]);
       if (r.fork_prefix) stats.push(["分支共享位置", number(r.fork_prefix) + " token"]);
       if (r.pressure_trim) stats.push(["请求中内存退让", r.pressure_step ? "后续分块上限 " + number(r.pressure_step) : "已释放可回收缓存"]);
       if (r.parked_prefix) stats.push(["缩存位置 · 释放", number(r.parked_prefix) + " · " + fmt(r.park_saved_mib, " MiB", 1)]);

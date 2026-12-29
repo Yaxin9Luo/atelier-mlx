@@ -115,6 +115,12 @@ def parser():
     )
     launch.add_argument("--no-record", action="store_true", help="only keep metrics in memory")
     launch.add_argument(
+        "--ssd-step",
+        type=number(0, 65536),
+        default=0,
+        help="Opt into incremental SSD writes every N new positions (512–65536) with --ssd-mib",
+    )
+    launch.add_argument(
         "--cache-idle",
         type=number(0, 86400),
         default=0,
@@ -468,6 +474,8 @@ def execute(a):
                 cache_idle=a.cache_idle,
                 tuned=bool(profile),
             )
+            if a.ssd_step and (not a.ssd_mib or a.ssd_step < 512):
+                raise ValueError("Use --ssd-step 512–65536 together with --ssd-mib")
             if a.ssd_mib:
                 if a.no_record:
                     raise ValueError("Choose either --no-record or --ssd-mib")
@@ -477,8 +485,10 @@ def execute(a):
                     "Opt-in SSD cache: private, unencrypted activation tensors. Checking model bytes…",
                     flush=True,
                 )
-                gateway.snapshots = Snapshots(namespace(spec, hw, plan), a.ssd_mib)
+                gateway.snapshots = Snapshots(namespace(spec, hw, plan), a.ssd_mib, interval=a.ssd_step)
                 gateway.monitor.info["ssd_mib"] = a.ssd_mib
+                if a.ssd_step:
+                    gateway.monitor.info["ssd_step"] = a.ssd_step
             if profile:
                 gateway.monitor.info["calibration"] = {
                     k: profile[k] for k in ("axis", "pick", "baseline", "report")

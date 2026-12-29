@@ -70,6 +70,8 @@ class Text:
             freed = shrink(self.state, len(ids) + min(256, turn.cap))
             if freed:
                 stats["reclaimed_mib"] = round(freed / MIB, 2)
+        if self.disk:
+            self.disk.rewind(self.state, used)
         chunk = policy.chunk(len(ids))
         stats.update(
             input=len(ids),
@@ -85,8 +87,11 @@ class Text:
 
         def progress(done, total):
             update(phase="prefill", prefill_done=done)
-            if self.disk and not used and done == total - 1:
-                self.disk.write(turn.scope, ids, [], done, self.state, stats)
+            if self.disk and (not used or self.disk.interval) and done == total - 1:
+                # A changed message often replaces the template's trailing
+                # assistant opener. Keep that tail out of a durable parent.
+                end = len(ids) - 128 if self.disk.interval else used + done
+                self.disk.write(turn.scope, ids, [], end, self.state, stats)
 
         seq = stream_generate(
             self.model,

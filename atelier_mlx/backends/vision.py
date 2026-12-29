@@ -117,6 +117,8 @@ class Vision:
         reuse = self.bank.begin(m, ids, anchors, create)
         state = reuse.cache
         matched = reuse.n
+        if self.disk:
+            self.disk.rewind(state, matched)
         anchor = stats.get("tool_anchor", stats.get("root_anchor", 0)) if self.bank.extra >= 2 else 0
         self.bank.anchor = anchor or None
         n_in = len(ids)
@@ -191,7 +193,7 @@ class Vision:
             self.bank._mark(pos)
         if state_position(state) != pos:
             raise ValueError("Inconsistent post-prefill offsets")
-        if self.disk and not matched:
+        if self.disk and (not matched or self.disk.interval):
             self.disk.write(turn.scope, ids, anchors, pos, state, stats)
         mx.clear_cache()
         chunk = mx.array([ids[pos:]])

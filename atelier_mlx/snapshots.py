@@ -1,8 +1,9 @@
 """Optional bounded local checkpoints. Activation tensors are sensitive data.
 
-This is a cold-start tier. It does not splice chunks or store a transcript.
-Snapshots contain one *complete*, unpadded boundary per file. Loading into
-new cache objects makes it safe to discard a bad entry and fall back to cold.
+Cold prefixes are independent by default. An opt-in continuation records only
+new attention rows plus the full recurrent state at its own exact boundary.
+Every part must belong to one chain, including the numerical origin of the
+attention rows. Never combine unrelated matching text or store a transcript.
 """
 
 from __future__ import annotations
@@ -13,15 +14,52 @@ import os
 import re
 import tempfile
 import time
+import weakref
 from array import array
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 
 from .cache import state_position
 from .config import MIB, home, private_dir
-from .tune import key
+from .tune import key as model_key
 
-PATTERN = re.compile(r"([0-9]{1,7})-([0-9a-f]{64})-([0-9a-f]{64})\.safetensors")
+PATTERN = re.compile(
+    r"([0-9]{1,7})-([0-9a-f]{64})-([0-9a-f]{64})(?:-([0-9]{1,7})-([0-9a-f]{64}))?\.safetensors"
+)
+MAX_CHAIN = 8
+MAX_FILES = 24
+CACHE_ERRORS = (KeyError, ValueError, OSError, RuntimeError, TypeError, IndexError)
+
+
+@dataclass(frozen=True)
+class Page:
+    path: Path
+    end: int
+    owner: str
+    digest: str
+    start: int
+    parent: str
+
+    @classmethod
+    def read(cls, path):
+        n, owner, digest, start, parent = PATTERN.fullmatch(path.name).groups()
+        return cls(path, int(n), owner, digest, int(start or 0), parent or "")
+
+    @property
+    def uid(self):
+        return hashlib.sha256(self.path.name.encode()).hexdigest()
+
+
+def ancestry(leaf, index):
+    chain = [leaf]
+    while chain[-1].parent:
+        child = chain[-1]
+        parent = index.get(child.parent)
+        if not parent or not 0 < parent.end == child.start < child.end or len(chain) >= MAX_CHAIN:
+            raise ValueError("Incomplete or inconsistent snapshot chain")
+        chain.append(parent)
+    return tuple(reversed(chain))
 
 
 def files(root):
@@ -40,7 +78,7 @@ def checksum(p):
 def namespace(spec, hardware, policy):
     # Full content identity, not just the much cheaper tuning fingerprint.
     h = hashlib.sha256(b"atelier-ssd-1")
-    h.update(key(spec, hardware).encode())
+    h.update(model_key(spec, hardware).encode())
     h.update(json.dumps(policy.public(), sort_keys=True).encode())
     for parent in filter(None, (spec.path, spec.draft)):
         for path in sorted(parent.iterdir()):
@@ -59,14 +97,17 @@ def prefix_key(identity, scope, ids, anchors, n):
     return h.hexdigest()
 
 
-def pack(state, n):
-    if state_position(state) != n:
+def pack(state, n, start=0):
+    cursor = state_position(state)
+    # Only a stack consisting entirely of attention can choose an earlier
+    # durable boundary by slicing. Recurrent checkpoints must be synchronous.
+    if not 0 <= start < n <= cursor or (cursor != n and any(not hasattr(c, "offset") for c in state)):
         raise ValueError("Cache cursor and prefix length disagree")
     result = {}
     for i, c in enumerate(state):
         if hasattr(c, "offset"):
             raw = (*c.keys, *c.values) if hasattr(c, "bits") else (c.keys, c.values)
-            tensors = tuple(x[:, :, :n, :] for x in raw)
+            tensors = tuple(x[:, :, start:n, :] for x in raw)
         else:
             if c.left_padding is not None or c.lengths is not None:
                 raise ValueError("Padded state is not reusable")
@@ -115,77 +156,216 @@ def measured(stats):
     t = time.monotonic()
     try:
         yield
-    except (KeyError, ValueError, OSError, RuntimeError, TypeError, IndexError):
+    except CACHE_ERRORS:
         # Failure to read/write the cache is not an inference failure.
         stats["disk_errors"] = stats.get("disk_errors", 0) + 1
     finally:
         stats["disk_s"] = round(stats.get("disk_s", 0) + time.monotonic() - t, 5)
 
 
+def attention_layer(state):
+    return next(c for c in state if hasattr(c, "offset"))
+
+
+def _restore(chain, state):
+    """Rebuild KV in row order, retaining only the terminal GDN snapshot."""
+    import mlx.core as mx
+
+    parts = {
+        f"{i}.{j}": []
+        for i, c in enumerate(state)
+        if hasattr(c, "offset")
+        for j in range(6 if hasattr(c, "bits") else 2)
+    }
+    tensors = {}
+    for page in chain:
+        # Released pages may have been replaced or corrupted since indexing.
+        if page.path.is_symlink() or not page.path.is_file() or checksum(page.path) != page.digest:
+            raise ValueError("Invalid snapshot payload")
+        tensors = mx.load(str(page.path))
+        if page.parent:
+            link = tensors.pop("_origin")
+            if (
+                link.shape != (32,)
+                or link.dtype != mx.uint8
+                or bytes(link.tolist()).hex() != page.parent
+            ):
+                raise ValueError("Invalid snapshot dependency")
+        if len(chain) == 1:
+            break
+        for key, columns in parts.items():
+            block = tensors.pop(key)
+            if block.ndim != 4 or block.shape[2] != page.end - page.start:
+                raise ValueError("Unexpected row span")
+            if columns and (
+                block.dtype != columns[0].dtype
+                or block.shape[:2] + block.shape[3:] != columns[0].shape[:2] + columns[0].shape[3:]
+            ):
+                raise ValueError("Incompatible KV storage")
+            columns.append(block)
+        # Drop intermediate recurrent tensors before reading another part.
+        if page != chain[-1]:
+            tensors.clear()
+    if len(chain) > 1:
+        for key, columns in parts.items():
+            tensors[key] = mx.concatenate(columns, axis=2)
+            mx.eval(tensors[key])
+            columns.clear()
+    mx.eval(list(tensors.values()))
+    return unpack(tensors, state, chain[-1].end)
+
+
 class Snapshots:
-    def __init__(self, identity, mib):
+    def __init__(self, identity, mib, *, interval=0):
+        if type(interval) is not int or interval and not 512 <= interval <= 65536:
+            raise ValueError("Checkpoint interval must be zero or 512–65536 positions")
         self.root = private_dir(private_dir(home()) / "snapshots")
-        self.identity = identity
+        self.identity = (
+            identity if not interval else hashlib.sha256(("segments-1:" + identity).encode()).hexdigest()
+        )
         self.limit = mib * MIB
+        self.interval = interval
+        # Identity of the live attention layer, not text alone, proves that
+        # later rows actually extended a particular snapshot. Weak ownership
+        # prevents a cold cache from pinning the model or an evicted branch.
+        self.origins = weakref.WeakKeyDictionary()
+        # Only a write-side optimization. Restore always hashes the payload
+        # and checks the embedded dependency before passing tensors to MLX.
+        self.verified = {}
         self._trim(0)
 
-    def _trim(self, additional):
-        ordered = sorted(files(self.root), key=lambda p: p.stat().st_mtime_ns)
-        total = sum(p.stat().st_size for p in ordered)
-        while ordered and (total + additional > self.limit or len(ordered) + bool(additional) > 24):
-            p = ordered.pop(0)
-            total -= p.stat().st_size
-            p.unlink()
+    @staticmethod
+    def _stamp(p):
+        s = p.path.stat()
+        return s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns
+
+    def _intact(self, chain, index):
+        for p in chain:
+            if p.uid not in index:
+                return False
+            stamp = self._stamp(p)
+            if self.verified.get(p.uid) != stamp:
+                if checksum(p.path) != p.digest or self._stamp(p) != stamp:
+                    return False
+                self.verified[p.uid] = stamp
+        return True
+
+    def _trim(self, additional, protect=()):
+        ordered = sorted(
+            (Page.read(p) for p in files(self.root)), key=lambda p: p.path.stat().st_mtime_ns
+        )
+        total = sum(p.path.stat().st_size for p in ordered)
+        while ordered and (
+            total + additional > self.limit or len(ordered) + bool(additional) > MAX_FILES
+        ):
+            parents = {p.parent for p in ordered}
+            victim = next((p for p in ordered if p.uid not in parents and p not in protect), None)
+            if not victim:
+                raise ValueError("No room for snapshot chain")
+            ordered.remove(victim)
+            total -= victim.path.stat().st_size
+            victim.path.unlink()
 
     def load(self, scope, ids, anchors, make_empty, stats):
-        import mlx.core as mx
-
         with measured(stats):
-            candidates = []
+            index = {}
             for p in files(self.root):
-                n, owner, digest = PATTERN.fullmatch(p.name).groups()
-                n = int(n)
-                if 0 < n < len(ids) and p.stat().st_size <= self.limit:
-                    candidates.append((n, p, owner, digest))
-            for n, p, owner, digest in sorted(candidates, reverse=True):
-                if owner != prefix_key(self.identity, scope, ids, anchors, n):
+                page = Page.read(p)
+                if not 0 < page.end < len(ids) or p.stat().st_size > self.limit:
                     continue
-                if checksum(p) != digest:
+                if page.owner == prefix_key(self.identity, scope, ids, anchors, page.end):
+                    index[page.uid] = page
+            for page in sorted(index.values(), key=lambda p: p.end, reverse=True):
+                try:
+                    chain = ancestry(page, index)
+                    size = sum(c.path.stat().st_size for c in chain)
+                    if size > self.limit:
+                        continue
+                    state = _restore(chain, make_empty())
+                    for part in chain:
+                        os.utime(part.path, None)
+                    if self.interval:
+                        self.origins[attention_layer(state)] = chain
+                    stats.update(
+                        disk_hits=page.end, disk_mib=round(size / MIB, 2), disk_parts=len(chain)
+                    )
+                    return page.end, state
+                except CACHE_ERRORS:
+                    # A corrupt leaf must not hide a usable ancestor.
                     stats["disk_errors"] = stats.get("disk_errors", 0) + 1
-                    continue
-                tensors = mx.load(str(p))
-                mx.eval(list(tensors.values()))
-                state = unpack(tensors, make_empty(), n)
-                os.utime(p, None)
-                stats.update(disk_hits=n, disk_mib=round(p.stat().st_size / MIB, 2))
-                return n, state
         return None
+
+    def rewind(self, state, matched):
+        """Forget dependents invalidated by an edit before any KV overwrite."""
+        if self.interval:
+            layer = attention_layer(state)
+            if layer in self.origins:
+                self.origins[layer] = tuple(p for p in self.origins[layer] if p.end <= matched)
 
     def write(self, scope, ids, anchors, n, state, stats):
         if n < 512 or n >= len(ids):
             return
         import mlx.core as mx
 
+        layer = attention_layer(state)
+        chain = self.origins.get(layer, ()) if self.interval else ()
+        if chain and n < chain[-1].end + self.interval:
+            return
         with measured(stats):
             owner = prefix_key(self.identity, scope, ids, anchors, n)
-            if any(
-                p.name.startswith(f"{n}-{owner}-") and checksum(p) == PATTERN.fullmatch(p.name)[3]
-                for p in files(self.root)
+            pages = [Page.read(p) for p in files(self.root)]
+            index = {p.uid: p for p in pages}
+            self.verified = {k: v for k, v in self.verified.items() if k in index}
+            for p in pages:
+                if p.owner != owner or p.end != n:
+                    continue
+                try:
+                    existing = ancestry(p, index)
+                except ValueError:
+                    continue
+                if self._intact(existing, index) and all(
+                    a.owner == prefix_key(self.identity, scope, ids, anchors, a.end) for a in existing
+                ):
+                    return
+            # A dropped RAM branch can no longer prove byte-level origin.
+            # Do not link by token ID alone. Consolidate periodically to keep
+            # restart latency and dependency depth bounded.
+            if chain and (
+                len(chain) >= MAX_CHAIN
+                or not self._intact(chain, index)
+                or chain[-1].owner != prefix_key(self.identity, scope, ids, anchors, chain[-1].end)
             ):
+                chain = ()
+            start = chain[-1].end if chain else 0
+            tensors = pack(state, n, start)
+            protected = sum(p.path.stat().st_size for p in chain)
+            payload = sum(v.nbytes for v in tensors.values())
+            if chain and protected + payload + 65536 > self.limit:
+                tensors = pack(state, n)
+                start, chain, protected = 0, (), 0
+                payload = sum(v.nbytes for v in tensors.values())
+            if payload > self.limit:
                 return
-            tensors = pack(state, n)
-            if sum(t.nbytes for t in tensors.values()) > self.limit:
-                return
+            suffix = ""
+            if chain:
+                parent = chain[-1].uid
+                tensors["_origin"] = mx.array(list(bytes.fromhex(parent)), dtype=mx.uint8)
+                suffix = f"-{start}-{parent}"
             with tempfile.NamedTemporaryFile(dir=self.root, suffix=".safetensors", delete=False) as f:
                 tmp = Path(f.name)
             try:
                 mx.save_safetensors(str(tmp), tensors)
                 tmp.chmod(0o600)
                 size = tmp.stat().st_size
-                if size <= self.limit:
+                if size + protected <= self.limit:
                     digest = checksum(tmp)
-                    self._trim(size)
-                    os.replace(tmp, self.root / f"{n}-{owner}-{digest}.safetensors")
-                    stats.update(disk_saved=round(size / MIB, 2))
+                    self._trim(size, protect=chain)
+                    final = self.root / f"{n}-{owner}-{digest}{suffix}.safetensors"
+                    os.replace(tmp, final)
+                    if self.interval:
+                        page = Page.read(final)
+                        self.verified[page.uid] = self._stamp(page)
+                        self.origins[layer] = (*chain, page)
+                    stats.update(disk_saved=round(size / MIB, 2), disk_rows=n - start, disk_base=start)
             finally:
                 tmp.unlink(missing_ok=True)
