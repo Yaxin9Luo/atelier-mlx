@@ -2,6 +2,7 @@
 
 import os
 from pathlib import Path
+from statistics import median
 from tempfile import TemporaryDirectory
 
 from playwright.sync_api import sync_playwright
@@ -29,6 +30,8 @@ def run():
         fixture["info"]["policy"].update(compact_tools=True, hot_mib=768, kv_bits=8)
         fixture["info"]["budget"] = layouts_for(65536, 153944064, 32768, 4096, 768)
         fixture["rows"][-2].update(output_limit=1, tool_rejected=1)
+        for i, row in enumerate(fixture["rows"]):
+            row["wait_s"] = 0.36 if i % 3 else 0.11
         last = fixture["rows"][-1]
         last.update(
             headroom=32768 - last["input"] - 512,
@@ -59,6 +62,7 @@ def run():
             disk_parts=2,
             disk_skipped_parts=1,
         )
+        combined = median(r["wait_s"] + r["ttft_s"] for r in fixture["rows"])
         archive = export(fixture, Path(temp) / "preview.html")
         fixture["info"].update(
             resident=dict(cache_mib=0, idle_mib=0, checkpoints=0, kv_mib=0, recurrent_mib=0),
@@ -68,6 +72,7 @@ def run():
         expired = export(fixture, Path(temp) / "expired.html")
         fixture["info"].pop("budget")  # Old schema-1 archive.
         fixture["rows"] = fixture["rows"][:4]
+        fixture["rows"][0].pop("wait_s")
         for row, case in zip(fixture["rows"], ("cold", "repeat", "suffix", "control"), strict=True):
             row.update(scenario=case, input=4096, output=96, exact=1)
             if case in ("cold", "control"):
@@ -99,11 +104,21 @@ def run():
                 assert page.evaluate("document.documentElement.scrollWidth<=innerWidth"), w
 
             fits()
+            assert "首字中位 · 含排队" in page.locator("#summary").inner_text()
+            assert f"{combined:.2f}" in page.locator("#summary .num").nth(1).inner_text()
             page.screenshot(path=files / f"demo-{w}.png")
             page.locator("#theme").click()
             for metric in ("reuse", "ttft_s", "peak_mib", "decode_tps"):
                 page.locator(f'[data-metric="{metric}"]').click()
                 assert page.locator("#chart circle").count() >= 20
+                assert page.locator('[data-series="engine"]').count() == (metric == "ttft_s")
+                if metric == "ttft_s":
+                    assert "含排队" in page.locator("#scale").inner_text()
+                    page.locator("#chart").press("ArrowLeft")
+                    assert "引擎" in page.locator("#tip").inner_text()
+                    page.screenshot(path=files / f"queue-{w}.png")
+                    page.locator("#chart").press("ArrowRight")
+                    fits()
             page.locator("#chart").press("ArrowLeft")
             page.locator("#chart").press("Enter")
             assert "#020" in page.locator("#currentTitle").inner_text()
@@ -168,6 +183,10 @@ def run():
             fits()
             page.goto(noisy.as_uri())
             page.locator("#warning").wait_for()
+            assert "首字中位 · 引擎" in page.locator("#summary").inner_text()
+            page.locator("[data-metric=ttft_s]").click()
+            assert "引擎首字" in page.locator("#scale").inner_text()
+            assert page.locator('[data-series="engine"]').count() == 0
             assert "不报告加速比" in page.locator("#warning").inner_text()
             assert page.locator("#benchmark").inner_text().count("不报告加速比") == 2
             assert "采样峰值压力" in page.locator("#system").inner_text()

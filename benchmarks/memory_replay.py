@@ -434,6 +434,38 @@ def branch_encoding(root):
     return summary
 
 
+def client_windows(root):
+    """Check every request, including the turns which generate a summary."""
+    rows = table("client_windows", "client early", root)
+    require(len(rows) == 4, "Missing client controls")
+    report = {}
+    for client, reads in (("claude", 8), ("codex", 10)):
+        peaks = []
+        misses = []
+        control = rows[client, 0]
+        for early in (0, 1):
+            row = rows[client, early]
+            require(row["verified_reads"] == reads, "Different work across client runs")
+            require(
+                row["context"] == control["context"] > row["reserve"]
+                and row["reserve"] == control["reserve"] > 0,
+                "Unequal window budgets",
+            )
+            n = [int(t) for t in row["positions"].split()]
+            require(len(n) == reads + row["cuts"] + 1 and min(n) > 0, "Missing request")
+            require(
+                0 < row["cuts"] <= row["resumes"] <= reads
+                if early
+                else row["cuts"] == row["resumes"] == 0,
+                "Incomplete handoff check",
+            )
+            peaks.append(max(n))
+            misses.append(sum(v + row["reserve"] > row["context"] for v in n))
+        require(misses[0] and not misses[1], "Unexpected client fit")
+        report[client] = dict(peaks=peaks, oversized=misses, cuts=rows[client, 1]["cuts"])
+    return report
+
+
 def analyze(root=EVIDENCE):
     return dict(
         branches=branches(root),
@@ -450,6 +482,7 @@ def analyze(root=EVIDENCE):
         cold_cuts=cold_cuts(root),
         standby=standby(root),
         branch_encoding=branch_encoding(root),
+        client_windows=client_windows(root),
     )
 
 

@@ -45,7 +45,6 @@ def measurements():
                 status=200,
                 phase="done",
                 cache="rewind" if row["reused"] else "cold",
-                wait_s=0,
                 step=512,
                 block=1,
             )

@@ -23,6 +23,11 @@ class AgentResultsTests(TestCase):
         self.assertEqual(a["standby"]["probes"], 42)
         self.assertEqual(a["standby"]["idle_mib"], 0)
         self.assertEqual(a["branch_encoding"]["qwen27/620/retry"], [9.701, 0.159])
+        self.assertEqual(a["client_windows"]["claude"]["peaks"], [64340, 26078])
+        self.assertEqual(a["client_windows"]["codex"]["peaks"], [20083, 10876])
+        for run in a["client_windows"].values():
+            self.assertEqual(run["oversized"], [5, 0])
+            self.assertEqual(run["cuts"], 3)
         self.assertEqual(a["precision"]["16g64"]["edits"], 8)
         self.assertEqual(a["precision"]["4g64"]["edits"], 0)
         self.assertEqual(a["precision"]["4g32"]["edits"], 7)

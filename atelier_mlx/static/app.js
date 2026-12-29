@@ -32,6 +32,15 @@
         })
       : "";
   const label = (n) => "#" + String(n).padStart(3, "0");
+  // Older offline records have no queue clock. Never count a missing wait as
+  // zero or splice the two definitions of TTFT into a single time series.
+  const hasWait = (rows) => {
+    if (data.info.benchmark) return false; // No queue in direct engine benchmarks.
+    const timed = rows.filter((r) => Number.isFinite(r.ttft_s));
+    return timed.length > 0 && timed.every((r) => Number.isFinite(r.wait_s));
+  };
+  const firstToken = (r, queued) =>
+    queued && Number.isFinite(r.ttft_s) ? r.ttft_s + r.wait_s : r.ttft_s;
   const median = (vs) => {
     const a = vs.filter(Number.isFinite).sort((a, b) => a - b);
     return a.length ? (a[(a.length - 1) >> 1] + a[a.length >> 1]) / 2 : null;
@@ -89,13 +98,14 @@
       rate = sec ? (count - rows.length) / sec : null;
     const memory = rows.length ? Math.max(...rows.map((x) => x.peak_mib || 0)) / 1024 : null;
     const ok = rows.length;
+    const queued = hasWait(rows);
     html(
       "summary",
       stat("speed", "解码均速", number(rate, 1), "tok/s", number(count) + " 个输出 token") +
         stat(
           "time",
-          "首 token 等待中位数",
-          number(median(rows.map((x) => x.ttft_s)), 2),
+          queued ? "首字中位 · 含排队" : "首字中位 · 引擎",
+          number(median(rows.map((x) => firstToken(x, queued))), 2),
           "s",
           number(ok) + " 次成功 · " + number(data.rows.length - ok) + " 次未完成",
         ) +
@@ -435,7 +445,7 @@
       stats.push(
         ["请求路径", r.route],
         ["首段可见文字", fmt(r.visible_s)],
-        ["排队时间", fmt(r.wait_s)],
+        ["排队时间（含唤醒）", fmt(r.wait_s)],
         ...(Number.isFinite(r.wait_s) && Number.isFinite(r.ttft_s) ? [["入队到首 token", fmt(r.wait_s + r.ttft_s, " s", 2)]] : []),
         ["思考档位", r.mode],
         ["状态码", r.status || "—"],
@@ -455,7 +465,7 @@
       return;
     }
     let s =
-      '<div class="scroll"><table><thead><tr><th>请求</th><th>类型</th><th>输入</th><th>复用率</th><th>首字</th><th>输出</th><th>解码 tok/s</th><th>用时</th><th>状态</th></tr></thead><tbody>';
+      '<div class="scroll"><table><thead><tr><th>请求</th><th>类型</th><th>输入</th><th>复用率</th><th>引擎首字</th><th>输出</th><th>解码 tok/s</th><th>引擎用时</th><th>状态</th></tr></thead><tbody>';
     for (const r of source.slice().reverse()) {
       const kind = scenarios[r.scenario] || (r.images ? "图文" : r.calls || r.tool_results ? "工具" : "文本");
       s += `<tr data-id="${Number(r.id)}" class="${r.id === selected ? "view" : ""}"><td><button>${label(Number(r.id))}</button><time>${local(r.at)}</time></td>
@@ -487,15 +497,18 @@
       svg = host.querySelector("svg"),
       w = host.clientWidth,
       h = host.clientHeight;
-    const [caption, unit, d] = axes[signal],
+    const [title, unit, d] = axes[signal],
       all = runningRows().slice(-40);
+    const queued = signal === "ttft_s" && hasWait(all);
+    const read = (r) => queued ? firstToken(r, true) : value(r, signal);
+    const caption = signal !== "ttft_s" ? title : queued ? "首字含排队" : "引擎首字";
     $("scale").textContent = caption + " · " + unit;
-    $("chartNote").textContent = "最近 " + all.length + " 次请求";
+    $("chartNote").textContent = queued ? "虚线为引擎耗时" : "最近 " + all.length + " 次请求";
     const left = 39,
       right = w - 15,
       top = 14,
       bottom = h - 27;
-    const vals = all.map((r) => value(r, signal)).filter(Number.isFinite);
+    const vals = all.map(read).filter(Number.isFinite);
     $("empty").hidden = !!vals.length;
     $("tip").hidden = true;
     if (!vals.length || right <= left) {
@@ -519,7 +532,7 @@
       const i = tickCount === 1 ? 0 : Math.round((k * (all.length - 1)) / (tickCount - 1));
       out += `<text x="${x(i)}" y="${h - 5}" text-anchor="middle">${label(Number(all[i].id))}</text>`;
     }
-    mapped = all.map((r, i) => ({ x: x(i), y: y(value(r, signal)), r, v: value(r, signal) }));
+    mapped = all.map((r, i) => ({ x: x(i), y: y(read(r)), r, v: read(r) }));
     let series = [];
     function finish() {
       if (!series.length) return;
@@ -532,6 +545,22 @@
       else series.push(pt);
     }
     finish();
+    if (queued) {
+      let path = "", cmd = "M";
+      for (const pt of mapped) {
+        if (!Number.isFinite(pt.v)) {
+          cmd = "M";
+          continue;
+        }
+        const t = y(pt.r.ttft_s);
+        path += `${cmd}${pt.x},${t}`;
+        cmd = "L";
+        if (t - pt.y > 4) {
+          out += `<circle cx="${pt.x}" cy="${t}" r="2" fill="var(--mid)"/>`;
+        }
+      }
+      out += `<path data-series="engine" d="${path}" fill="none" stroke="var(--mid)" stroke-width="1.5" stroke-dasharray="4 4"/>`;
+    }
     const chosen = hover ?? selected ?? all.at(-1).id;
     for (const pt of mapped) {
       if (!Number.isFinite(pt.v)) continue;
@@ -541,6 +570,7 @@
         if (hover != null) {
           const tip = $("tip");
           tip.innerHTML = `${label(Number(pt.r.id))} · ${local(pt.r.at)}<br><b>${fmt(pt.v, " " + unit, d)}</b>`;
+          if (queued) tip.innerHTML += ` · 引擎 ${fmt(pt.r.ttft_s)}`;
           tip.hidden = false;
           tip.style.left = Math.max(0, Math.min(w - tip.offsetWidth, pt.x - tip.offsetWidth / 2)) + "px";
           tip.style.top = (pt.y > 75 ? pt.y - 71 : pt.y + 13) + "px";

@@ -128,7 +128,6 @@ def benchmark(spec, hw, plan, repeat=2, profile=None, notify=noop, make_engine=E
                             at=at,
                             id=len(rows) + 1,
                             route=CHAT,
-                            wait_s=0,
                             status=200,
                             mode="off",
                         )
