@@ -129,7 +129,35 @@ The [27B rewrite](agent/lookup27.csv) uses the same single-comparison change as 
 
 The wide setting accepted 180 of 210 copy proposals over two laps. Verifying those proposals still cost more than using MTP alone. The extra 1,872.8 MiB at width 16 is consistent with thirteen additional steps of recurrent history at roughly 144 MiB per step. This is temporary verification state, separate from the attention cache for the growing conversation. The short-width run had a peak of 16,023.6 MiB. A prior short-width attempt stopped at a system memory warning before producing a timed row. The completed runs recorded normal pressure and no additional swap. Compare methods within each pair because other applications varied across runs.
 
-To reproduce the two paired runs, use `python -m scripts.measure_lookup qwen27 --case rewrite --width 8 16` and `python -m scripts.measure_lookup qwen27 --case rewrite --width 5`. Five is a diagnostic width. The server defaults to MTP without prompt copying on this model. The result is specific to a source rewrite, with no evidence of more successful edits from longer proposals.
+To reproduce the two paired runs, use `python -m scripts.measure_lookup qwen27 --case rewrite --width 8 16` and `python -m scripts.measure_lookup qwen27 --case rewrite --width 5`. The server defaults to MTP without prompt copying on this model. The result is specific to a source rewrite, with no evidence of more successful edits from longer proposals.
+
+### Separating transient verification state from history
+
+The optional `--tiled-verify` path addresses two costs on a single text request. For compatible 4-bit affine projections, neighbouring Metal threadgroups reuse the same rows of weights across short time tiles. Each unpadded GDN layer keeps its starting state, final state and the small transition inputs. A partial acceptance replays only the accepted prefix of the recurrence. An abort restores the original state. Full acceptance keeps the final matrix. Convolution and attention rollback still use MLX-VLM. No extra text, changed checkpoint or external draft model is required.
+
+[All 64 layers](agent/tiled_checks.csv) were read in groups of four to fit beside other applications. For each KV precision the original and tiled verifiers received the same 132-position prefix and 15 blocks, including two aborts. Both retained 72 positions. In total, 8,960 hidden and cache tensors and 45 output projections matched exactly. This tests equality within each precision. It does not establish that 4-bit attention preserves the answers of 16-bit attention.
+
+The [first-group timing test](agent/tiled_first.csv) keeps the first three recurrent layers and one attention layer loaded. It uses 20 alternating pairs per width, then repeats the sweep with the order reversed. Each pair gets the same new inputs and the same retained length. The timer ends after committing and materializing the cache. Extra memory is the peak above active MLX arrays just before that call.
+
+| Verification width | Pass 1 median ms, original → tiled | Pass 2 median ms, original → tiled | Faster tiled calls | Pass 1 extra MiB, original → tiled |
+| ---: | ---: | ---: | ---: | ---: |
+| 3 | 3.71 → 3.61 | 4.54 → 4.72 | 20/40 | 30.47 → 12.47 |
+| 5 | 6.72 → 5.22 | 8.28 → 6.50 | 40/40 | 50.64 → 14.64 |
+| 8 | 9.62 → 7.79 | 12.72 → 10.29 | 40/40 | 80.23 → 17.24 |
+| 11 | 26.74 → 10.20 | 43.51 → 17.27 | 40/40 | 109.04 → 20.61 |
+| 16 | 38.00 → 14.66 | 43.92 → 16.78 | 40/40 | 160.85 → 28.05 |
+
+At width three the direction of the timing change reverses. The smaller temporary allocation is the more consistent benefit. These timings exclude the other 60 layers, draft proposals, output projection, token sampling, tool execution and prefill. To reproduce on an otherwise idle Mac with the pinned vision runtime installed, use
+
+```bash
+python -m scripts.check_tiled
+for bits in 16 8 4
+do
+  python -m scripts.check_tiled qwen27 --bits "$bits"
+done
+python -m scripts.check_tiled qwen27 --time-first-group
+python -m scripts.check_tiled qwen27 --time-first-group --reverse
+```
 
 ## A tool log can move before the next client summary
 

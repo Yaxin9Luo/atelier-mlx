@@ -1,0 +1,4 @@
+bits,depth,prefix,rounds,aborted,retained,tensors,heads,tiled_calls,gdn_blocks,gdn_replays,peak_mib,swap_mib
+16,64,132,15,2,72,2304,15,3855,720,432,1814.9,0
+8,64,132,15,2,72,3328,15,3855,720,432,1813.5,0
+4,64,132,15,2,72,3328,15,3855,720,432,1812.6,0

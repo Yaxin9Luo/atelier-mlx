@@ -25,6 +25,36 @@ from .support import HYBRID, MAC, TEXT, HomeTest
 
 
 class PolicyTests(HomeTest):
+    def test_tiled_verification_requires_an_eligible_drafter(self):
+        base = policy(HYBRID, MAC)
+        self.assertNotIn("tiled_verify", base.public())
+        for bad in ("true", 1, None):
+            with self.assertRaisesRegex(ValueError, "verifier"):
+                replace(base, tiled_verify=bad)
+        args = cli.parser().parse_args(
+            ["serve", "spec", "--tiled-verify", "--lookup", "5", "--no-profile"]
+        )
+        with (
+            patch("atelier_mlx.cli.Hardware.detect", return_value=MAC),
+            patch("atelier_mlx.cli.resolve", return_value=HYBRID) as resolve_model,
+            patch("atelier_mlx.cli.require_runtime"),
+            patch("atelier_mlx.cli.signal.signal"),
+            patch("atelier_mlx.cli.serve") as serve,
+            redirect_stdout(io.StringIO()),
+        ):
+            cli.execute(args)
+            self.assertTrue(serve.call_args.args[0].policy.public()["tiled_verify"])
+            self.assertEqual(serve.call_args.args[0].policy.lookup, 5)
+            for spec in (TEXT, replace(HYBRID, bits=8), replace(HYBRID, draft=None)):
+                resolve_model.return_value = spec
+                with self.assertRaisesRegex(ValueError, "tiled-verify"):
+                    cli.execute(args)
+            resolve_model.return_value = HYBRID
+            args.block = 2
+            with self.assertRaisesRegex(ValueError, "tiled-verify"):
+                cli.execute(args)
+            serve.assert_called_once()
+
     def test_native_auto_compaction_is_opt_in(self):
         self.assertFalse(cli.parser().parse_args(["env", "claude"]).agent_context)
         limits = cli.claude_limits(32768, 4096)

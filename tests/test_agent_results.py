@@ -249,6 +249,10 @@ class AgentResultsTests(TestCase):
         self.assertEqual(large["tps"], [33.54, 29.41, 16.20])
         self.assertEqual(large["peak"], [15735.6, 16455.1, 17608.4])
         self.assertEqual(a["lookup27"]["short"]["tps"], [40.74, 39.30])
+        checks = a["verifier_layers"]
+        self.assertEqual((checks["tensors"], checks["heads"]), (8960, 45))
+        self.assertEqual(checks["timing"][3]["wins"], 20)
+        self.assertEqual(checks["timing"][16]["wins"], 40)
         self.assertLess(max(v["completed"] for v in a["phases4"].values()), 4)
         self.assertEqual(a["phases4"]["feedback"]["refused"], 1)
         layout = a["layouts4"]

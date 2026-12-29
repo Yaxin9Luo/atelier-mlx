@@ -141,6 +141,7 @@ def exercise(path):
         trim=0,
         bits=16,
         lookup=0,
+        tiled=False,
         hot=0,
         temp=0,
         top_p=1.0,
@@ -150,7 +151,16 @@ def exercise(path):
             images=list(images), temp=temp, seed=77, top_p=top_p, cap=cap, scope="fixture"
         )
         policy = Policy(
-            2048, cap, step, width, width, cache_edits=edits, kv_bits=bits, lookup=lookup, hot_mib=hot
+            2048,
+            cap,
+            step,
+            width,
+            width,
+            cache_edits=edits,
+            kv_bits=bits,
+            lookup=lookup,
+            tiled_verify=tiled,
+            hot_mib=hot,
         )
         estimated = backend.estimate(ids, turn.images)
         full, anchors = backend.expand(ids, turn.images)
@@ -284,9 +294,9 @@ def exercise(path):
                     return [t if j < keep else (t + 1) % 127 for j, t in enumerate(tokens)]
 
                 with patch.object(Lookup, "propose", propose):
-                    for _ in range(2):
+                    for tiled in (False, True):
                         replayed, row = window(
-                            seq, 3, cap=len(baseline), lookup=width, temp=temp, top_p=top_p
+                            seq, 3, cap=len(baseline), lookup=width, temp=temp, top_p=top_p, tiled=tiled
                         )
                         assert replayed == baseline and row.get("lookup_rounds", 0) > 0
                         assert row["lookup_accepted"] <= row["lookup_proposed"]

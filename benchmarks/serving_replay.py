@@ -168,6 +168,51 @@ def lookup_hybrid(root):
     return result
 
 
+def verifier_layers(root):
+    checks = table("tiled_checks", "bits", root)
+    require(set(checks) == {(16,), (8,), (4,)}, "Missing KV mode")
+    for (bits,), row in checks.items():
+        require(row["depth"] == 64 and row["swap_mib"] == 0, "Incomplete verifier replay")
+        require(row["prefix"] == 132 and row["retained"] == 72, "Input schedule")
+        require(row["rounds"] == row["heads"] == 15 and row["aborted"] == 2, "Replay depth")
+        # Full precision KV has two tensors per attention layer, packed KV
+        # has six. Every group also compares three GDN pairs and one hidden.
+        per_step = 7 + (2 if bits == 16 else 6)
+        require(row["tensors"] == 16 * (1 + row["rounds"]) * per_step, "State coverage")
+        require(row["tiled_calls"] == 4 * 64 * row["rounds"] + row["heads"], "Skipped tiles")
+        require(
+            row["gdn_blocks"] == 48 * row["rounds"] and row["gdn_replays"] == 48 * 9,
+            "GDN replay schedule",
+        )
+    first = table("tiled_first", "reverse width tiled", root)
+    require(len(first) == 20, "Missing timing arms")
+    result = {}
+    for width in (3, 5, 8, 11, 16):
+        row = dict(medians=[], peaks=[], wins=0, pairs=0)
+        for rev in (0, 1):
+            a, b = (first[rev, width, flag] for flag in (0, 1))
+            for arm in (a, b):
+                require(
+                    arm["layers"] == 4 and arm["pairs"] == 20 and arm["tensors"] == 21 * 9,
+                    "Partial verifier compared the wrong states",
+                )
+                require(min(arm[k] for k in ("median_ms", "mean_ms", "extra_mib")) > 0, "Timing range")
+            require(
+                a["wins"] >= 0 and b["wins"] >= 0 and a["wins"] + b["wins"] <= b["pairs"],
+                "Unpaired timing wins",
+            )
+            row["wins"] += b["wins"]
+            row["pairs"] += b["pairs"]
+            row["medians"].append([a["median_ms"], b["median_ms"]])
+            row["peaks"].append([a["extra_mib"], b["extra_mib"]])
+        result[width] = row
+    return dict(
+        tensors=sum_field(checks.values(), "tensors"),
+        heads=sum_field(checks.values(), "heads"),
+        timing=result,
+    )
+
+
 def operations(model, root):
     interrupts = table("interrupt" + model, "context bits resume edit early", root)
     for r in interrupts.values():
@@ -488,6 +533,7 @@ def analyze(root=EVIDENCE):
         growth4=growth(root),
         lookup4=lookup("4", root),
         lookup27=lookup_hybrid(root),
+        verifier_layers=verifier_layers(root),
         ops4=operations("4", root),
         phases4=phases(root),
         layouts4=layouts(root),

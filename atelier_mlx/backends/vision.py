@@ -358,6 +358,10 @@ class Vision:
             series = stream(
                 series, lm, self.draft, state, ids, turn, self.tok, block, policy.lookup, stats
             )
+        if policy.tiled_verify and block >= 3 and not imgs:
+            from .target_math import stream as tiled_stream
+
+            series = tiled_stream(series, stats)
         det = self.tok.detokenizer
         generated = []
         last_mark = n_in

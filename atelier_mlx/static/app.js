@@ -379,6 +379,7 @@
       ["草稿头", m.draft ? (m.draft_kind === "dflash" ? "DFlash 2" : "MTP") : "未加载"],
       ...(m.vision ? [["末尾改写缓存", p.cache_edits ? "已启用" : "关闭"]] : []),
       ...(p.lookup ? [["复制验证上限", number(p.lookup) + " token · 仅文本"]] : []),
+      ...(p.tiled_verify ? [["草稿验证", "分块读取权重 · 按需回退循环状态"]] : []),
       ["短上下文", width(p.block)],
       ["≥ " + number(p.threshold) + " 位置", p.context > p.threshold ? width(p.long_block) : "超出当前窗口"],
     ];
@@ -469,6 +470,8 @@
       if (r.tokenizer_parked) stats.push(["其中来自停放分支", number(r.tokenizer_parked) + " token"]);
       if (r.tokenizer_local) stats.push(["同次试算复用分词", number(r.tokenizer_local) + " token"]);
       if (r.grouped_calls) stats.push(["共享读取 · 各层调用", number(r.grouped_calls)]);
+      if (r.tiled_calls) stats.push(["分块投影 · 各层调用", number(r.tiled_calls)]);
+      if (r.gdn_blocks) stats.push(["GDN 部分回退 · 各层合计", number(r.gdn_replays || 0) + " / " + number(r.gdn_blocks)]);
       if (r.stop_trim) stats.push(["停止符后丢弃的草稿位置", number(r.stop_trim)]);
       if (r.park_anchor) stats.push(["切换时可保留边界", number(r.park_anchor) + " token"]);
       if (r.visual_mib) stats.push(["图像特征及网格", fmt(r.visual_mib, " MiB", 2)]);

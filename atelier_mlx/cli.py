@@ -134,9 +134,14 @@ def parser():
         help="on disconnect keep only a verified text input prefix in RAM (off by default)",
     )
     launch.add_argument(
+        "--tiled-verify",
+        action="store_true",
+        help="Experimental 4-bit hybrid text verification with on-demand recurrent rollback",
+    )
+    launch.add_argument(
         "--lookup",
         type=int,
-        choices=(8, 16),
+        choices=(5, 8, 16),
         help="Experimental verified prompt copying on text turns. Requires native KV",
     )
     launch.add_argument(
@@ -695,6 +700,11 @@ def execute(a):
                     "Experimental grouped KV selected. Unsupported layouts keep MLX attention.",
                     flush=True,
                 )
+            if a.tiled_verify:
+                if not spec.vision or spec.bits != 4 or not spec.draft or plan.block < 3:
+                    raise ValueError("--tiled-verify requires a 4-bit hybrid with draft block >= 3")
+                plan = replace(plan, tiled_verify=True)
+                print("Tiled verification on eligible hybrid text rounds.", flush=True)
             if a.lookup:
                 if spec.bits != 4 or (
                     spec.vision and (spec.draft_kind != "mtp" or not spec.draft or plan.block < 2)

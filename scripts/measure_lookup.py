@@ -146,13 +146,31 @@ def payload(answer):
     ]
 
 
-def benchmark(alias, cases, widths, laps, temperature=0, top_p=1):
+def benchmark(
+    alias,
+    cases,
+    widths,
+    laps,
+    temperature=0,
+    top_p=1,
+    *,
+    paired_tiles=False,
+    tiled_copies=False,
+    context=4096,
+):
     spec = resolve(alias)
     hw = Hardware.detect()
     require_runtime(spec, hw)
     if spec.bits != 4 or (spec.vision and (not spec.draft or spec.draft_kind != "mtp")):
         raise ValueError("Use a 4-bit text Qwen3 or a hybrid MTP target")
-    plan = policy(spec, hw, 4096, 512)
+    if (paired_tiles or tiled_copies) and not spec.vision:
+        raise ValueError("Paired verification requires a hybrid MTP target")
+    arms = (False, True) if paired_tiles else (False,)
+    order = [(width, tiled) for width in (0, *widths) for tiled in arms]
+    if tiled_copies:
+        # Avoid a large eager speculative timeline on memory-limited Macs.
+        order = [(0, False), *((w, True) for w in widths)]
+    plan = policy(spec, hw, context, min(context // 2, 512))
     records = []
     prepared = tasks()
     baseline = sample()
@@ -171,14 +189,15 @@ def benchmark(alias, cases, widths, laps, temperature=0, top_p=1):
             engine.reset()
             ref = engine.run(turn, keep_tokens=True)
             for i in range(laps):
-                order = (0, *widths)
-                for width in order if not i % 2 else reversed(order):
-                    engine.policy = replace(plan, lookup=width)
+                for width, tiled in order if not i % 2 else reversed(order):
+                    engine.policy = replace(plan, lookup=width, tiled_verify=tiled)
                     answer = engine.run(turn, keep_tokens=True)
                     info = sanitize(answer.stats)
                     row = dict(
                         case=key,
+                        context=context,
                         width=width,
+                        tiled=tiled,
                         lap=i + 1,
                         same=answer.token_ids == ref.token_ids,
                         payload_same=payload(answer) == payload(ref),
@@ -193,6 +212,10 @@ def benchmark(alias, cases, widths, laps, temperature=0, top_p=1):
                     if current["pressure"] != 1 or current.get("swap_mib") != baseline["swap_mib"]:
                         raise RuntimeError("Unstable memory during the comparison")
     passed = all(r["same"] and r["payload_same"] and r["reused"] == r["input"] - 1 for r in records)
+    if paired_tiles or tiled_copies:
+        for key in ("tiled_calls", "gdn_blocks"):
+            passed &= any(r.get(key) for r in records if r["tiled"])
+            passed &= not any(r.get(key) for r in records if not r["tiled"])
     print(json.dumps(dict(matched=passed, rows=len(records), **system)))
     return passed and not system["timing_unstable"]
 
@@ -200,7 +223,26 @@ def benchmark(alias, cases, widths, laps, temperature=0, top_p=1):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("model", nargs="?", default="qwen27")
-    p.add_argument("--width", type=int, choices=(5, 8, 16), nargs="+", default=[8, 16])
+    p.add_argument("--context", type=int, default=4096)
+    p.add_argument(
+        "--width",
+        type=int,
+        choices=(5, 8, 16),
+        nargs="*",
+        default=[8, 16],
+        help="Omit values after --width for the MTP-only pair",
+    )
+    group = p.add_mutually_exclusive_group()
+    group.add_argument(
+        "--tiled-copies",
+        action="store_true",
+        help="Pair normal MTP with each tiled copy width, omitting eager wide verification",
+    )
+    group.add_argument(
+        "--paired-tiles",
+        action="store_true",
+        help="Pair each width including MTP alone with the tiled verifier",
+    )
     p.add_argument("--case", choices=tuple(tasks()), nargs="+", default=list(tasks()))
     p.add_argument("--laps", type=int, choices=(1, 2, 4), default=2)
     p.add_argument("--temperature", type=float, default=0)
@@ -210,7 +252,19 @@ def main():
         p.error("Invalid temperature or top-p range")
     if len(set(a.width)) != len(a.width) or len(set(a.case)) != len(a.case):
         p.error("Use distinct widths and cases")
-    if not benchmark(a.model, a.case, a.width, a.laps, a.temperature, a.top_p):
+    if not a.width and not a.paired_tiles:
+        p.error("An empty width list requires --paired-tiles")
+    if not benchmark(
+        a.model,
+        a.case,
+        a.width,
+        a.laps,
+        a.temperature,
+        a.top_p,
+        paired_tiles=a.paired_tiles,
+        tiled_copies=a.tiled_copies,
+        context=a.context,
+    ):
         raise SystemExit(1)
 
 

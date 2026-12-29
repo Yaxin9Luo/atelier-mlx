@@ -37,7 +37,12 @@ def run():
             repeat_refusals=2,
         )
         fixture["info"]["policy"].update(
-            compact_tools=True, keep_symbols=True, trim_excerpts=True, hot_mib=768, kv_bits=8
+            compact_tools=True,
+            keep_symbols=True,
+            trim_excerpts=True,
+            hot_mib=768,
+            kv_bits=8,
+            tiled_verify=True,
         )
         fixture["info"]["budget"] = layouts_for(65536, 153944064, 32768, 4096, 768)
         fixture["rows"][-2].update(output_limit=1, tool_rejected=1)
@@ -60,6 +65,9 @@ def run():
             indexed_excerpts=1,
             symbol_lines=1,
             source_lines=1,
+            tiled_calls=512,
+            gdn_blocks=96,
+            gdn_replays=48,
             aligned_replay=49,
             wait_s=0.87,
             disk_cut_saved=1,
@@ -209,6 +217,8 @@ def run():
             assert "摘录匹配文件行号" in page.locator("#detail").inner_text()
             assert "3 条在用 · 本次节省 104 token" in page.locator("#detail").inner_text()
             assert "旧摘录快照目标" in page.locator("#detail").inner_text()
+            assert "分块投影" in page.locator("#detail").inner_text()
+            assert "48 / 96" in page.locator("#detail").inner_text()
             assert "SSD 旧摘录前缀写入" in page.locator("#detail").inner_text()
             assert "SSD 工具分叉恢复" in page.locator("#detail").inner_text()
             assert "入队到首 token" in page.locator("#detail").inner_text()

@@ -36,6 +36,7 @@ pressure_step pressure_trim disk_parts disk_rows disk_base disk_skips disk_delta
 disk_live disk_avoided_mib disk_skipped_parts
 tokenizer_reused tokenizer_parked tokenizer_local park_anchor visual_mib grouped_calls idle_trim_mib stop_trim
 lookup_rounds lookup_proposed lookup_accepted retained_input
+tiled_calls gdn_blocks gdn_replays
 """.split()
 )
 ENUMS = {
