@@ -358,6 +358,40 @@ def rounds(root):
     return {name: sum_field(data.values(), name) for name in ("generations", "finished", "refused")}
 
 
+def repair_evidence(root):
+    rows = table("repair_evidence", "model trial", root)
+    groups = defaultdict(list)
+    for (model, _), row in rows.items():
+        fault, assertion = row["fault_returned"], row["assertion_returned"]
+        require((fault is None) == (assertion is None), "Partial instrumentation")
+        if fault is not None:
+            require(0 <= fault <= row["read_source"], "Missing source receipt")
+            require(0 <= assertion <= row["read_test"], "Missing test receipt")
+        require(row["reads"] >= row["read_source"] + row["read_test"], "Missing read action")
+        require(0 <= row["edited_source"] <= row["edits"], "Missing edit action")
+        require(1 <= row["requests"] <= 18 and row["wall_s"] > 0, "Unexpected trial")
+        if row["complete"]:
+            require(
+                row["reference"] and row["edited_source"] and row["read_source"] and row["read_test"],
+                "Incomplete patch evidence",
+            )
+            require(
+                not any(row[k] for k in ("exit", "status_errors", "guard_stop", "repeat_refusals")),
+                "Incomplete client session",
+            )
+        groups[model].append(row)
+    return {
+        model: dict(
+            trials=len(items),
+            observed=sum(r["fault_returned"] is not None for r in items),
+            both=sum(r["fault_returned"] == r["assertion_returned"] == 1 for r in items),
+            interrupted=sum_field(items, "guard_stop"),
+            complete=sum_field(items, "complete"),
+        )
+        for model, items in groups.items()
+    }
+
+
 def repairs(model, root, trials):
     data = table("repairs" + model, "trial case", root)
     require(len(data) == 3 * trials, "Incomplete native repair trials")
@@ -398,6 +432,7 @@ def analyze(root=EVIDENCE):
         edits=file_edits(root),
         repairs4=repairs("4", root, 3),
         rounds=rounds(root),
+        evidence=repair_evidence(root),
     )
 
 

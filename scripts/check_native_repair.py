@@ -36,6 +36,14 @@ else:
 BASE = Path(__file__).resolve().parents[1]
 
 
+def dependency_names():
+    """Copy only the package's Python sources and the trusted test helpers."""
+    for source in (BASE / "atelier_mlx").rglob("*.py"):
+        yield source.relative_to(BASE)
+    yield Path("tests/__init__.py")
+    yield Path("tests/support.py")
+
+
 @dataclass(frozen=True)
 class Repair:
     source: str
@@ -43,6 +51,7 @@ class Repair:
     expected: str
     bad: str
     issue: str
+    assertion: str
 
     @property
     def tests(self):
@@ -57,7 +66,7 @@ class Repair:
             raise ValueError("Update the regression fixture for this source revision")
         return body.replace(self.expected, self.bad)
 
-    def stage(self, work):
+    def stage(self, work, dependencies=False):
         for path, content in [
             (self.source, self.broken()),
             (self.tests, (BASE / self.tests).read_text()),
@@ -65,25 +74,68 @@ class Repair:
             dest = work / path
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_text(content, encoding="utf-8")
+        extras = {}
+        if dependencies:
+            for path in dependency_names():
+                if str(path) == self.source:
+                    continue
+                origin = BASE / path
+                if origin.resolve(strict=True) != origin or not origin.is_file():
+                    raise RuntimeError("Expected regular package sources")
+                dest = work / path
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                extras[dest] = origin.read_bytes()
+                dest.write_bytes(extras[dest])
+        return extras
 
-    def prompt(self, work):
+    def prompt(self, work, test_line=False, full_read=False):
+        location = ""
+        if test_line:
+            body = (BASE / self.tests).read_text()
+            number = body[: body.index(self.assertion)].count("\n") + 1
+            location = f" (failing assertion on line {number})"
+        read = "Read both files in full without offset or limit before editing. " if full_read else ""
         return (
             f"Fix a failing test in {work}. {self.issue} "
-            f"Read the failing test {self.test} in {self.tests} and the implementation in {self.source}. "
-            "Use Edit to repair the affected calculation only. Keep unrelated lines and tests intact. "
+            f"Read the failing test {self.test} in {self.tests}{location} and the implementation in {self.source}. "
+            f"{read}Use Edit to repair the affected calculation only. Keep unrelated lines and tests intact. "
             "There are no other inputs. I run the tests. Finish by briefly explaining the fix."
         )
 
-    def score(self, work):
+    def target_class(self, work, part):
+        """Classify a requested path without opening, logging or resolving it."""
+        value = part.get("input", {}).get("file_path")
+        if not isinstance(value, str):
+            return "unclassified"
+        path = Path(value)
+        if path.is_absolute():
+            if not path.is_relative_to(work):
+                return "outside"
+            path = path.relative_to(work)
+        if ".." in path.parts:
+            return "unclassified"
+        if str(path) == self.tests:
+            return "test"
+        if str(path) == self.source:
+            return "source"
+        if path in dependency_names():
+            return "dependency"
+        return "other"
+
+    def score(self, work, extras=None):
         def valid(path):
             return not path.is_symlink() and path.is_file() and path.stat().st_size <= 100_000
 
+        extras = extras or {}
         files = list(work.rglob("*"))
         test = work / self.tests
         target = work / self.source
         intact = (
             not work.is_symlink()
-            and all(not p.is_symlink() and (p.is_dir() or p in (test, target)) for p in files)
+            and all(
+                not p.is_symlink() and (p.is_dir() or p in (test, target) or p in extras) for p in files
+            )
+            and all(valid(p) and p.read_bytes() == content for p, content in extras.items())
             and valid(test)
             and test.read_bytes() == (BASE / self.tests).read_bytes()
         )
@@ -99,7 +151,7 @@ class Repair:
                 pass
         return dict(intact=intact, changed=changed, parseable=syntax, reference=same and intact)
 
-    def observed(self, work, messages, failures=None):
+    def observed(self, work, messages, failures=None, evidence=None):
         """Count only calls with a paired, non-error receipt from this client.
 
         A subsequent request can repeat the entire transcript. Return flags
@@ -126,8 +178,12 @@ class Repair:
                         flags.add("edited_source")
                     elif fn["name"] == "Read":
                         flags.add("read_source")
+                        if evidence is not None and self.bad in body:
+                            evidence.add("fault")
                 elif fn["name"] == "Read" and path in (self.tests, str(work / self.tests)):
                     flags.add("read_test")
+                    if evidence is not None and self.assertion in body:
+                        evidence.add("assertion")
         return flags
 
 
@@ -158,6 +214,7 @@ TASKS = {
         "return end - end % alignment if alignment else end",
         "return cursor - cursor % alignment if alignment else end",
         "An aligned disk parent includes a volatile template tail. With a 1,562-token prompt, the parent ends at 1,536 and misses a 1,523-position common prefix.",
+        "self.assertEqual(parent_end(1562, 1561, 512, 512), 1024)",
     ),
     "budget": Repair(
         "atelier_mlx/capacity.py",
@@ -165,6 +222,7 @@ TASKS = {
         "rows = (positions + PAGE_ROWS - 1) // PAGE_ROWS * PAGE_ROWS + PAGE_ROWS",
         "rows = (positions + PAGE_ROWS - 1) // PAGE_ROWS * PAGE_ROWS",
         "A cold wake underestimates attention memory. Reserve the next allocation page in addition to the whole pages needed for the request.",
+        "self.assertEqual(wake_budget(hybrid, plan, 256), floor + 32 + 147)",
     ),
     "fork": Repair(
         "atelier_mlx/resident.py",
@@ -172,6 +230,7 @@ TASKS = {
         "end = min(matched, previous[0], n)",
         "end = min(matched, n)",
         "An edited prompt can reuse positions generated by the previous decode as if they had come from a full prefill chunk. Respect the earlier prefill boundary.",
+        "self.assertEqual(aligned_boundary(608, (419, 128), (700, 128)), 384)",
     ),
 }
 
@@ -186,20 +245,13 @@ def check_references(cases):
         task = TASKS[name]
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
-            task.stage(root)
-            assert not task.score(root)["reference"]
+            extras = task.stage(root, dependencies=True)
+            if (root / task.tests).read_text().count(task.assertion) != 1:
+                raise ValueError("Update the expected test line for " + name)
+            assert not task.score(root, extras)["reference"]
             (root / task.source).write_text(task.original())
-            assert task.score(root)["reference"]
+            assert task.score(root, extras)["reference"]
             (root / task.source).write_text(task.broken())
-            for source in (BASE / "atelier_mlx").rglob("*.py"):
-                if source.is_symlink():
-                    raise RuntimeError("Expected regular package sources")
-                target = root / source.relative_to(BASE)
-                if not target.exists():
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    target.write_bytes(source.read_bytes())
-            for name_ in ("__init__.py", "support.py"):
-                (root / "tests" / name_).write_bytes((BASE / "tests" / name_).read_bytes())
             failure = subprocess.run(
                 [sys.executable, "-E", "-B", "-S", "-m", "unittest", "-q", task.test],
                 cwd=root,
@@ -227,7 +279,21 @@ def check_references(cases):
         raise RuntimeError("Trusted reference tests failed, run them independently")
 
 
-def exercise(alias, cases, context=16384, cap=768, *, excerpts=False, standby=False, bits=16):
+def exercise(
+    alias,
+    cases,
+    context=16384,
+    cap=768,
+    *,
+    excerpts=False,
+    standby=False,
+    bits=16,
+    max_identical_rounds=0,
+    trace_counts=False,
+    dependencies=False,
+    test_line=False,
+    full_read=False,
+):
     path = executable("claude")
     hw = Hardware.detect()
     spec = resolve(alias)
@@ -237,6 +303,7 @@ def exercise(alias, cases, context=16384, cap=768, *, excerpts=False, standby=Fa
     )
     requests = []
     receipts = set()
+    evidence = set()
     failures = set()
     active = None
 
@@ -246,9 +313,40 @@ def exercise(alias, cases, context=16384, cap=768, *, excerpts=False, standby=Fa
                 return super().run(turn, *args, **kwargs)
             if turn.scope != active or len(requests) >= 18:
                 raise MemoryStop("Unexpected request or trial cap reached")
-            receipts.update(task.observed(work, turn.messages, failures))
+            # Collect only lines actually returned before the first Edit
+            # attempt. A combined Read+Edit batch cannot see its own results.
+            markers = None if any(row["edits"] for row in requests) else evidence
+            receipts.update(task.observed(work, turn.messages, failures, markers))
             result = super().run(turn, *args, **kwargs)
             names = [p.get("name") for p in result.parts]
+            if trace_counts:
+                print(
+                    json.dumps(
+                        dict(
+                            step=len(requests) + 1,
+                            read=[
+                                task.target_class(work, p)
+                                for p in result.parts
+                                if p.get("name") == "Read"
+                            ],
+                            edit=[
+                                task.target_class(work, p)
+                                for p in result.parts
+                                if p.get("name") == "Edit"
+                            ],
+                            repeats=turn.repeated_batches,
+                            identical=turn.identical_rounds,
+                            errors=turn.tool_errors,
+                            before_edit=sorted(evidence),
+                            failures=sorted(failures),
+                            **{
+                                k: result.stats.get(k, 0)
+                                for k in ("input", "reused", "output", "seconds")
+                            },
+                        )
+                    ),
+                    flush=True,
+                )
             requests.append(
                 dict(
                     reads=names.count("Read"),
@@ -287,6 +385,7 @@ def exercise(alias, cases, context=16384, cap=768, *, excerpts=False, standby=Fa
             idle=180,
             start_standby=standby,
             standby_after=2 if standby else 0,
+            max_identical_rounds=max_identical_rounds,
         )
         ports = []
         worker = pool.submit(serve, app, 0, Observed, ports.append)
@@ -310,14 +409,16 @@ def exercise(alias, cases, context=16384, cap=768, *, excerpts=False, standby=Fa
                 task = TASKS[case]
                 requests.clear()
                 receipts.clear()
+                evidence.clear()
                 failures.clear()
                 before = app.monitor.total
+                stops = app.monitor.info.get("repeat_refusals", 0)
                 with tempfile.TemporaryDirectory() as directory:
                     top = Path(directory).resolve()
                     for name in ("work", "config", "tmp"):
                         (top / name).mkdir(mode=0o700)
                     work = top / "work"
-                    task.stage(work)
+                    extras = task.stage(work, dependencies=dependencies)
                     port = ports[0]
                     env, args = claude_options(
                         path, top, f"http://127.0.0.1:{port}", alias, app.token, cap
@@ -335,19 +436,23 @@ def exercise(alias, cases, context=16384, cap=768, *, excerpts=False, standby=Fa
                             "Read",
                             "Edit",
                             "-p",
-                            task.prompt(work),
+                            task.prompt(work, test_line, full_read),
                         ]
                     )
                     start = time.monotonic()
                     code, _, _ = invoke(path, top, port, env, args, timeout=480)
                     elapsed = time.monotonic() - start
-                    result = task.score(work)
+                    result = task.score(work, extras)
                 rows = [r for r in app.monitor.snapshot()["rows"] if r["id"] > before]
                 if not rows or not requests:
                     raise RuntimeError("No completed local forward")
+                refused = app.monitor.info.get("repeat_refusals", 0) - stops
                 item = dict(
                     model=alias,
                     case=case,
+                    dependencies=dependencies,
+                    test_line=test_line,
+                    full_read=full_read,
                     bits=bits,
                     standby=standby,
                     excerpts_enabled=excerpts,
@@ -357,9 +462,16 @@ def exercise(alias, cases, context=16384, cap=768, *, excerpts=False, standby=Fa
                     read_source="read_source" in receipts,
                     read_test="read_test" in receipts,
                     edited_source="edited_source" in receipts,
+                    fault_returned="fault" in evidence,
+                    assertion_returned="assertion" in evidence,
                     failure_kinds=sorted(failures),
+                    max_identical_rounds=max_identical_rounds,
+                    repeat_refusals=refused,
+                    max_repeated_batches=max(r.get("repeated_batches", 0) for r in rows),
+                    max_identical_seen=max(r.get("identical_rounds", 0) for r in rows),
                     complete=(
                         code == 0
+                        and not refused
                         and all(r["status"] == 200 for r in rows)
                         and bool(result["reference"])
                         and receipts == {"read_source", "read_test", "edited_source"}
@@ -419,6 +531,27 @@ if __name__ == "__main__":
     p.add_argument("--kv-bits", type=int, choices=(4, 8, 16), default=16)
     p.add_argument("--compact-tools", action="store_true")
     p.add_argument("--standby", action="store_true")
+    p.add_argument(
+        "--full-read",
+        action="store_true",
+        help="Explicitly ask for complete reads of these two small files. Changes only this fixture request.",
+    )
+    p.add_argument(
+        "--test-line",
+        action="store_true",
+        help="Add the line number of the failing assertion to the user request. No source locations or fix.",
+    )
+    p.add_argument(
+        "--dependencies",
+        action="store_true",
+        help="Include package sources and test helpers alongside the two-file fixture. Verify all are untouched.",
+    )
+    p.add_argument("--max-identical-rounds", type=int, default=0)
+    p.add_argument(
+        "--trace-counts",
+        action="store_true",
+        help="Print numeric turn counters and a closed set of file categories",
+    )
     a = p.parse_args()
     if len(a.cases) != len(set(a.cases)):
         p.error("Use each case at most once per process")
@@ -434,4 +567,9 @@ if __name__ == "__main__":
             standby=a.standby,
             excerpts=a.compact_tools,
             bits=a.kv_bits,
+            max_identical_rounds=a.max_identical_rounds,
+            trace_counts=a.trace_counts,
+            dependencies=a.dependencies,
+            test_line=a.test_line,
+            full_read=a.full_read,
         )

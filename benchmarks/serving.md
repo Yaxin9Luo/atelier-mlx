@@ -53,6 +53,24 @@ The last pass provided concrete counterexamples to the three edits when inspecti
 
 Use `python3 -m scripts.check_native_repair --check-only` to confirm each original test distinguishes the controlled mutation. To reproduce one live pass use `.venv/bin/python -m scripts.check_native_repair qwen4 --standby`. Fresh directories and model sampling can change outputs. Only counters are retained. [Verification and limitations](../docs/verification.md)
 
+### What was in the read results?
+
+A separate [diagnostic series](agent/repair_evidence.csv) used just the extra-page defect. Native Claude Code could read and edit individual files in a temporary directory. These are development probes with different requests and background load. Keep them separate from the nine original 4B trials. All used native KV, 16,384 total positions, a 768-token reply cap, standby and no excerpts.
+
+The first 27B attempt returned 118,309 cached positions out of 125,526 across 17 completed forwards. It issued 21 reads and zero edits in 151.56 seconds. There were unsuccessful reads, including a missing file. An extra test-only memory guard interrupted the next request when estimated room dropped to 3,501 MiB, below its 3,584 MiB floor. It was also close to the 18-forward test limit. This was an **interrupted trial**. There was no exact-repeat instrumentation then.
+
+On 4B, two initial controls recorded file reads only. In five later observations we also checked whether the failing assertion and faulty assignment appeared in the correct file's successful tool response before the first attempted edit, or by the end for a run with no edit.
+
+| 4B request | Trials | Fault returned | Assertion returned | Both | Exact repair |
+|---|---:|---:|---:|---:|---:|
+| File and test names | 2 | 2 | 0 | 0 | 0 |
+| Also supply the failing test line number | 2 | 0 | 2 | 0 | 0 |
+| Ask to read both small files in full | 1 | 1 | 1 | 1 | 0 |
+
+Each pair includes one isolated fixture and one with additional package sources. No repeat limit fired. The controls changed the user request or the available files. A complete read did deliver both lines, but it did not produce a reference match. These counts cannot establish why the larger model stalled or whether localization helps other repositories.
+
+To exercise the line check run `.venv/bin/python -m scripts.check_native_repair qwen4 --cases budget --standby --max-identical-rounds 3 --trace-counts`. Add `--dependencies` for the package fixture. Try `--test-line` or `--full-read` independently. The report retains only counters and closed categories. Never execute the proposed edits to reproduce this check.
+
 ### Consecutive tool calls
 
 Claude Code ran six local sessions with a scripted responder and temporary files. It requested six reads followed by a final answer. With `--max-identical-rounds 3`, three identical exchanges stopped the next generation before model startup or queue admission. The client exited with an error. It retried each denial twice, so the gateway counted **three rejected HTTP attempts per stopped session**. No real model was loaded.
