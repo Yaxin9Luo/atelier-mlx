@@ -4,10 +4,29 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from scripts.check_native_repair import TASKS, failure_kind
+from scripts.check_native_repair import TASKS, failure_kind, failure_report
 
 
 class NativeRepairTests(unittest.TestCase):
+    def test_failure_report_retains_only_the_observed_test_line_and_difference(self):
+        task = TASKS["parent"]
+        diagnostic = f"/private/local/site\n    {task.assertion}\nAssertionError: 1536 != 1024\n"
+        report = failure_report(task, diagnostic.encode())
+        self.assertEqual(len(report.splitlines()), 3)
+        self.assertIn(task.tests + ":", report)
+        self.assertIn(task.assertion, report)
+        self.assertIn("1536 != 1024", report)
+        self.assertNotIn("private", report)
+        request = task.prompt(Path("/tmp/example"), report=report)
+        self.assertIn(report, request)
+        self.assertNotIn(task.expected, request)
+        self.assertNotIn(task.bad, request)
+        with self.assertRaises(ValueError):
+            task.prompt(Path("/tmp/example"), full_read=True, report=report)
+        for missing in ("", diagnostic + diagnostic, diagnostic.replace("1536", "other")):
+            with self.assertRaises(ValueError):
+                failure_report(task, missing.encode())
+
     def test_package_fixture_preserves_defect_and_checks_helpers(self):
         task = TASKS["budget"]
         with tempfile.TemporaryDirectory() as root:

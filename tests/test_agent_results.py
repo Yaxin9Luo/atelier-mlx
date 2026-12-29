@@ -11,6 +11,13 @@ from scripts.measure_tools import verify_pair
 
 
 class AgentResultsTests(TestCase):
+    def test_inline_test_report_is_not_counted_as_a_tool_read_or_a_pass(self):
+        r = serving()["reported4"]
+        self.assertEqual((r["requests"], r["status_errors"], r["truncated"]), (9, 0, 0))
+        self.assertEqual((r["fault_returned"], r["assertion_returned"]), (3, 0))
+        self.assertEqual((r["changed"], r["parseable"], r["intact"]), (3, 3, 3))
+        self.assertEqual((r["reference"], r["complete"]), (0, 0))
+
     def test_late_citations_report_correctness_and_recalculation_separately(self):
         data = memory()["follow"]
         for logs, cost in ((4, 5727), (8, 8711)):

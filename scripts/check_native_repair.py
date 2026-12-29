@@ -12,6 +12,7 @@ import argparse
 import ast
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -88,7 +89,17 @@ class Repair:
                 dest.write_bytes(extras[dest])
         return extras
 
-    def prompt(self, work, test_line=False, full_read=False):
+    def prompt(self, work, test_line=False, full_read=False, report=None):
+        if report:
+            if test_line or full_read:
+                raise ValueError("Choose one repair prompt")
+            return (
+                f"Fix a failing test in {work}. {self.issue} "
+                f"The implementation is in {self.source}. The failing test is {self.test}.\n"
+                f"{report}\n"
+                "Read the implementation and use Edit to repair the affected calculation only. "
+                "Keep unrelated lines and tests intact. I run the tests. Finish by briefly explaining the fix."
+            )
         location = ""
         if test_line:
             body = (BASE / self.tests).read_text()
@@ -235,12 +246,25 @@ TASKS = {
 }
 
 
+def failure_report(task, stderr):
+    """Minimal observed diagnostics. Exclude paths outside the fixture and all patches."""
+    output = stderr.decode("utf-8", errors="replace")
+    result = re.findall(r"^AssertionError: (-?[0-9]+) != (-?[0-9]+)$", output, re.M)
+    if task.assertion not in output or len(result) != 1:
+        raise ValueError("Expected the known failing assertion and one numeric comparison")
+    actual, expected = result[0]
+    text = (BASE / task.tests).read_text()
+    line = text[: text.index(task.assertion)].count("\n") + 1
+    return f"{task.tests}:{line}\n{task.assertion}\nAssertionError: {actual} != {expected}"
+
+
 def check_references(cases):
     """Prove the bundled tests reject each known defect before starting a CLI.
 
     No application of the generated patch enters this process. Only stage
     trusted project files and the fixed mutation from TASKS.
     """
+    reports = {}
     for name in cases:
         task = TASKS[name]
         with tempfile.TemporaryDirectory() as d:
@@ -260,6 +284,7 @@ def check_references(cases):
             )
             if failure.returncode != 1 or b"FAILED (failures=1)" not in failure.stderr:
                 raise RuntimeError("Bundled test did not detect the known defect in " + name)
+            reports[name] = failure_report(task, failure.stderr)
     result = subprocess.run(
         [
             sys.executable,
@@ -277,6 +302,7 @@ def check_references(cases):
     )
     if result.returncode:
         raise RuntimeError("Trusted reference tests failed, run them independently")
+    return reports
 
 
 def exercise(
@@ -296,6 +322,7 @@ def exercise(
     dependencies=False,
     test_line=False,
     full_read=False,
+    reports=None,
 ):
     path = executable("claude")
     hw = Hardware.detect()
@@ -446,7 +473,7 @@ def exercise(
                             "Read",
                             "Edit",
                             "-p",
-                            task.prompt(work, test_line, full_read),
+                            task.prompt(work, test_line, full_read, reports[case] if reports else None),
                         ]
                     )
                     start = time.monotonic()
@@ -464,6 +491,7 @@ def exercise(
                     dependencies=dependencies,
                     test_line=test_line,
                     full_read=full_read,
+                    failure_report=bool(reports),
                     bits=bits,
                     standby=standby,
                     excerpts_enabled=excerpts,
@@ -550,6 +578,11 @@ if __name__ == "__main__":
     p.add_argument("--cap", type=int, default=768)
     p.add_argument("--kv-bits", type=int, choices=(4, 8, 16), default=16)
     p.add_argument("--compact-tools", action="store_true")
+    p.add_argument(
+        "--failure-report",
+        action="store_true",
+        help="Supply the failing assertion with the actual and expected numbers from the trusted test.",
+    )
     p.add_argument("--standby", action="store_true")
     p.add_argument(
         "--full-read",
@@ -578,7 +611,9 @@ if __name__ == "__main__":
     a = p.parse_args()
     if len(a.cases) != len(set(a.cases)):
         p.error("Use each case at most once per process")
-    check_references(a.cases)
+    if a.failure_report and (a.full_read or a.test_line):
+        p.error("--failure-report is a separate prompt, omit --test-line and --full-read")
+    reports = check_references(a.cases)
     if a.check_only:
         print(json.dumps(dict(verified=a.cases)))
     else:
@@ -598,4 +633,5 @@ if __name__ == "__main__":
             dependencies=a.dependencies,
             test_line=a.test_line,
             full_read=a.full_read,
+            reports=reports if a.failure_report else None,
         )

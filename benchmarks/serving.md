@@ -86,6 +86,13 @@ On 4B, two initial controls recorded file reads only. In five later observations
 
 Each pair includes one isolated fixture and one with additional package sources. No repeat limit fired. The controls changed the user request or the available files. A complete read did deliver both lines, but it did not produce a reference match. These counts cannot establish why the larger model stalled or whether localization helps other repositories.
 
+In a [separate 4B pass](agent/diagnostics4.csv), the user request included a failing assertion and its numerical difference obtained by actually running each known broken fixture. The source package was available for reading. Each of the three sessions read the affected source line, edited the right file and returned in three forwards. The tests and dependencies remained intact and all three edited files parsed. None matched the trusted reference AST. The inline assertion is not a test-file read, and the model's patches were never executed. This is a negative result under a strict metric, not evidence that every edit failed a functional test.
+
+```sh
+python -m scripts.check_native_repair qwen4 --standby --trace-counts --failure-report --dependencies \
+  --max-identical-rounds 3 --max-failed-rounds 3 --reserve-mib 5632
+```
+
 To exercise the line check run `.venv/bin/python -m scripts.check_native_repair qwen4 --cases budget --standby --max-identical-rounds 3 --trace-counts`. Add `--dependencies` for the package fixture. Try `--test-line` or `--full-read` independently. The report retains only counters and closed categories. Never execute the proposed edits to reproduce this check.
 
 ### Making a long prefill interruptible

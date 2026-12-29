@@ -638,12 +638,26 @@ def repair_evidence(root):
     }
 
 
-def repairs(model, root, trials):
-    data = table("repairs" + model, "trial case", root)
+def repairs(model, root, trials, *, reports=False):
+    data = table(("diagnostics" if reports else "repairs") + model, "trial case", root)
     require(len(data) == 3 * trials, "Incomplete native repair trials")
     for trial in range(1, trials + 1):
         for case in ("parent", "budget", "fork"):
             row = data[trial, case]
+            if reports:
+                require(
+                    row["failure_report"]
+                    and row["dependencies"]
+                    and row["reserve_mib"] == 5632
+                    and row["max_identical_rounds"] == row["max_failed_rounds"] == 3
+                    and not (row["repeat_refusals"] or row["failed_refusals"]),
+                    "Unexpected diagnostic configuration",
+                )
+                require(
+                    row["fault_returned"] <= row["read_source"]
+                    and row["assertion_returned"] <= row["read_test"],
+                    "Inline diagnostics counted as a file read",
+                )
             require(row["standby"] and not row["excerpts_enabled"], "Changed client configuration")
             require(row["bits"] == 16 and row["context"] == 16384 and row["cap"] == 768, "Bad limits")
             require(0 < row["max_input"] <= row["context"] - row["cap"], "Unexpected overflow")
@@ -659,10 +673,14 @@ def repairs(model, root, trials):
                     all(row[k] for k in ("read_source", "read_test", "edited_source", "reference")),
                     "Missing evidence",
                 )
-    return {
+    result = {
         key: sum_field(data.values(), key)
         for key in ("requests", "status_errors", "truncated", "edited_source", "changed", "complete")
     }
+    if reports:
+        for key in ("fault_returned", "assertion_returned", "intact", "parseable", "reference"):
+            result[key] = sum_field(data.values(), key)
+    return result
 
 
 def analyze(root=EVIDENCE):
@@ -683,6 +701,7 @@ def analyze(root=EVIDENCE):
         shape4=shape_sensitivity(root),
         edits=file_edits(root),
         repairs4=repairs("4", root, 3),
+        reported4=repairs("4", root, 1, reports=True),
         rounds=rounds(root),
         failure_stops=failure_stops(root),
         evidence=repair_evidence(root),

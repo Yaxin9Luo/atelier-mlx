@@ -63,9 +63,13 @@
 
 ```sh
 .venv/bin/python -m scripts.check_native_repair qwen4 --cases parent --standby
+.venv/bin/python -m scripts.check_native_repair qwen4 --cases budget --standby --dependencies \
+  --failure-report --trace-counts --reserve-mib 5632 --max-identical-rounds 3 --max-failed-rounds 3
 ```
 
-这一条会加载本地权重，需要 macOS 已安装 Claude Code。每题使用独立临时目录、回环端口与空白配置，只允许 Read 和 Edit。给出故障描述、测试名和文件路径。每题最多 18 次模型请求。`reads` 和 `edits` 统计发出的动作，`read_source`、`read_test` 和 `edited_source` 需要后续请求携带对应的非错误工具回执。脚本单独核对测试文件和目录完整性，拒绝符号链接，解析源码后比较整份抽象语法树。不会运行模型写入的程序。`reference` 可能低估语义相同但写法不同的修复。`complete` 还要求上述三个回执、请求和客户端正常退出、最后一轮没有被输出上限截断。这个小实验无法估计开放仓库任务的解决率。
+第二条命令把可信测试在已知故障版本上的失败行、断言、实际值和期望值放进用户消息。这个选项改变了任务输入。它不会注入待改代码的位置或参考补丁。测试文件的读取回执与用户消息分别计数。
+
+这两条命令都会加载本地权重，需要 macOS 已安装 Claude Code。每题使用独立临时目录、回环端口与空白配置，只允许 Read 和 Edit。给出故障描述、测试名和文件路径。每题最多 18 次模型请求。`reads` 和 `edits` 统计发出的动作，`read_source`、`read_test` 和 `edited_source` 需要后续请求携带对应的非错误工具回执。脚本单独核对测试文件和目录完整性，拒绝符号链接，解析源码后比较整份抽象语法树。不会运行模型写入的程序。`reference` 可能低估语义相同但写法不同的修复。`complete` 还要求上述三个回执、请求和客户端正常退出、最后一轮没有被输出上限截断。这个小实验无法估计开放仓库任务的解决率。
 
 在 Messages 接口下，看板的「本次输入中的工具回执」包含这次请求发送的全部历史。失败数只采用客户端的 `is_error=true` 字段。重发历史会再次看到同一回执，不能将这些行相加当作不同的失败。诊断脚本中的 `failure_kinds` 是去重后的错误类别，按临时样例的回执文本归类。它不保存参数、路径、错误原文或模型写入的文件。无报错回执也不能证明补丁正确。
 

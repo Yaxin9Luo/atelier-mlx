@@ -1,0 +1,4 @@
+trial,case,bits,context,cap,standby,excerpts_enabled,exit,status_errors,truncated,requests,input,output,reused,max_input,first_reused,max_cache_mib,wall_s,reads,edits,read_test,read_source,edited_source,intact,changed,parseable,reference,complete,failure_report,dependencies,fault_returned,assertion_returned,reserve_mib,max_failed_rounds,max_identical_rounds,repeat_refusals,failed_refusals
+1,budget,16,16384,768,1,0,0,0,0,3,7031,370,3940,3169,0,504.0,16.193,1,1,0,1,1,1,1,1,0,0,1,1,1,0,5632,3,3,0,0
+1,parent,16,16384,768,1,0,0,0,0,3,7841,503,4354,3566,0,612.0,10.108,1,1,0,1,1,1,1,1,0,0,1,1,1,0,5632,3,3,0,0
+1,fork,16,16384,768,1,0,0,0,0,3,14567,478,7732,6926,0,1044.0,17.483,1,1,0,1,1,1,1,1,0,0,1,1,1,0,5632,3,3,0,0
