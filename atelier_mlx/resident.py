@@ -335,14 +335,9 @@ class Branches:
         if saved and stats is not None:
             stats["idle_trim_mib"] = round(saved / MIB, 2)
 
-    def switch(self, backend, previous, turn, ids, stats, *, aligned=None, spans=None):
-        """Activate only a verifiable match in this scope. An ordinary continuation
-        keeps its active cache. Preserve unrelated forks without deep-copying KV.
-        """
+    def _route(self, current, previous, turn, ids, aligned):
+        """Select a rollback without moving or copying any model state."""
         same = previous == turn.scope
-        if same and turn.images:
-            return
-        current = backend.prompt()
         overlap = common(current.ids, ids) if same and current else 0
         best = current.usable(overlap, len(ids), aligned) if same and current else 0
         found = None
@@ -374,7 +369,37 @@ class Branches:
             and 2 * (len(ids) - overlap) <= len(current.ids) - overlap
             and current.parkable(self.budget) - overlap >= 512
         )
-        if found is None and same and not (fork or side):
+        stay = found is None and same and not (fork or side)
+        return best, found, stay, side
+
+    def credit(self, current, previous, turn, ids, *, aligned=None):
+        """Credit only a direct continuation or a no-copy branch exchange.
+
+        Rebalancing or cropping a parked branch can allocate a new layer.
+        Decline credit if the previous active entry cannot fit as-is. Never
+        release a different branch or refresh its TTL just to admit a job.
+        """
+        if turn.images:
+            return 0
+        best, found, stay, _ = self._route(current, previous, turn, ids, aligned)
+        if stay:
+            return best
+        if found is None:
+            return 0
+        _, selected = self.idle[found]
+        if current and self.used - selected.charge + current.charge > self.budget:
+            return 0
+        return best
+
+    def switch(self, backend, previous, turn, ids, stats, *, aligned=None, spans=None):
+        """Activate only a verifiable match in this scope. An ordinary continuation
+        keeps its active cache. Preserve unrelated forks without deep-copying KV.
+        """
+        if previous == turn.scope and turn.images:
+            return
+        current = backend.prompt()
+        best, found, stay, side = self._route(current, previous, turn, ids, aligned)
+        if stay:
             return
         selected = None
         if found is not None:

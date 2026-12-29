@@ -385,13 +385,19 @@ def cold_cuts(root):
     return result
 
 
-def admission(root):
-    rows = table("admission", "model", root)
+def admission(root, *, parked=False):
+    rows = table("parked_admission" if parked else "admission", "model", root)
     require(set(rows) == {("qwen4",), ("qwen27",)}, "Missing admission control")
     report = {}
     for (name,), r in rows.items():
-        require(r["reloads"] == r["cold_rejections"] == r["resident_rejections"] == 1, "Unexpected load")
-        require(r["reserve_mib"] == 1024 and r["correct"] == 2, "Missing retry or margin")
+        require(r["reloads"] == r["cold_rejections"] == 1, "Unexpected load")
+        require(r["resident_rejections"] == (3 if parked else 1), "Wrong resident guard")
+        require(
+            r["reserve_mib"] == 1024 and r["correct"] == (6 if parked else 2), "Missing retry or margin"
+        )
+        if parked:
+            require(r["hot_hits"] == 2 and r["hot_mib"] == 1024, "Another branch was activated")
+            require(r["reused"] == r["return1"] == r["active"] == r["return2"], "Parked state lost")
         require(r["reused"] == r["input"] - 1 and not r["swap_mib"], "Damaged state")
         require(r["wake_mib"] > r["fresh_mib"] > r["applied_mib"] > r["reserve_mib"], "Invalid floor")
         require(r["fresh_mib"] - r["applied_mib"] == r["credited_mib"], "Incorrect page credit")
@@ -891,6 +897,7 @@ def analyze(root=EVIDENCE):
         cold_cuts=cold_cuts(root),
         standby=standby(root),
         admission=admission(root),
+        parked_admission=admission(root, parked=True),
         wake=wake(root),
         trim_wakes=trim_wakes(root),
         branch_encoding=branch_encoding(root),

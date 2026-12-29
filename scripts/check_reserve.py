@@ -30,11 +30,11 @@ else:
     from check_context import EXPECTED, INSPECT, trace
 
 
-def observe(alias, reserve=1024):
+def observe(alias, reserve=1024, *, parked=False):
     spec = resolve(alias)
     hw = Hardware.detect()
     require_runtime(spec, hw)
-    plan = replace(policy(spec, hw, 4096, 512), compact_tools=True)
+    plan = replace(policy(spec, hw, 4096, 512, hot_mib=1024 if parked else 0), compact_tools=True)
     body = dict(
         model=alias,
         system="Answer user questions based on the recorded build results.",
@@ -62,8 +62,8 @@ def observe(alias, reserve=1024):
         else:
             raise AssertionError("Request unexpectedly succeeded")
 
-    def answer():
-        response = client.call(MESSAGE, body, "primary")
+    def answer(scope="primary"):
+        response = client.call(MESSAGE, body, scope)
         text = "".join(p.get("text", "") for p in response["content"]).strip()
         assert text == EXPECTED
         return client.status()
@@ -130,6 +130,27 @@ def observe(alias, reserve=1024):
                 resident_rejections=last["info"]["room_refusals"],
                 correct=2,
             )
+            if parked:
+                limit = None
+                second = answer("secondary")
+                assert second["rows"][-1]["reused"] == 0
+                limit = row["request_floor_mib"] - 1
+                denied("primary")
+                limit += 1
+                denied("unseen")
+                assert client.status()["info"]["resident"] == second["info"]["resident"]
+                restored = []
+                for scope, hit in (("primary", 1), ("primary", 0), ("secondary", 1)):
+                    last = answer(scope)
+                    entry = last["rows"][-1]
+                    assert entry["reused"] == n - 1 and entry.get("hot_hit", 0) == hit
+                    assert entry["request_floor_mib"] == limit
+                    assert entry["credited_mib"] == row["credited_mib"]
+                    restored.append(entry["reused"])
+                assert last["info"]["room_refusals"] == 3 and last["info"]["reloads"] == 1
+                report.update(
+                    hot_mib=plan.hot_mib, returns=restored, hot_hits=2, resident_rejections=3, correct=6
+                )
         finally:
             app.stopping.set()
             app.pending.set()
@@ -142,4 +163,8 @@ def observe(alias, reserve=1024):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("model", nargs="?", default="qwen4")
-    observe(parser.parse_args().model)
+    parser.add_argument(
+        "--parked", action="store_true", help="Return to two projects at the credited memory floor"
+    )
+    args = parser.parse_args()
+    observe(args.model, parked=args.parked)

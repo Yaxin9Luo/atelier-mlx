@@ -299,20 +299,16 @@ class Engine:
         return max(0, before - mx.get_active_memory())
 
     def _credit(self, turn, ids):
-        # A new image encoding, a disk restore or a parked branch may own
-        # different buffers. Assume a fresh allocation for those paths.
-        if turn.images or self.scope != turn.scope or self.backend.disk is not None:
+        # Disk and image paths may need separate destination buffers.
+        if turn.images or self.backend.disk is not None:
             return 0
         active = self.backend.prompt()
-        if active is None:
-            return 0
-        matched = common(active.ids, ids)
-        if self.policy.hot_mib and (
-            self.branches.idle or matched < 32 or len(active.ids) - matched >= 512
-        ):
-            return 0
         aligned = self.policy.chunk(len(ids)) if self.policy.aligned_prefill else None
-        return active.usable(matched, len(ids), aligned)
+        if self.policy.hot_mib:
+            return self.branches.credit(active, self.scope, turn, ids, aligned=aligned)
+        if active is None or self.scope != turn.scope:
+            return 0
+        return active.usable(common(active.ids, ids), len(ids), aligned)
 
     def _admit_memory(self, turn, ids, n, stats):
         """Optional worker-side check before moving cursors or encoding images."""

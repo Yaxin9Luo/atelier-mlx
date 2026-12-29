@@ -31,6 +31,46 @@ def entry(tag, num=320, kib=384, marks=None):
 
 
 class BranchTests(unittest.TestCase):
+    def test_reserve_preview_and_switch_select_the_same_recurrent_cursor(self):
+        pool = Branches(3)
+        parked = entry(1, 1400, marks=(550, 800, 1399))
+        pool.park("work", parked)
+        backend = Backend()
+        backend.active = entry(2, 1024, marks=(1023,))
+        before = (pool.used, parked.parked_at, backend.active)
+        ids = [1] * 1100 + [0] * 400
+        for name, tokens, expected in (
+            ("unrelated", ids, 0),
+            ("work", ids, 800),
+            ("work", [1] * 500, 0),
+            ("side", [2] * 1024, 1023),
+        ):
+            self.assertEqual(pool.credit(backend.active, "side", turn(name), tokens), expected)
+        self.assertEqual(pool.credit(backend.active, "side", turn("work", [{}]), ids), 0)
+        self.assertEqual((pool.used, parked.parked_at, backend.active), before)
+        self.assertEqual(pool.idle, [("work", parked)])
+        stats = {}
+        pool.switch(backend, "side", turn("work"), ids, stats)
+        self.assertIs(backend.active, parked)
+        self.assertEqual(stats["hot_hit"], 1)
+        self.assertEqual(backend.active.usable(1100, len(ids)), 800)
+
+    def test_reserve_preview_excludes_copies_and_rebalancing(self):
+        pool = Branches(1)
+        stored = entry(4, 1000)
+        pool.park("work", stored)
+        large = entry(8, 1400, kib=1152)
+        with patch.object(large, "fit", side_effect=AssertionError):
+            self.assertEqual(pool.credit(large, "side", turn("work"), [4] * 1000), 0)
+        current = entry(9, 1600)
+        with patch.object(current, "fork", side_effect=AssertionError):
+            # The prefix is long, but keeping both branches would copy it.
+            self.assertEqual(pool.credit(current, "side", turn("side"), [9] * 700 + [2]), 0)
+            self.assertEqual(pool.credit(current, "side", turn("side"), [9] * 1599 + [2]), 1599)
+        stored.prefill = (517, 128)
+        self.assertEqual(pool.credit(None, "side", turn("work"), [4] * 900, aligned=128), 512)
+        self.assertEqual(pool.credit(None, "side", turn("work"), [4] * 900, aligned=256), 0)
+
     def test_durable_parent_preserves_both_a_tail_margin_and_chunk_alignment(self):
         # Next tool result shares 1523 positions. Position 1536 would miss.
         self.assertEqual(parent_end(1562, 1561, 512, 512), 1024)
