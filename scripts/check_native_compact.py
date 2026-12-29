@@ -14,6 +14,7 @@ import json
 import re
 import tempfile
 import threading
+from dataclasses import replace
 from pathlib import Path
 
 from atelier_mlx.cache import common
@@ -81,6 +82,7 @@ def exercise(
     rows_per_file=380,
     trim=False,
     trigger=None,
+    locations=False,
 ):
     if trigger is not None and (not early or not 1 <= trigger <= 100):
         raise ValueError("The client trigger needs an enabled percentage override")
@@ -94,6 +96,9 @@ def exercise(
         CONTEXT, OUTPUT, 512, 1, 1, compact_tools=excerpts, keep_symbols=focus, trim_excerpts=trim
     )
     windows = ToolWindows()
+    control = ToolWindows()
+    unchecked = replace(plan, keep_symbols=False)
+    citations = []
     with tempfile.TemporaryDirectory() as folder:
         top = Path(folder).resolve()
         for name in ("config", "work", "tmp"):
@@ -140,6 +145,27 @@ def exercise(
                 rendered = tok.decode(ids) if evidence or enforce else ""
                 if enforce:
                     coverage.observe(rendered)
+                if locations and not summary and offset:
+
+                    def encode(msgs):
+                        return qwen_tokens(tok, msgs, turn.tools, turn.mode)
+
+                    other, stats, cursor = control.plan(turn, unchecked, encode)
+                    if len(other) + turn.cap > plan.context:
+                        raise RuntimeError("Control cannot admit this request")
+                    control.commit(turn.scope, cursor)
+                    reference = tok.decode(other)
+                    if metrics.get("symbol_lines") or stats.get("symbol_lines"):
+                        raise RuntimeError("Unexpected name match in this line-only comparison")
+                    citations.append(
+                        dict(
+                            location=metrics.get("source_lines", 0),
+                            new="Batch 0 entry 00122 " in rendered,
+                            old="Batch 0 entry 00122 " in reference,
+                            neighbor="Batch 0 entry 00123 " in rendered,
+                            additional=n - len(other),
+                        )
+                    )
                 seen = any(MARK in m["content"] for m in turn.messages)
                 for m in turn.messages:
                     if m["role"] == "tool":
@@ -216,7 +242,9 @@ def exercise(
                 "--allowedTools",
                 "Read",
                 "-p",
-                "Read the eight parts here and answer complete."
+                f"Read each part. Remember the entry at {targets[0]}:123. Answer complete."
+                if locations
+                else "Read the eight parts here and answer complete."
                 if not evidence
                 else f"Read the {parts_count} files one at a time. Remember the project and replica port. Answer complete.",
             ]
@@ -253,6 +281,19 @@ def exercise(
             decision=normal[-1]["decision"],
             detail=normal[-1]["detail"],
         )
+    if locations:
+        abbreviated = [c for c in citations if c["location"]]
+        if not verified or len(citations) != parts_count or not abbreviated or result["cuts"]:
+            raise RuntimeError("Expected full native reads and at least one shortened history")
+        if not all(c["new"] for c in citations) or any(c["old"] or c["neighbor"] for c in abbreviated):
+            raise RuntimeError("Missing or misaligned source location")
+        result.update(
+            cited=len(abbreviated),
+            previous=sum(c["old"] for c in abbreviated),
+            retained=sum(c["new"] for c in abbreviated),
+            added=sum(c["additional"] for c in citations),
+            final_delta=citations[-1]["additional"],
+        )
     if enforce:
         if sum(r.get("context_full", 0) for r in app.monitor.rows) != len(refusals):
             raise RuntimeError("Refusal count does not match gateway")
@@ -284,6 +325,11 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("model", nargs="?", default="qwen27")
     p.add_argument("--compare-tools", action="store_true")
+    p.add_argument(
+        "--locations",
+        action="store_true",
+        help="Pair identical native Read histories with and without an explicit file:line reference selector",
+    )
     p.add_argument("--enforce", action="store_true", help="send actual HTTP context errors")
     p.add_argument("--rows", type=int, choices=(380, 720), default=380)
     p.add_argument("--parts", type=int, choices=(8, 16, 24, 64), default=8)
@@ -293,6 +339,8 @@ def main():
         help="stress client summary timing with named excerpts and trim",
     )
     args = p.parse_args()
+    if args.locations and (args.cadence or args.compare_tools or not args.enforce):
+        p.error("use --locations with --enforce only")
     if args.cadence and (args.enforce or args.compare_tools or args.rows != 380 or args.parts != 8):
         p.error("--cadence selects its own enforced workloads")
     if (args.rows != 380 or args.parts > 24) and not args.enforce:
@@ -303,6 +351,21 @@ def main():
         p.error("--enforce runs its own controls")
     model = resolve(args.model)
     tok = load_tokenizer(model.path)
+    if args.locations:
+        result = exercise(
+            tok,
+            early=False,
+            excerpts=True,
+            focus=True,
+            evidence=True,
+            parts_count=args.parts,
+            enforce=True,
+            rows_per_file=args.rows,
+            trim=True,
+            locations=True,
+        )
+        print(json.dumps(result), flush=True)
+        return
     if args.cadence:
         lengths = {"large": (720,) * 64, "mixed": MIXED_ROWS * 12, "burst": BURST_ROWS * 8}[args.cadence]
         # Off means the client's defaults. The 100k reference positions

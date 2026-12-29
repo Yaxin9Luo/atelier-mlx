@@ -15,7 +15,7 @@ from .cache import common
 from .capacity import compact_at
 from .config import attention_stride
 from .protocol import compact
-from .symbols import BINDING, evidence, requested_names
+from .symbols import BINDING, evidence, requested_lines, requested_names, source_lines
 
 
 def preview_budget(turn, n, policy, spec, *, stats=None):
@@ -61,6 +61,7 @@ def preview_budget(turn, n, policy, spec, *, stats=None):
             changed_suffix=stats.get("cut_suffix", 0),
             deferred=bool(stats.get("cut_deferred")),
             symbol_lines=stats.get("symbol_lines", 0),
+            source_lines=stats.get("source_lines", 0),
             trimmed_excerpts=stats.get("trimmed_excerpts", 0),
             trim_saved=stats.get("trim_saved", 0),
         )
@@ -101,32 +102,42 @@ class Excerpt:
     digest: str
     spans: tuple
     symbol_lines: int = 0
+    source_lines: int = 0
 
     @classmethod
-    def locate(cls, text, select, names=None):
+    def locate(cls, text, select, names=None, cited=()):
         data = text.encode()
         end = len(text) - 128
         spans = list(select(text, 144, end))
-        extra = evidence(text, 144, end, names, spans) if names else []
-        if extra:
+        extra = []
+        if names and len(cited) < 2:
+            extra = evidence(text, 144, end, names, spans + list(cited))[: 2 - len(cited)]
+        if extra or cited:
             merged = []
-            for start, stop in sorted(spans + extra):
+            for start, stop in sorted(spans + extra + list(cited)):
                 if merged and start <= merged[-1][1]:
                     merged[-1] = (merged[-1][0], max(merged[-1][1], stop))
                 else:
                     merged.append((start, stop))
             spans = merged
-        return cls(len(data), hashlib.sha256(data).hexdigest()[:16], tuple(spans), len(extra))
+        return cls(
+            len(data), hashlib.sha256(data).hexdigest()[:16], tuple(spans), len(extra), len(cited)
+        )
 
     def render(self, text, position, *, trim=False):
         marker = (
             f"[Atelier tool excerpt #{position} · {self.size} bytes · sha256 {self.digest} · partial]"
         )
         head, tail = (48, 48) if trim else (144, 128)
-        pieces = [marker, text[:head], "…"]
-        for start, end in self.spans:
-            pieces.extend((text[start:end], "…"))
-        pieces.append(text[-tail:])
+        pieces = [marker]
+        left, right = 0, head
+        for start, end in (*self.spans, (len(text) - tail, len(text))):
+            if start < right:
+                right = max(end, right)
+            else:
+                pieces.extend((text[left:right], "…"))
+                left, right = start, end
+        pieces.append(text[left:right])
         short = "\n".join(pieces)
         return short if len(short.encode()) < self.size else text
 
@@ -211,6 +222,11 @@ class ToolWindows:
         if turn.images or not groups:
             return encode(turn.messages), {}, None
         names = requested_names(turn.messages) if policy.keep_symbols else None
+        locations = requested_lines(turn.messages) if policy.keep_symbols else None
+        sources = {}
+        if locations:
+            for group in groups:
+                sources.update(zip(group, turn.messages[group.start - 1]["tool_calls"], strict=True))
         # The most recent complete group is protected, even if the next call is partial.
         end = groups[-2].stop if len(groups) > 1 else 0
         ends = {size for scope, size, _ in self.cuts if scope == turn.scope and size <= end}
@@ -233,6 +249,10 @@ class ToolWindows:
         msgs = list(turn.messages)
         stats = dict(excerpts=0, compacted=0, elided_bytes=0, compact_round=old.rounds if old else 0)
 
+        def locate(i, raw):
+            cited = source_lines(raw, sources[i], locations) if i in sources else ()
+            return Excerpt.locate(raw, self.select, names, cited)
+
         def shrink(start, stop):
             for group in groups[:-1]:
                 if group.start < start or group.stop > stop:
@@ -244,7 +264,7 @@ class ToolWindows:
                     index = ranges.get(i)
                     reused = index is not None
                     if index is None:
-                        index = Excerpt.locate(raw, self.select, names)
+                        index = locate(i, raw)
                         if len(ranges) < 256:
                             ranges[i] = index
                     short = index.render(raw, i)
@@ -254,6 +274,8 @@ class ToolWindows:
                         stats["excerpts"] += 1
                         if index.symbol_lines:
                             stats["symbol_lines"] = stats.get("symbol_lines", 0) + index.symbol_lines
+                        if index.source_lines:
+                            stats["source_lines"] = stats.get("source_lines", 0) + index.source_lines
                         stats["elided_bytes"] += index.size - len(short.encode())
                         msgs[i] = dict(msgs[i], content=short)
 
@@ -267,7 +289,7 @@ class ToolWindows:
                     if msgs[i] is turn.messages[i]:
                         continue
                     raw = turn.messages[i]["content"]
-                    index = ranges.get(i) or Excerpt.locate(raw, self.select, names)
+                    index = ranges.get(i) or locate(i, raw)
                     if not index.can_trim(raw):
                         continue
                     short = index.render(raw, i, trim=True)
@@ -295,7 +317,7 @@ class ToolWindows:
                         if msgs[i] is turn.messages[i]:
                             continue
                         raw = turn.messages[i]["content"]
-                        index = ranges.get(i) or Excerpt.locate(raw, self.select, names)
+                        index = ranges.get(i) or locate(i, raw)
                         if not index.can_trim(raw):
                             continue
                         short = index.render(raw, i, trim=True)
@@ -313,7 +335,9 @@ class ToolWindows:
                         continue
                     for i in group:
                         raw = msgs[i]["content"]
-                        short = receipt(raw, i, select=self.select, names=names)
+                        if len(raw) <= 512:
+                            continue
+                        short = locate(i, raw).render(raw, i)
                         if short == raw:
                             continue
                         probe = msgs[:i] + [dict(msgs[i], content=short)]

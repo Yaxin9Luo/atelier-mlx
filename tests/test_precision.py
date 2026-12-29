@@ -3,13 +3,32 @@ from unittest import TestCase
 
 from atelier_mlx.context import receipt
 from atelier_mlx.protocol import MESSAGE, extract, parse
-from scripts.check_streamed import Trial, candidate, spans
+from scripts.check_streamed import Trial, candidate, score_free, spans
 from scripts.measure_precision import edits, retention
 
 from .support import HYBRID, PLAN
 
 
 class PrecisionProbeTests(TestCase):
+    def test_free_line_response_requires_a_stop_and_reports_no_text(self):
+        class Tokenizer:
+            eos_token_id = 11
+
+            def decode(self, seq):
+                return "".join(map(str, seq))
+
+        target = [7, 1, 4, 11]
+        q = Trial("js-line/symbols", [71] * 9, target, 3)
+        result = score_free(q, target, Tokenizer())
+        self.assertEqual(
+            result,
+            dict(
+                case="js-line", arm="symbols", input=9, output=4, eos=True, token_match=True, exact=True
+            ),
+        )
+        self.assertFalse(score_free(q, target[:-1], Tokenizer())["exact"])
+        self.assertFalse(score_free(q, [9, 2, 0, 11], Tokenizer())["exact"])
+
     def test_second_log_fork_is_a_real_partition(self):
         q = Trial("log", [7] * 3260, [2, 3], 13, shape="tail", forks=(1947, 2303))
         chunks = list(spans(q))

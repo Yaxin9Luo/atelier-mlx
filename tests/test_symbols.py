@@ -5,7 +5,7 @@ from unittest import TestCase
 
 from atelier_mlx.context import Excerpt, ToolWindows, observations, preview_budget, receipt
 from atelier_mlx.protocol import MESSAGE, parse
-from atelier_mlx.symbols import requested_names
+from atelier_mlx.symbols import requested_lines, requested_names, source_lines
 from atelier_mlx.telemetry import sanitize
 from scripts.symbol_cases import SETTINGS
 
@@ -21,6 +21,137 @@ def middle(lines, end=""):
 
 
 class SymbolsTests(TestCase):
+    def test_location_scope_forms_and_bounds(self):
+        self.assertEqual(
+            requested_lines([dict(role="user", content='File "pkg/main.py", line 43, in handler')]),
+            [("pkg/main.py", 43)],
+        )
+        items = [
+            dict(role="system", content="test.py:10"),
+            dict(role="user", content="检查 ./src/main.py:52:9, tests/t.py:38 /a/t.py:6 src/main.py:52"),
+            dict(role="tool", content="other.py:88"),
+            dict(role="user", content="new.py:10"),
+        ]
+        self.assertEqual(
+            requested_lines(items), [("src/main.py", 52), ("tests/t.py", 38), ("/a/t.py", 6)]
+        )
+        self.assertFalse(requested_lines(items[2:]))
+        self.assertFalse(
+            requested_lines(
+                [
+                    dict(
+                        role="user",
+                        content="../secret.py:99 /a/../b.py:3 https://user.net:443 x.py:-1 t.py:0",
+                    )
+                ]
+            )
+        )
+        many = " ".join("src/t.py:" + str(i) for i in range(1, 200))
+        self.assertEqual(len(requested_lines([dict(role="user", content=many)])), 8)
+
+    def test_numbered_read_requires_matching_path_and_offset(self):
+        items = [("src/a.py", i) for i in (43, 45, 47)]
+
+        def call(name="Read", path="/repo/src/a.py", offset=41):
+            return dict(function=dict(name=name, arguments=dict(file_path=path, offset=offset)))
+
+        for delimiter in ("\t", "→"):
+            lines = "\n".join(f"  {n}{delimiter}Code line {n}" for n in range(41, 60))
+            spans = source_lines(lines, call(), items)
+            self.assertEqual(
+                [lines[a:b] for a, b in spans],
+                [f"  43{delimiter}Code line 43", f"  45{delimiter}Code line 45"],
+            )
+            for bad in (
+                call("Write"),
+                call("Bash"),
+                call(offset=42),
+                call(offset=True),
+                call(path="/tmp/not-src/a.py"),
+                call(path="/repo/../src/a.py"),
+            ):
+                self.assertFalse(source_lines(lines, bad, items))
+            self.assertFalse(source_lines(lines, call(), [("/src/a.py", 43)]))
+            self.assertFalse(source_lines(lines, call(), [("a.py", 43)]))
+            self.assertFalse(source_lines("unmarked\n" + lines, call(), items))
+            self.assertFalse(source_lines(lines.replace("42", "77"), call(), items))
+            self.assertFalse(source_lines("[tool_result is_error=true]\n" + lines, call(), items))
+
+    def test_parallel_locations_are_matched_before_trim_and_invalidated_on_edit(self):
+        def exchange(ids):
+            assistant = dict(
+                role="assistant",
+                content=[
+                    dict(type="tool_use", name="Read", id=k, input={"file_path": f"/repo/{k}/same.py"})
+                    for k in ids
+                ],
+            )
+            results = dict(
+                role="user",
+                content=[
+                    dict(
+                        type="tool_result",
+                        tool_use_id=k,
+                        content="\n".join(f"{i:6}\tproject {k} record {i:03}" for i in range(1, 49)),
+                    )
+                    for k in reversed(ids)
+                ],
+            )
+            return [assistant, results]
+
+        plan = replace(PLAN, compact_tools=True, keep_symbols=True, trim_excerpts=True)
+        t = parse(
+            MESSAGE,
+            dict(
+                messages=[
+                    dict(role="user", content="Inspect src/same.py:23"),
+                    *exchange(["src", "test"]),
+                    *exchange(["recent"]),
+                ],
+                max_tokens=64,
+            ),
+            TEXT,
+            plan,
+        )
+        windows = ToolWindows()
+
+        def encode(msgs):
+            return "\n".join(m["content"] for m in msgs)
+
+        tokens, stats, cut = windows.plan(t, plan, encode, anchor=True)
+        self.assertEqual(stats["source_lines"], 1)
+        self.assertIn("project src record 023", tokens)
+        self.assertNotIn("project test record 023", tokens)
+        self.assertIn("project recent record 023", tokens)
+        self.assertTrue(cut)
+        self.assertNotIn("same.py", repr(cut))
+        windows.commit(t.scope, cut)
+        second, warm, _ = windows.plan(t, plan, encode)
+        self.assertEqual(tokens, second)
+        self.assertEqual(warm["indexed_excerpts"], 2)
+        self.assertEqual(warm["source_lines"], 1)
+        changed = list(t.messages)
+        changed[2] = dict(
+            changed[2], content=changed[2]["content"].replace("src record 023", "new content")
+        )
+        again, after, _ = windows.plan(replace(t, messages=changed), plan, encode)
+        self.assertNotIn("project src record 023", again)
+        self.assertIn("project new content", again)
+        self.assertFalse(after.get("indexed_excerpts"))
+        plain, no_hint, _ = ToolWindows().plan(t, replace(plan, keep_symbols=False), encode)
+        self.assertFalse(no_hint.get("source_lines"))
+        self.assertNotIn("project src record 023", plain)
+
+    def test_location_near_edge_survives_second_cut_without_duplicate_lines(self):
+        text = "\n".join(f"{i}\tLine {i:03} plus other content" for i in range(1, 55))
+        call = dict(function=dict(name="Read", arguments=dict(file_path="src/x.py")))
+        for pos in (3, 5, 22, 50, 52):
+            loc = source_lines(text, call, [("src/x.py", pos)])
+            index = Excerpt.locate(text, observations, cited=loc)
+            for short in (False, True):
+                out = index.render(text, 2, trim=short)
+                self.assertEqual(out.count(f"Line {pos:03} plus other content"), 1)
+
     def test_requires_an_explicit_window_and_separate_ssd_identity(self):
         compact = replace(PLAN, compact_tools=True)
         self.assertNotIn("keep_symbols", compact.public())

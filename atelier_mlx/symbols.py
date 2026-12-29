@@ -14,10 +14,14 @@ NAME = r"(?<![A-Za-z0-9_.])[_A-Za-z][_A-Za-z0-9.-]{1,95}(?![A-Za-z0-9_])"
 WORD = re.compile(NAME)
 BINDING = re.compile(NAME + r"""(?=["']?[ \t]{0,12}(?:=(?!=)|:(?![:=])|\())""")
 SEPARATORS = re.compile(r"[_.-]+")
+LOCATION = re.compile(
+    r"(?<![\w./\\:@-])(?P<path>/?(?:[\w.-]{1,96}/){0,16}[\w.-]{1,96}\.[a-zA-Z0-9]{1,12})"
+    r"""(?::|["'],[ \t]{1,4}line[ \t]{1,4})(?P<line>[1-9][0-9]{0,7})(?!\w)"""
+)
+NUMBERED = re.compile(r"(?m)^ {0,12}([1-9][0-9]{0,7})(?:\t|→)")
 
 
-def requested_names(messages):
-    """Prefer explicit identifiers, then short phrases like 'retry delay'."""
+def opening(messages):
     text = ""
     for message in messages:
         if message["role"] != "system":
@@ -25,9 +29,76 @@ def requested_names(messages):
                 text = message["content"]
             break
     if not isinstance(text, str):
-        return {}
+        return ""
     if len(text) > 8192:
         text = text[:4096] + "\n" + text[-4096:]
+    return text
+
+
+def requested_lines(messages):
+    """Only location literals in the opening user text can choose a line."""
+    locations = []
+    for match in LOCATION.finditer(opening(messages)):
+        path = match["path"].removeprefix("./")
+        if ".." in path.split("/") or "." in path.split("/"):
+            continue
+        pair = path, int(match["line"])
+        if pair not in locations:
+            locations.append(pair)
+        if len(locations) == 8:
+            break
+    return locations
+
+
+def source_lines(text, call, locations):
+    """Match local Read metadata and numbered output, never open a path.
+
+    Require a contiguous sequence. In particular, an unnumbered partial read,
+    a stale path, an error or a source line containing a second number cannot
+    claim another location. Do not retain text or paths in the excerpt index.
+    """
+    fn = call.get("function", {})
+    if fn.get("name") != "Read" or text.startswith("[tool_result is_error=true]"):
+        return []
+    args = fn.get("arguments", {})
+    path = args.get("file_path")
+    offset = args.get("offset", 1)
+    if not isinstance(path, str) or len(path) > 4096 or type(offset) is not int or offset < 0:
+        return []
+    path = path.removeprefix("./")
+    if not path or any(p in ("", "..", ".") for p in path.removeprefix("/").split("/")):
+        return []
+    wanted = {
+        n
+        for filename, n in locations
+        if path == filename
+        or (not filename.startswith("/") and "/" in filename and path.endswith("/" + filename))
+    }
+    if not wanted:
+        return []
+    found = []
+    pos, expected = 0, max(1, offset)
+    # Stop as soon as the last requested line has passed. Very large inputs
+    # must not turn a single requested position into an unbounded Python loop.
+    for _ in range(min(8192, max(wanted) - expected + 1)):
+        line = NUMBERED.match(text, pos)
+        if not line or int(line[1]) != expected:
+            break
+        end = text.find("\n", line.end())
+        if end == -1:
+            end = len(text)
+        if expected in wanted:
+            found.append((pos, min(pos + 144, end)))
+            if len(found) == 2:
+                break
+        pos = end + 1
+        expected += 1
+    return found
+
+
+def requested_names(messages):
+    """Prefer explicit identifiers, then short phrases like 'retry delay'."""
+    text = opening(messages)
     names = {}
     prev = []
     for item in WORD.finditer(text):

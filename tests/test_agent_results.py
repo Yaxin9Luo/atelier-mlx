@@ -11,8 +11,24 @@ from scripts.measure_tools import verify_pair
 
 
 class AgentResultsTests(TestCase):
+    def test_numbered_location_answers_and_greedy_paths(self):
+        self.assertEqual(
+            memory()["location_answers"],
+            {
+                "full": dict(input4=32351, input27=33315, exact4=4),
+                "base": dict(input4=13262, input27=14258, exact4=0, paths27=0, exact27=0),
+                "symbols": dict(input4=13314, input27=14314, exact4=4, paths27=4, exact27=4),
+            },
+        )
+
     def test_full_hybrid_log_fork_and_rollback_checks(self):
         self.assertEqual(memory()["fork_layers"], {16: 640, 8: 960, 4: 960})
+
+    def test_native_numbered_line_controls(self):
+        rows = memory()["native_locations"]
+        for model, extra in (("qwen4", 21), ("qwen27", 23)):
+            self.assertEqual(rows[model + "/8"], [0, 6, extra])
+            self.assertEqual(rows[model + "/64"], [0, 63, extra])
 
     def test_real_27b_wakes_after_source_excerpts(self):
         self.assertEqual(

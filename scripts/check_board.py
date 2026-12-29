@@ -58,6 +58,7 @@ def run():
             trim_saved=104,
             indexed_excerpts=1,
             symbol_lines=1,
+            source_lines=1,
             aligned_replay=49,
             wait_s=0.87,
             disk_cut_saved=1,
@@ -204,6 +205,7 @@ def run():
             assert "107.9 MiB" in page.locator("#detail").inner_text()
             assert "沿用摘录位置" in page.locator("#detail").inner_text()
             assert "摘录匹配代码标识符" in page.locator("#detail").inner_text()
+            assert "摘录匹配文件行号" in page.locator("#detail").inner_text()
             assert "3 条在用 · 本次节省 104 token" in page.locator("#detail").inner_text()
             assert "旧摘录快照目标" in page.locator("#detail").inner_text()
             assert "SSD 旧摘录前缀写入" in page.locator("#detail").inner_text()

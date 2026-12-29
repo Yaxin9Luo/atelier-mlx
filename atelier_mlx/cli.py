@@ -166,7 +166,7 @@ def parser():
     launch.add_argument(
         "--keep-symbols",
         action="store_true",
-        help="with --compact-tools, try to keep two short fragments matching names in the opening user turn",
+        help="with --compact-tools, try to keep two short fragments matching names or path:line references in the opening user turn",
     )
     launch.add_argument(
         "--cache-edits",

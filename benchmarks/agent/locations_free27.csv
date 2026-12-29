@@ -1,0 +1,9 @@
+case,arm,input,output,eos,token_match,exact,depth,prefix_control,paths,peak_mib,elapsed,swap_mib
+js-line,base,3562,4,1,0,0,64,8,2,3225,64.629,0
+js-line,symbols,3576,4,1,1,1,64,8,2,3225,64.629,0
+python-line,base,3563,4,1,0,0,64,8,2,3227,80.252,0
+python-line,symbols,3577,4,1,1,1,64,8,2,3227,80.252,0
+env-line,base,3567,4,1,0,0,64,8,2,3233,80.88,0
+env-line,symbols,3581,4,1,1,1,64,8,2,3233,80.88,0
+yaml-line,base,3566,4,1,0,0,64,8,2,3232,59.593,0
+yaml-line,symbols,3580,4,1,1,1,64,8,2,3232,59.593,0

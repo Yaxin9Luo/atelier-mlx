@@ -1,0 +1,5 @@
+model,verified_reads,rows_per_file,peak,cuts,advances,unique_rows,required_rows,peak_excerpts,trimmed,trim_saved,cited,previous,retained,added,final_delta,complete,overflows
+qwen4,8,380,17074,0,3,3040,3040,6,0,0,6,0,6,126,21,1,0
+qwen4,64,720,28594,0,63,46080,46080,63,57,3866,63,0,63,1323,21,1,0
+qwen27,8,380,18118,0,3,3040,3040,6,0,0,6,0,6,138,23,1,0
+qwen27,64,720,28606,0,63,46080,46080,63,49,3518,63,0,63,1449,23,1,0

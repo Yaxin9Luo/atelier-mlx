@@ -119,6 +119,32 @@ python -m scripts.check_streamed qwen27 --symbol-batch 0
 python -m scripts.check_streamed qwen27 --symbol-batch 1
 ```
 
+### Keeping a cited line
+
+The opening request specified a path and a line number. Only an older, numbered `Read` response for the corresponding file is eligible. The planner matches the actual path, offset and line numbers, then copies the literal range. A line that was never returned is unavailable. Enabling this uses the existing `--compact-tools --keep-symbols` option. File locations and symbol matches share the two-span limit.
+
+**Client replay.** A real Claude Code client read 64 synthetic files of 720 lines each. The responder issued scripted reads. Two independent planners processed each exact input with the same tokenizer. One selected ordinary excerpts, the other also looked up `part-0.txt:123`. The request omitted the setting name so the comparison did not trigger identifier selection. After shortening, the specified line remained present on all 63 subsequent turns with location matching and on none with ordinary excerpts. This tracks **one location across a session**, not 63 distinct tasks.
+
+| Tokenizer | Highest input length | Shortened again | Additional positions per affected request | Client summaries | Rejected requests |
+|---|---:|---:|---:|---:|---:|
+| Qwen3-4B | 28,594 | 57 excerpts | 21 | 0 | 0 |
+| Qwen3.8-27B | 28,606 | 49 excerpts | 23 | 0 | 0 |
+
+Both saw all 46,080 source rows at least once. These are input lengths. In a continued session the additional positions can remain cached. [Short and long transcripts](agent/locations_native.csv) · `python -m scripts.check_native_compact qwen27 --locations --enforce --parts 64 --rows 720`. Replace the alias with `qwen4` or remove the last two options for eight smaller files.
+
+**Model answers.** Four constructed questions in English and Chinese asked for a number at a particular line in Python, JavaScript, an environment file or YAML. A different number near the end of each source survived every rendering. Each shortened history went through three cuts. On the 4B checkpoint, four full inputs totaling 32,351 positions yielded four exact answers. Ordinary excerpts used 13,262 positions and yielded zero. Location-aware excerpts used 13,314 and yielded four. The 52-position difference is the sum over four final prompts. These checks do not infer patch quality or retention of other details. [Per-case rows](agent/locations.csv) · `python -m scripts.measure_receipts qwen4 --locations`.
+
+The [27B path check](agent/locations_paths27.csv) uses all 64 decoder layers. With ordinary excerpts, the first greedy token differed on all four questions. Preserving the cited line cost 14 positions per input and matched all four digits-and-stop sequences exactly. This test scores fixed candidates through the first disagreement. It cannot tell us what a failed response would have been. Reproduce with `python -m scripts.check_streamed qwen27 --locations`.
+
+A second [27B run generated every answer](agent/locations_free27.csv) without supplying any expected output token. The first check was the Chinese JavaScript question. We extended that check to the three remaining cases. Ordinary excerpts scored 0/4 and the cited lines scored 4/4, for 14,258 and 14,314 total prompt positions respectively. Both methods reached EOS in all four pairs. These repeat the same questions. Reopening the weights per token keeps the live MLX footprint low and makes these times unsuitable for estimating serving speed. There is no 27B full-history generation arm here.
+
+```sh
+for name in js-line python-line env-line yaml-line
+do
+  python -m scripts.check_streamed qwen27 --free-log "$name"
+done
+```
+
 ### What survives a second shortening?
 
 The [same eight questions with 14 logs](agent/trim_answers.csv) use a 4,096-position window, a 512-position reply reserve and an actual request for 32 output tokens. Both arms retain named fields, take nine cuts and excerpt 13 logs. The ordinary inputs still fit the small requested reply. Only the second arm leaves room for the full configured reply. Every final 4B decode starts with an empty KV stack, alternating order by question.

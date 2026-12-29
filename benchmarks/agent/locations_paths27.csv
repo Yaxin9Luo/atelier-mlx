@@ -1,0 +1,9 @@
+case,arm,batch,input,excerpts,bits,group,depth,prefix_control,candidate,greedy_prefix,verified,nll,peak_mib,swap_mib
+python-line,base,0,3563,6,16,64,64,8,4,0,0,3.189715,3436,0
+python-line,symbols,0,3577,6,16,64,64,8,4,4,1,0.020161,3436,0
+js-line,base,0,3562,6,16,64,64,8,4,0,0,2.743921,3436,0
+js-line,symbols,0,3576,6,16,64,64,8,4,4,1,0.038433,3436,0
+env-line,base,0,3567,6,16,64,64,8,4,0,0,2.947806,3436,0
+env-line,symbols,0,3581,6,16,64,64,8,4,4,1,0.040249,3436,0
+yaml-line,base,0,3566,6,16,64,64,8,4,0,0,3.203904,3436,0
+yaml-line,symbols,0,3580,6,16,64,64,8,4,4,1,0.01685,3436,0

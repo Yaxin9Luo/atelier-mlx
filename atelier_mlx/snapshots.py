@@ -84,6 +84,10 @@ def namespace(spec, hardware, policy):
     h = hashlib.sha256(b"atelier-ssd-1")
     h.update(model_key(spec, hardware).encode())
     h.update(json.dumps(policy.public(), sort_keys=True).encode())
+    if getattr(policy, "keep_symbols", False):
+        # Older releases rendered the same history without numbered Read
+        # locations. Never restore their excerpt cursors into this renderer.
+        h.update(b"numbered-read-v1")
     for parent in filter(None, (spec.path, spec.draft)):
         for path in sorted(parent.iterdir()):
             if path.suffix in {".safetensors", ".json", ".jinja", ".txt"} and path.is_file():

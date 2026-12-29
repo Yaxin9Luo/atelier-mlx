@@ -574,6 +574,65 @@ def client_windows(root):
     return report
 
 
+def location_answers(root):
+    rows = table("locations", "case arm", root)
+    paths = table("locations_paths27", "case arm", root)
+    free = table("locations_free27", "case arm", root)
+    cases = {"python-line", "js-line", "env-line", "yaml-line"}
+    require(len(rows) == 3 * len(cases) and len(paths) == 2 * len(cases), "Missing location arms")
+    require(free.keys() == paths.keys(), "Incomplete free pairs")
+    for key, r in free.items():
+        pair = free[r["case"], "base"]
+        require(r["input"] == paths[key]["input"] and r["paths"] == 2, "Location inputs changed")
+        require(r["depth"] == 64 and r["prefix_control"] == 8, "Missing free layer checks")
+        require(0 < r["peak_mib"] <= 4096 and not r["swap_mib"], "Unstable free pair")
+        require(0 < r["elapsed"] == pair["elapsed"], "Pair was run separately")
+        require(r["eos"] and 0 < r["output"] <= 10, "Truncated free answer")
+        require(r["token_match"] == paths[key]["verified"], "Path disagrees with free decode")
+        require(r["exact"] in (0, 1) and r["exact"] >= r["token_match"], "Invalid exact answer")
+    report = {}
+    for arm in ("full", "base", "symbols"):
+        group = [rows[n, arm] for n in sorted(cases)]
+        for r in group:
+            require(r["cuts"] == (0 if arm == "full" else 3), "Missing compaction")
+            require(r["excerpts"] == 2 * r["cuts"], "Wrong excerpt count")
+            require(r["value_visible"] == (arm != "base") and r["stale_visible"], "Invalid decoy")
+            require(not r["symbol_lines"] and r["source_lines"] == (arm == "symbols"), "Wrong match")
+            require(r["exact4"] in (0, 1) and 0 < r["output4"] <= 32 and r["seconds4"] > 0, "Bad reply")
+            for k in ("input4", "input27"):
+                require(0 < r[k] <= (16384 if arm == "full" else 4096) - 512, "Input exceeds budget")
+        report[arm] = {k: sum(r[k] for r in group) for k in ("input4", "input27", "exact4")}
+        if arm != "full":
+            report[arm]["exact27"] = sum(free[n, arm]["exact"] for n in cases)
+            report[arm]["paths27"] = sum(
+                checked_path(
+                    paths[r["case"], arm], paths[r["case"], "base"], r["input27"], r["excerpts"]
+                )
+                for r in group
+            )
+    return report
+
+
+def native_locations(root):
+    rows = table("locations_native", "model verified_reads", root)
+    require(len(rows) == 4, "Expected short and long native transcripts for both tokenizers")
+    report = {}
+    for (model, count), row in rows.items():
+        require(model in ("qwen4", "qwen27") and count in (8, 64), "Unknown Read control")
+        require(
+            row["unique_rows"] == row["required_rows"] == count * row["rows_per_file"], "Missing input"
+        )
+        require(row["peak"] <= 32768 - 4096 and not row["overflows"], "Invalid prompt budget")
+        require(row["complete"] and not row["cuts"], "Client did not retain the test fixture")
+        require(row["peak_excerpts"] == row["cited"] == (6 if count == 8 else 63), "Missing location")
+        require(row["retained"] == row["cited"] and not row["previous"], "Unpaired Read control")
+        require(row["advances"] == (3 if count == 8 else 63), "Cut schedule")
+        require(bool(row["trimmed"]) == bool(row["trim_saved"]) == (count == 64), "Unexpected trim")
+        require(row["added"] == row["final_delta"] * row["cited"], "Unexpected position total")
+        report[f"{model}/{count}"] = [row["previous"], row["retained"], row["final_delta"]]
+    return report
+
+
 def symbol_answers(root):
     rows = table("symbol_answers", "case arm", root)
     paths = table("symbol_paths27", "case arm", root)
@@ -924,6 +983,8 @@ def field_wakes(root):
 
 def analyze(root=EVIDENCE):
     return dict(
+        location_answers=location_answers(root),
+        native_locations=native_locations(root),
         branches=branches(root),
         kernels=kernels(root),
         values=values(root),

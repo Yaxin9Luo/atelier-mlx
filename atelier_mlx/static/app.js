@@ -474,6 +474,7 @@
       if (r.excerpts) stats.push(["摘录条数 · 本次新省", number(r.excerpts) + " · " + number(r.saved_tokens || 0) + " token"]);
       if (r.trimmed_excerpts) stats.push(["其中二次缩短", number(r.trimmed_excerpts) + " 条在用 · 本次节省 " + number(r.trim_saved || 0) + " token"]);
       if (r.symbol_lines) stats.push(["摘录匹配代码标识符", number(r.symbol_lines) + " 处"]);
+      if (r.source_lines) stats.push(["摘录匹配文件行号", number(r.source_lines) + " 处"]);
       if (r.indexed_excerpts) stats.push(["沿用摘录位置", number(r.indexed_excerpts) + " 条 · 跳过重新筛选"]);
       if (r.disk_cut_saved || r.disk_cut_restored) stats.push(["SSD 摘录边界", [r.disk_cut_restored && "已核验并恢复", r.disk_cut_saved && "已保存"].filter(Boolean).join(" · ")]);
       if (r.cut_suffix != null) stats.push(["新摘录前后 · 相同开头 / 变化后缀", number(r.cut_prefix) + " / " + number(r.cut_suffix) + " token"]);

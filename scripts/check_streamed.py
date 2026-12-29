@@ -27,11 +27,11 @@ from atelier_mlx.telemetry import device_lock
 if __package__:
     from .measure_precision import edits, retention
     from .measure_receipts import CASES, render
-    from .symbol_cases import SETTINGS
+    from .symbol_cases import LOCATIONS, SETTINGS
 else:
     from measure_precision import edits, retention
     from measure_receipts import CASES, render
-    from symbol_cases import SETTINGS
+    from symbol_cases import LOCATIONS, SETTINGS
 
 
 @dataclass(frozen=True)
@@ -103,7 +103,7 @@ def prepare(spec, hw, cases, formats, indent=False):
     return trials
 
 
-def receipts(spec, hw, batch, *, symbols=False, trim=False):
+def receipts(spec, hw, batch, *, symbols=False, trim=False, locations=False):
     """Fixed candidates for two sets of four pairs, using native KV."""
     from mlx_lm.utils import load_tokenizer
 
@@ -115,6 +115,8 @@ def receipts(spec, hw, batch, *, symbols=False, trim=False):
     arms = ("base", "symbols") if symbols else ("first", "selected")
     if trim:
         cases, arms = SETTINGS, ("symbols", "trim")
+    if locations:
+        cases, arms = LOCATIONS, ("base", "symbols")
     for case in cases[batch * 4 : batch * 4 + 4]:
         target = tok.encode(case.exact, add_special_tokens=False) + [int(tok.eos_token_id)]
         for arm in arms:
@@ -338,11 +340,10 @@ def probe(lm, trials, outputs, check):
 
 def score_free(trial, tokens, tok):
     name, arm = trial.case.split("/")
-    expected = next(c.exact for c in CASES if c.name == name)
-    target, status = expected.split("/")
+    expected = next(c.exact for c in (*CASES, *LOCATIONS) if c.name == name)
     ended = bool(tokens) and tokens[-1] == int(tok.eos_token_id)
     reply = tok.decode(tokens[:-1] if ended else tokens)
-    return dict(
+    result = dict(
         case=name,
         arm=arm,
         input=len(trial.prompt),
@@ -350,6 +351,12 @@ def score_free(trial, tokens, tok):
         eos=ended,
         token_match=tokens == trial.target,
         exact=ended and reply.strip() == expected,
+    )
+    if name in {c.name for c in LOCATIONS}:
+        return result
+    target, status = expected.split("/")
+    return dict(
+        **result,
         folded=ended and reply.strip().casefold() == expected.casefold(),
         contains_target=target in reply.upper(),
         contains_status=status in reply.upper(),
@@ -366,6 +373,7 @@ def run(
     shapes=False,
     symbol_batch=None,
     trim_batch=None,
+    locations=False,
 ):
     import mlx.core as mx
     from mlx_vlm.utils import load_model
@@ -379,8 +387,11 @@ def run(
             from mlx_lm.utils import load_tokenizer
 
             tok = load_tokenizer(spec.path)
-            batch = [c.name for c in CASES].index(free_log) // 4
-            trials = [t for t in receipts(spec, hw, batch) if t.case.startswith(free_log + "/")]
+            numbered = free_log in {c.name for c in LOCATIONS}
+            caseset = LOCATIONS if numbered else CASES
+            batch = [c.name for c in caseset].index(free_log) // 4
+            cohort = receipts(spec, hw, batch, locations=numbered)
+            trials = [t for t in cohort if t.case.startswith(free_log + "/")]
             if len(trials) != 2:
                 raise ValueError("Expected both log arms")
         elif receipt_batch is not None:
@@ -389,6 +400,8 @@ def run(
             trials = receipts(spec, hw, symbol_batch, symbols=True)
         elif trim_batch is not None:
             trials = receipts(spec, hw, trim_batch, trim=True)
+        elif locations:
+            trials = receipts(spec, hw, 0, locations=True)
         else:
             trials = prepare(spec, hw, cases, formats, indent)
             if shapes:
@@ -465,6 +478,9 @@ if __name__ == "__main__":
     p.add_argument("model")
     source = p.add_mutually_exclusive_group()
     source.add_argument(
+        "--locations", action="store_true", help="Verify the four numbered-file controls"
+    )
+    source.add_argument(
         "--shapes",
         action="store_true",
         help="Compare fresh 512 + 127, a late edit split, and 256 + 127 partitions",
@@ -480,8 +496,8 @@ if __name__ == "__main__":
     )
     source.add_argument(
         "--free-log",
-        choices=[c.name for c in CASES],
-        help="Greedy decode for one log pair, max 10 tokens. Reads the checkpoint once per step.",
+        choices=[c.name for c in (*CASES, *LOCATIONS)],
+        help="Decode one log or file-line pair, max 10 tokens. Reads the checkpoint once per step.",
     )
     p.add_argument("--indent", action="store_true", help="Test a replacement including leading spaces")
     p.add_argument(
@@ -495,9 +511,11 @@ if __name__ == "__main__":
         choices=("16g64", "8g64", "8g32", "4g64", "4g32"),
     )
     a = p.parse_args()
-    if (any(v is not None for v in (a.receipt_batch, a.symbol_batch, a.trim_batch)) or a.free_log) and (
-        a.cases or a.formats or a.indent
-    ):
+    if (
+        any(v is not None for v in (a.receipt_batch, a.symbol_batch, a.trim_batch))
+        or a.free_log
+        or a.locations
+    ) and (a.cases or a.formats or a.indent):
         p.error("Use batch or free-log checks on their own")
     run(
         a.model,
@@ -512,4 +530,5 @@ if __name__ == "__main__":
         a.shapes,
         a.symbol_batch,
         a.trim_batch,
+        a.locations,
     )

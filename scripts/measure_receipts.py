@@ -23,11 +23,11 @@ from atelier_mlx.startup import loaded_engine
 from atelier_mlx.telemetry import device_lock, timing_window
 
 if __package__:
-    from .check_context import INSPECT, trace
-    from .symbol_cases import SETTINGS, Setting
+    from .check_context import INSPECT, tool, trace
+    from .symbol_cases import LOCATIONS, SETTINGS, Setting, SourceLine
 else:
-    from check_context import INSPECT, trace
-    from symbol_cases import SETTINGS, Setting
+    from check_context import INSPECT, tool, trace
+    from symbol_cases import LOCATIONS, SETTINGS, Setting, SourceLine
 
 
 OLD = re.compile(
@@ -127,7 +127,9 @@ CASES = (
 def body(case, turn):
     return dict(
         system="Report the final project state supported by the build logs.",
-        tools=[INSPECT],
+        tools=[INSPECT, tool("Read", "Read a file.", file_path="Path")]
+        if isinstance(case, SourceLine)
+        else [INSPECT],
         messages=case.messages(turn),
         max_tokens=32,
         temperature=0,
@@ -179,6 +181,8 @@ def render(case, spec, small, full, tok, arm, *, logs=8):
             stale_visible=case.stale in tool,
             symbol_lines=stats.get("symbol_lines", 0),
         )
+        if isinstance(case, SourceLine):
+            row.update(source_lines=stats.get("source_lines", 0))
     else:
         row.update(decision=case.decision in tool, result=case.result in tool)
     return replace(t, messages=final), row
@@ -327,7 +331,7 @@ def measure_branch(spec, hw, small):
     print(json.dumps(dict(system=system)))
 
 
-def run(alias, render_only, indexes=False, branch=False, symbols=False, trim=False):
+def run(alias, render_only, indexes=False, branch=False, symbols=False, trim=False, locations=False):
     h, spec = Hardware.detect(), resolve(alias)
     small = replace(policy(spec, h, 4096, 512, block=1), compact_tools=True)
     if indexes:
@@ -338,6 +342,8 @@ def run(alias, render_only, indexes=False, branch=False, symbols=False, trim=Fal
     cases = SETTINGS if symbols else CASES
     arms = ("full", "base", "symbols") if symbols else ("full", "first", "selected")
     logs = 8
+    if locations:
+        cases, arms = LOCATIONS, ("full", "base", "symbols")
     if trim:
         # Both arms can still decode the actual 32-token answer. Only the
         # trim arm can reclaim the larger configured output reserve.
@@ -382,10 +388,25 @@ if __name__ == "__main__":
     modes.add_argument("--indexes", action="store_true", help="CPU microbenchmark, no model loads")
     modes.add_argument("--branch", action="store_true", help="Control for same-session task switching")
     p.add_argument("--symbols", action="store_true", help="Probe requested fields in source excerpts")
+    p.add_argument(
+        "--locations",
+        action="store_true",
+        help="Read a named source location with a conflicting nearby number",
+    )
     p.add_argument("--trim-excerpts", action="store_true", help="Compare two depths over 14 logs")
     args = p.parse_args()
     if args.symbols and (args.branch or args.indexes):
         p.error("--symbols supports --render-only or a model run")
     if args.trim_excerpts and (args.symbols or args.branch or args.indexes):
         p.error("--trim-excerpts supports --render-only or a model run")
-    run(args.model, args.render_only, args.indexes, args.branch, args.symbols, args.trim_excerpts)
+    if args.locations and (args.trim_excerpts or args.symbols or args.branch or args.indexes):
+        p.error("--locations supports --render-only or a model run")
+    run(
+        args.model,
+        args.render_only,
+        args.indexes,
+        args.branch,
+        args.symbols,
+        args.trim_excerpts,
+        args.locations,
+    )

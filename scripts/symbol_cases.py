@@ -51,3 +51,38 @@ SETTINGS = (
     # Already preserved by the normal test/decision excerpt.
     Setting("marked", "`retryNum`", "DECISION: retryNum = 319", "319", "retryNum = 829"),
 )
+
+
+class SourceLine(Setting):
+    """Unlabelled, line-numbered source in the first of eight tool receipts."""
+
+    def messages(self, turn):
+        messages = trace(turn)
+        path, line = self.field.split(":")
+        messages[0]["content"] = (
+            f"读完这些文件和构建日志。记住 {self.field} 这一行的数值。"
+            if self.chinese
+            else f"Inspect the file and build logs. Remember the value on {self.field}."
+        )
+        call = messages[1]["content"][0]
+        call.update(name="Read", input=dict(file_path="/project/" + path))
+        lines = [f"# project component {i:03} has no local changes" for i in range(1, 61)]
+        lines[int(line) - 1] = self.binding
+        lines[-2] = self.stale
+        messages[2]["content"][0]["content"] = "\n".join(
+            f"{i:6}\t{row}" for i, row in enumerate(lines, 1)
+        )
+        messages[-1]["content"] = (
+            f"{self.field} 这一行的数值是多少？只回复数字，不要解释，不调用工具。"
+            if self.chinese
+            else f"Return just the numeric value on {self.field}. No words or tool calls."
+        )
+        return messages
+
+
+LOCATIONS = (
+    SourceLine("python-line", "pkg/stream.py:24", "budget = 381", "381", "backup = 625"),
+    SourceLine("js-line", "src/index.js:38", "const maximum = 714", "714", "const fallback = 920", True),
+    SourceLine("env-line", "config/build.env:17", "CAPACITY=549", "549", "TEST_CAP=834", True),
+    SourceLine("yaml-line", "ci/runner.yml:46", "workers: 276", "276", "jobs: 813"),
+)
