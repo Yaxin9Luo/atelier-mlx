@@ -99,9 +99,20 @@ class StandbyTests(HomeTest):
                 vm.return_value = Reading(1, 0, 400)
                 self.assertEqual(app.availability, "headroom")
                 for short in (False, True):
-                    job = Job(request(), COUNT, short_count=short)
+                    job = Job(replace(request(), preflight=True), COUNT, short_count=short)
                     self.assertEqual(app.submit(job), 200)
-                    self.assertEqual(job.events.get(timeout=2)[0], "count")
+                    kind, result = job.events.get(timeout=2)
+                    self.assertEqual(kind, "count")
+                    self.assertFalse(result["atelier"]["wake"]["estimated_room"])
+                self.assertFalse(machines)
+                # A longer prompt does not fit just because a small one would.
+                app.monitor.system.update(reclaimable_mib=3150)
+                vm.return_value = Reading(1, 0, 3150)
+                cold.tok.apply_chat_template.return_value = [7] * 1152
+                self.assertEqual(app.availability, "standby")
+                refused = Job(request(), CHAT)
+                self.assertEqual(app.submit(refused), 200)
+                self.assertEqual(refused.events.get(timeout=2), ("error", 429))
                 self.assertFalse(machines)
                 app.monitor.system.update(reclaimable_mib=8192)
                 vm.return_value = Reading(1, 0, 8192)

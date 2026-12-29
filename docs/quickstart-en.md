@@ -54,6 +54,15 @@ This optional configuration starts a CPU token counter, loads weights on the fir
 
 The client must continue sending its history. SSD restore requires separate opt-in and a full model fingerprint at service startup. The [agent memory guide](agent-memory.md) covers the limits of persistent state.
 
+Try a local budget probe before sending large inputs. In a second terminal, run
+
+```sh
+./atelier count 'Summarize this change' --max-tokens 512 --next-tokens 3000
+./atelier count --request --json --session project-a < request.json
+```
+
+The second command accepts a Messages request on stdin. Count the same history, tools, images and scope you will actually use. `atelier.fits` describes the window, not free RAM. A fitting standby request also reports `atelier.wake.estimated_room` and `minimum_mib`. The server checks again before loading. A successful count can report an oversized prompt. No generation or reservation follows a count.
+
 ## Measure
 
 With the server stopped, `./atelier bench qwen4 --repeat 3 --open` compares two kinds of prefix reuse with empty caches. It excludes model loading and a warm-up. Identical generated token IDs are required for timing ratios. `./atelier tune qwen4` separately calibrates prefill chunks on short synthetic prompts. With a draft head, `tune` compares verification widths instead. Use `--no-profile` on the next launch to ignore the result.

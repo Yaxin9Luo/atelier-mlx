@@ -141,6 +141,15 @@ flowchart TD
 
 #### 如何读预检结果
 
+在另一个终端运行 `./atelier count` 就能向本地服务预检。对真实任务，建议从标准输入提供完整的 Messages 请求，包含原有系统指令、工具定义、历史和图片。只有一段文本时，得到的是单条用户消息的开销。使用与生成相同的 `--session`。
+
+```sh
+./atelier count 'Review the pending migration' --max-tokens 512 --next-tokens 3000
+./atelier count --request --json --session project-a < request.json
+```
+
+即使输入太长，预检成功也会退出 0。脚本应看 `atelier.fits` 和 `atelier.action`。在待机状态且能放下请求时，还要看 `atelier.wake.estimated_room`。空间不足时先等待内存恢复。估算下限包含加载模型的起步余量、本次输入与**请求的完整输出上限**、按页计费的注意力缓冲加一页、已知的一份混合状态。该数值不包含可能追加的快照、图片特征等全部开销。预检不预留资源，唤醒时会重新读整机状态。
+
 普通计数仍只返回 `input_tokens`。在同一份 Messages 请求中设置 `atelier_preflight: true`，显式提供准备请求的 `max_tokens`，还可以用 `atelier_next_tokens` 传入从本轮输入到下一次预填充的预计增量，包含中间回答和工具返回。默认增量为零。返回的 `atelier` 对象包含以下决策信息。
 
 | `action` | 当前请求 | 可采取的操作 |

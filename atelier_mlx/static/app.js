@@ -259,6 +259,7 @@
           ["待机期间 CPU 计数", number(data.info.standby_counts || 0) + " 次"],
           ["唤醒内存下限 · 拒绝次数", MiB(data.info.wake_floor_mib) + " · " + number(data.info.wake_refusals || 0)],
           ["加载前拦截超窗", number(data.info.wake_overflows || 0) + " 次"],
+          ...(data.info.last_wake_floor_mib ? [["最近请求的唤醒下限", MiB(data.info.last_wake_floor_mib)]] : []),
         ] : []),
         ...(data.info.counter_ready_s != null ? [
           ["启动 CPU 计数", fmt(data.info.counter_ready_s, " s", 2)],

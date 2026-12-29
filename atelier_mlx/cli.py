@@ -27,6 +27,7 @@ from .config import (
     save,
 )
 from .memory import read_vm, start_budget
+from .protocol import COUNT, MAX_BODY
 from .server import Gateway, serve, session_path
 from .telemetry import device_lock, load_run
 from .tune import calibrate, choose_plan
@@ -191,6 +192,19 @@ def parser():
     ask.add_argument("prompt", nargs="?")
     ask.add_argument("--max-tokens", type=number(1, 32768), default=256)
     ask.add_argument("--session", default="local")
+    count = command("count", "Check the real input, reply and next-turn budget without generation")
+    count.add_argument("prompt", nargs="?", help="one user message, defaults to stdin")
+    count.add_argument(
+        "--request", action="store_true", help="read an entire Messages request as JSON from stdin"
+    )
+    count.add_argument("--max-tokens", type=number(1, 2**31 - 1), help="requested reply reserve")
+    count.add_argument(
+        "--next-tokens",
+        type=number(0, 2**31 - 1),
+        help="expected context growth including tool results before the next call",
+    )
+    count.add_argument("--session", default="local")
+    count.add_argument("--json", action="store_true", help="return the full budget object")
     env = command("env", "Print ephemeral shell exports for a local client. Treat stdout as secret")
     env.add_argument("client", choices=("claude", "openai", "codex"))
     env.add_argument(
@@ -202,7 +216,7 @@ def parser():
         "--session", default="local", help="use a distinct cache namespace for each project"
     )
     state = command("status", "Show counters for the running service")
-    for cmd in (launch, ask, env, state):
+    for cmd in (launch, ask, count, env, state):
         cmd.add_argument("--port", type=number(1024, 65535), default=8765)
     demo = command("demo", "Build an offline demo dashboard with clearly labeled synthetic traffic")
     report = command("report", "Build an offline dashboard from a local metrics run")
@@ -292,6 +306,57 @@ def codex_provider(port):
     )
 
 
+def count_request(a, name):
+    if a.prompt is not None and a.request:
+        raise ValueError("Use --request with stdin only")
+    text = a.prompt if a.prompt is not None else sys.stdin.read(MAX_BODY + 1)
+    if len(text) > MAX_BODY:
+        raise ValueError("Local input exceeds request size limit")
+    if a.request:
+        try:
+            body = json.loads(text)
+        except (ValueError, RecursionError) as e:
+            raise ValueError("Expected a Messages JSON object on stdin") from e
+        if not isinstance(body, dict) or not isinstance(body.get("messages"), list):
+            raise ValueError("Expected a Messages JSON object on stdin")
+    else:
+        body = dict(messages=[dict(role="user", content=text)])
+    if body.get("model", name) not in (name, "local"):
+        raise ValueError("Request model does not match this endpoint")
+    body.update(model=name, atelier_preflight=True)
+    if a.max_tokens is not None:
+        body["max_tokens"] = a.max_tokens
+    if a.next_tokens is not None:
+        body["atelier_next_tokens"] = a.next_tokens
+    try:
+        data = json.dumps(body, ensure_ascii=False, allow_nan=False).encode()
+    except (ValueError, RecursionError) as e:
+        raise ValueError("Invalid Messages request") from e
+    if len(data) > MAX_BODY:
+        raise ValueError("Local input exceeds request size limit")
+    return data
+
+
+def format_count(payload):
+    data = payload["atelier"]
+    lines = [
+        f"{payload['input_tokens']:,} input + {data['requested_output']:,} reply / {data['context']:,} total",
+        f"{data['headroom']:,} positions left after reservation · {data['max_output_now']:,} maximum output now",
+        f"{data['next_tokens']:,} expected growth · context action {data['action']}",
+        f"{data['input_attention_bytes'] / 1048576:.2f} MiB attention for the input before page rounding",
+    ]
+    if tool := data.get("tool_window"):
+        lines.append(
+            f"{tool['excerpts']:,} excerpts · {tool['saved_tokens']:,} positions saved by the new cut"
+        )
+    if wake := data.get("wake"):
+        estimate = "room estimated" if wake["estimated_room"] else "insufficient or unknown headroom"
+        lines.append(f"Standby · {wake['minimum_mib']:,} MiB estimated wake floor · {estimate}")
+        if not wake["estimated_room"]:
+            lines.append("Wait for memory before generating. Counting remains available.")
+    return "\n".join(lines)
+
+
 def client(a):
     path = session_path(a.port)
     if not path.exists():
@@ -367,6 +432,9 @@ def client(a):
             return
         if a.command == "status":
             conn.request("GET", "/api/status", headers=headers)
+        elif a.command == "count":
+            headers["X-Atelier-Session"] = safe_name(a.session)
+            conn.request("POST", COUNT, body=count_request(a, name), headers=headers)
         else:
             headers["X-Atelier-Session"] = safe_name(a.session)
             body = {
@@ -379,6 +447,9 @@ def client(a):
         payload = json.loads(r.read())
         if r.status != 200:
             raise ValueError(f"Local server returned {r.status}")
+        if a.command == "count" and not a.json:
+            print(format_count(payload))
+            return
         print(
             payload["choices"][0]["message"]["content"]
             if a.command == "ask"
@@ -456,7 +527,7 @@ def execute(a):
         save(home() / "models.json", reg)
         print(f"Unlinked {a.name}. Weights untouched.")
         return
-    if a.command in ("status", "env", "ask"):
+    if a.command in ("status", "env", "ask", "count"):
         return client(a)
     if a.command == "runs":
         for path in sorted((home() / "runs").glob("*.json"), reverse=True)[:20]:

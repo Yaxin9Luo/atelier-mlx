@@ -319,6 +319,37 @@ class HTTPTests(HomeTest):
         self.assertEqual(self.worker.resets, 1)
         self.assertEqual(self.call(CHAT, BODY)[0], 200)
 
+    def test_cli_budget_uses_the_local_route_without_generating_or_echoing_input(self):
+        args = ["count", "--session", "workspace", "--port", str(self.port)]
+        stdout, stderr = io.StringIO(), io.StringIO()
+        secret = "private non-public request"
+        body = json.dumps(dict(messages=[dict(role="user", content=secret)], max_tokens=500))
+        with patch("sys.stdin", io.StringIO(body)), redirect_stdout(stdout):
+            self.assertEqual(cli.main([*args, "--request", "--json"]), 0)
+        x = json.loads(stdout.getvalue())
+        self.assertEqual(x["input_tokens"], 5)
+        self.assertEqual(x["atelier"]["requested_output"], 500)
+        self.assertFalse(x["atelier"]["fits"])
+        self.assertNotIn(secret, stdout.getvalue())
+        stdout = io.StringIO()
+        with patch("sys.stdin", io.StringIO(body)), redirect_stdout(stdout):
+            self.assertEqual(
+                cli.main([*args, "--request", "--max-tokens", "120", "--next-tokens", "2000"]), 0
+            )
+        self.assertIn("rotate_at_boundary", stdout.getvalue())
+        self.assertIn("120 reply", stdout.getvalue())
+        self.assertNotIn(secret, stdout.getvalue())
+        with (
+            patch("sys.stdin", io.StringIO(secret)),
+            redirect_stderr(stderr),
+            redirect_stdout(io.StringIO()),
+        ):
+            self.assertEqual(cli.main([*args, "--request"]), 1)
+            self.assertEqual(cli.main([*args, "--request", secret]), 1)
+        self.assertNotIn(secret, stderr.getvalue())
+        self.assertEqual(self.app.monitor.total, 0)
+        self.assertFalse(self.worker.seen)
+
     def test_cli_only_connects_to_local_live_instance(self):
         for cmd in ("ask", "status", "env"):
             args = {

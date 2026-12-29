@@ -6,11 +6,25 @@ Never open a weight tensor, claim a process RSS bound or predict a cache hit.
 from __future__ import annotations
 
 from .config import MIB, PAGE_ROWS, attention_stride
+from .memory import start_budget
 from .resident import ENTRY_OVERHEAD, TOKEN_OVERHEAD
 
 
 def compact_at(context, cap):
     return max(1, (context - cap) * 4 // 5)
+
+
+def wake_budget(spec, plan, positions):
+    """Free + file-backed floor for a cold job, not a resident-memory limit.
+
+    Allow room for requested output, rounding, an extra KV page and one
+    known hybrid state. Temporary tensors and additional snapshots can still
+    raise peak memory. No parked entries are live at a cold start.
+    """
+    step = attention_stride(spec.kv_bytes, plan.kv_bits, plan.kv_group)
+    rows = (positions + PAGE_ROWS - 1) // PAGE_ROWS * PAGE_ROWS + PAGE_ROWS
+    state = (spec.snapshot_bytes or 0) if spec.vision else 0
+    return start_budget(spec) + (rows * step + state + MIB - 1) // MIB
 
 
 def estimate(spec, plan):

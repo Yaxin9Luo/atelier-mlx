@@ -21,11 +21,11 @@ import zlib
 from collections import OrderedDict
 from pathlib import Path
 
-from .capacity import estimate
+from .capacity import estimate, wake_budget
 from .config import home, private_dir, save
 from .context import preview_budget
 from .engine import Counter, Engine, WakeInput
-from .memory import MemoryStop, read_vm, start_budget
+from .memory import MemoryStop, read_vm
 from .protocol import (
     COUNT,
     MAX_BODY,
@@ -139,7 +139,7 @@ class Gateway:
                 cache_idle=cache_idle,
                 standby_after=standby_after,
                 start_standby=start_standby,
-                wake_floor_mib=start_budget(spec),
+                wake_floor_mib=wake_budget(spec, policy, 2),
             ),
             record,
         )
@@ -246,6 +246,15 @@ class Gateway:
                 reply = dict(input_tokens=n)
                 if job.turn.preflight:
                     reply["atelier"] = preview_budget(job.turn, n, self.policy, self.spec, stats=metrics)
+                    if isinstance(engine, Counter) and reply["atelier"]["fits"]:
+                        memory = read_vm()
+                        floor = wake_budget(self.spec, self.policy, n + job.turn.cap)
+                        reply["atelier"]["wake"] = dict(
+                            minimum_mib=floor,
+                            estimated_room=bool(
+                                memory and memory.pressure == 1 and memory.reclaimable >= floor
+                            ),
+                        )
                 if isinstance(engine, Counter):
                     mon.info["standby_counts"] = mon.info.get("standby_counts", 0) + 1
                 job.send("count", reply)
@@ -456,6 +465,9 @@ class Gateway:
                     continue
                 if front is not None and front.route != COUNT and error is None:
                     memory = read_vm()
+                    positions = front.wake.payload[1] + front.turn.cap
+                    floor = wake_budget(self.spec, self.policy, positions)
+                    mon.info["last_wake_floor_mib"] = floor
                     if (
                         not mon.backoff
                         and not front.cancel.is_set()
@@ -463,7 +475,7 @@ class Gateway:
                         and not mon.abort
                         and memory
                         and memory.pressure == 1
-                        and memory.reclaimable >= start_budget(self.spec)
+                        and memory.reclaimable >= floor
                     ):
                         mon.state = "reloading"
                         return True

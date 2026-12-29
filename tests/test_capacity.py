@@ -1,17 +1,29 @@
 import io
 import json
 from contextlib import redirect_stdout
+from dataclasses import replace
 from unittest.mock import patch
 
 from atelier_mlx import cli
-from atelier_mlx.capacity import estimate
+from atelier_mlx.capacity import estimate, wake_budget
 from atelier_mlx.config import MIB, Model, link, policy, recurrent_bytes, resolve
+from atelier_mlx.memory import start_budget
 from atelier_mlx.server import Gateway
 
 from .support import HYBRID, MAC, TEXT, HomeTest
 
 
 class Capacity(HomeTest):
+    def test_wake_budget_reserves_rounded_input_and_reply_plus_one_page(self):
+        hybrid = replace(HYBRID, snapshot_bytes=146 * MIB + 1)
+        plan = policy(hybrid, MAC)
+        floor = start_budget(hybrid)
+        self.assertEqual(wake_budget(hybrid, plan, 256), floor + 32 + 147)
+        self.assertEqual(wake_budget(hybrid, plan, 257), floor + 48 + 147)
+        packed = replace(plan, kv_bits=4)
+        self.assertLess(wake_budget(hybrid, packed, 8192), wake_budget(hybrid, plan, 8192))
+        self.assertEqual(wake_budget(TEXT, policy(TEXT, MAC), 1), start_budget(TEXT) + 72)
+
     def test_group_cost_and_namespace(self):
         default = policy(HYBRID, MAC, kv_bits=4)
         small = policy(HYBRID, MAC, kv_bits=4, kv_group=32)
