@@ -18,6 +18,7 @@ import sys
 import threading
 import time
 import zlib
+from collections import OrderedDict
 from pathlib import Path
 
 from .config import home, private_dir, save
@@ -49,7 +50,7 @@ FILE_TYPES = {
 }
 
 
-@dataclasses.dataclass
+@dataclasses.dataclass(eq=False)
 class Job:
     turn: Turn
     route: str
@@ -68,6 +69,28 @@ class Job:
             raise ConnectionAbortedError() from None
 
 
+class WaitLane:
+    """Bounded, non-blocking FIFO with identity-based withdrawal.
+
+    The gateway takes the monitor lock across admission, removal and updates
+    to the visible counts. One disconnected client never cancels an equal
+    request from another connection.
+    """
+
+    def __init__(self, capacity):
+        self.capacity = capacity
+        self.jobs = OrderedDict()
+
+    def full(self):
+        return len(self.jobs) >= self.capacity
+
+    def qsize(self):
+        return len(self.jobs)
+
+    def empty(self):
+        return not self.jobs
+
+
 class Gateway:
     def __init__(
         self, spec, policy, hw, *, mode="off", capacity=3, record=True, idle=0, tuned=False, cache_idle=0
@@ -75,11 +98,11 @@ class Gateway:
         self.spec = spec
         self.policy = policy
         self.mode = mode
-        self.queue = queue.Queue(capacity)
+        self.queue = WaitLane(capacity)
         # A budget probe should not spend minutes behind an unrelated decode.
         # One bounded slot, drained on the *same* worker between chunks/tokens.
         # No second model, tokenizer, or concurrent accelerator access.
-        self.probes = queue.Queue(1)
+        self.probes = WaitLane(1)
         self.pending = threading.Event()
         self.probe_after = 0.0
         self.token = secrets.token_urlsafe(32)
@@ -110,33 +133,55 @@ class Gateway:
         state = self.monitor.availability
         return "busy" if state == "ready" and self.queue.full() else state
 
+    def _lane(self, job):
+        if job.route == COUNT and job.short_count and not job.turn.images:
+            return self.probes
+        return self.queue
+
+    def _waiting(self):
+        self.monitor.waiting = self.queue.qsize()
+        self.monitor.info["waiting_probes"] = self.probes.qsize()
+
     def submit(self, job):
-        state = self.availability
-        probe = job.route == COUNT and job.short_count and not job.turn.images
-        if state == "busy" and probe:
-            state = self.monitor.availability
-        if state != "ready":
-            return 429 if state in ("pressure", "busy") else 503
-        try:
-            (self.probes if probe else self.queue).put_nowait(job)
-        except queue.Full:
-            return 429
-        self.monitor.waiting = self.queue.qsize() + self.probes.qsize()
-        self.pending.set()
-        return 200
+        with self.monitor.lock:
+            state = "stopping" if self.stopping.is_set() else self.monitor.availability
+            if state != "ready":
+                return 429 if state == "pressure" else 503
+            lane = self._lane(job)
+            if lane.full():
+                return 429
+            lane.jobs[job] = None
+            self._waiting()
+            self.pending.set()
+            return 200
+
+    def disconnect(self, job):
+        job.cancel.set()
+        with self.monitor.lock:
+            lane = self._lane(job)
+            if job in lane.jobs:
+                del lane.jobs[job]
+                self._waiting()
+                info = self.monitor.info
+                info["queue_withdrawals"] = info.get("queue_withdrawals", 0) + 1
+
+    def take(self, lane):
+        with self.monitor.lock:
+            if lane.empty():
+                return None
+            job, _ = lane.jobs.popitem(last=False)
+            self._waiting()
+            return job
 
     def service_probe(self, engine):
-        try:
-            job = self.probes.get_nowait()
-        except queue.Empty:
+        job = self.take(self.probes)
+        if job is None:
             return
-        self.monitor.waiting = self.queue.qsize()
         started = time.monotonic()
         try:
             with contextlib.suppress(ConnectionAbortedError):
                 self.execute(engine, job)
         finally:
-            self.probes.task_done()
             self.last = time.monotonic()
             # Do not let a stream of large counts starve generation.
             self.probe_after = self.last + max(0.1, 9 * (self.last - started))
@@ -299,21 +344,21 @@ class Gateway:
                 self.service_probe(engine)
                 if self.stopping.is_set():
                     break
-                try:
-                    job = self.queue.get_nowait()
-                except queue.Empty:
+                job = self.take(self.queue)
+                if job is None:
                     if self.idle and time.monotonic() - self.last >= self.idle:
                         break
                     self.pending.wait(0.2)
                     continue
-                mon.waiting = self.queue.qsize() + self.probes.qsize()
                 try:
                     self.execute(engine, job)
                 except ConnectionAbortedError:
                     pass
                 finally:
                     self.last = time.monotonic()
-                    self.queue.task_done()
+                    # Never pin the last request body (including images) in
+                    # this worker frame while waiting for another request.
+                    del job
         finally:
             self.stopping.set()
 
@@ -556,7 +601,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         except (TimeoutError, ConnectionError):
             pass
         finally:
-            job.cancel.set()
+            self.app.disconnect(job)
 
 
 def session_path(port):
@@ -582,10 +627,13 @@ def serve(app, port, make_engine=Engine, announce=None):
         app.work(make_engine)
     finally:
         app.stopping.set()
+        with mon.lock:
+            app.queue.jobs.clear()
+            app.probes.jobs.clear()
+            app._waiting()
         if mon.current:
             mon.finalize(499)
         mon.state = "stopped"
-        mon.waiting = 0
         if mon.total or mon.file and mon.file.exists():
             mon.persist()
         if state.exists() and json.loads(state.read_bytes())["token"] == app.token:

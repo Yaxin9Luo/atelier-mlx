@@ -6,6 +6,7 @@ import shlex
 import threading
 import time
 import tomllib
+import weakref
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stderr, redirect_stdout
 from unittest.mock import patch
@@ -240,7 +241,46 @@ class HTTPTests(HomeTest):
                 self.worker.release.set()
             self.assertEqual([a.result()[0], b.result()[0]], [200, 200])
         self.assertEqual(self.app.monitor.total, 2)
-        self.assertEqual(self.app.probes.unfinished_tasks, 0)
+        self.assertTrue(self.app.probes.empty())
+        self.assertEqual(self.app.monitor.info["waiting_probes"], 0)
+
+    def test_disconnected_waiters_release_both_slots_before_running_job_finishes(self):
+        first = dict(messages=[dict(role="user", content="hold")])
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            a = pool.submit(self.call, CHAT, first)
+            self.assertTrue(self.worker.opened.wait(2))
+            try:
+                for route, lane in ((CHAT, self.app.queue), (COUNT, self.app.probes)):
+                    conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=2)
+                    conn.request(
+                        "POST",
+                        route,
+                        json.dumps(BODY).encode(),
+                        headers={"Authorization": "Bearer " + self.app.token},
+                    )
+                    try:
+                        eventually(lambda lane=lane: lane.qsize() == 1)
+                    finally:
+                        conn.close()
+                    eventually(lane.empty)
+                self.assertFalse(a.done())
+                self.assertEqual(self.app.monitor.info["queue_withdrawals"], 2)
+                self.assertEqual(self.app.availability, "ready")
+                b = pool.submit(self.call, MESSAGE, BODY)
+                eventually(lambda: self.app.monitor.waiting == 1)
+            finally:
+                self.worker.release.set()
+            self.assertEqual([a.result()[0], b.result()[0]], [200, 200])
+        self.assertEqual(self.worker.seen, ["hold", "synthetic private prompt"])
+        self.assertEqual(self.app.monitor.total, 2)
+
+    def test_worker_releases_request_object_without_a_second_request(self):
+        job = Job(request(), CHAT)
+        ref = weakref.ref(job)
+        self.assertEqual(self.app.submit(job), 200)
+        self.assertEqual(job.events.get(timeout=2)[0], "result")
+        del job
+        eventually(lambda: ref() is None)
 
     def test_health_board_and_admission_agree_on_memory_pressure(self):
         for level, state, ready, admission in ((2, "pressure", 503, 429), (1, "ready", 200, 200)):
@@ -321,6 +361,23 @@ class HTTPTests(HomeTest):
 
 
 class GuardTests(HomeTest):
+    def test_withdrawal_removes_only_that_client_and_preserves_fifo(self):
+        app = Gateway(TEXT, PLAN, MAC, capacity=3, record=False)
+        app.monitor.system = {"pressure": 1}
+        app.monitor.state = "ready"
+        turn = request()
+        a, b, c, d = [Job(turn, MESSAGE) for _ in range(4)]
+        self.assertEqual([app.submit(job) for job in (a, b, c, d)], [200, 200, 200, 429])
+        app.disconnect(b)
+        app.disconnect(b)
+        self.assertEqual(app.submit(d), 200)
+        self.assertEqual([app.take(app.queue) for _ in range(4)], [a, c, d, None])
+        self.assertEqual(app.monitor.waiting, 0)
+        app.disconnect(c)
+        self.assertEqual(app.monitor.info["queue_withdrawals"], 1)
+        self.assertTrue(b.cancel.is_set() and c.cancel.is_set())
+        self.assertFalse(a.cancel.is_set() or d.cancel.is_set())
+
     @patch("atelier_mlx.telemetry.read_vm")
     def test_spike_backoff_and_abort_during_decode(self, read):
         app = Gateway(TEXT, PLAN, MAC, record=False)

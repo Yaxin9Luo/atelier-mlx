@@ -119,10 +119,12 @@
       ["整机 GPU", fmt(s.gpu, "%", 0)],
       ["整机换出增量", fmt(s.swap_mib, " MiB", 0)],
       [s.peak_pressure == null ? "内存压力" : "采样峰值压力", levels[s.peak_pressure ?? s.pressure] || "未知"],
-      ["等待队列", number(data.waiting) + " / " + number(data.info.capacity)],
+      ["等待队列", number(data.waiting) + " / " + number(data.info.capacity) +
+        (data.info.waiting_probes ? " + 1 预检" : "")],
       ["返回工具调用", number(sum(rows, "calls"))],
       ["图片复用", number(sum(rows, "image_hits")) + " / " + number(sum(rows, "images"))],
     ];
+    if (data.info.queue_withdrawals) system.push(["排队中已取消", number(data.info.queue_withdrawals)]);
     html("system", system.map(([k, v]) => `<span>${k}<b>${v}</b></span>`).join(""));
   }
   const scenarios = { cold: "首次冷算", repeat: "完整重放", suffix: "更改末尾", control: "末尾冷算" };
