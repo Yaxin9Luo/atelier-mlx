@@ -21,6 +21,7 @@ import zlib
 from pathlib import Path
 
 from .config import home, private_dir, save
+from .context import preview_budget
 from .engine import Engine
 from .memory import MemoryStop
 from .protocol import (
@@ -519,7 +520,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         self.respond(data, body)
                     return
                 if kind == "count":
-                    return self.respond(200, dict(input_tokens=data))
+                    reply = dict(input_tokens=data)
+                    if job.turn.preflight:
+                        reply["atelier"] = preview_budget(job.turn, data, self.app.policy, self.app.spec)
+                    return self.respond(200, reply)
                 if kind == "start":
                     events(wire.start(data))
                 elif kind == "text":

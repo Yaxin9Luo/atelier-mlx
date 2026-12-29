@@ -14,6 +14,41 @@ from dataclasses import dataclass
 from .cache import common
 from .protocol import compact
 
+
+def preview_budget(turn, n, policy, spec):
+    """A pure advisory for a rendered draft. Neither reserves nor inspects KV.
+
+    Growth is the client's estimated increase over this prompt, including any
+    intervening output and tools. The following generation needs its own cap.
+    """
+    available = max(0, min(policy.output, policy.context - n))
+    headroom = policy.context - n - turn.cap
+    if available == 0:
+        action = "shorten_input"
+    elif turn.cap > available:
+        action = "lower_cap_or_shorten_input"
+    elif headroom < turn.next_tokens:
+        action = "rotate_at_boundary"
+    else:
+        action = "continue"
+    # Logical full-attention payload at this input length. A group of 64
+    # packed values also stores a 16-bit affine scale and a 16-bit bias.
+    bits = policy.kv_bits
+    stride = spec.kv_bytes if bits == 16 else spec.kv_bytes * (64 * bits + 32) // 1024
+    return dict(
+        context=policy.context,
+        output_limit=policy.output,
+        requested_output=turn.cap,
+        max_output_now=available,
+        headroom=headroom,
+        next_tokens=turn.next_tokens,
+        fits=turn.cap <= available,
+        action=action,
+        attention_bytes_per_token=stride,
+        input_attention_bytes=n * stride,
+    )
+
+
 # Retain an error/validation line even when buried in the middle of a build log.
 EVIDENCE = re.compile(
     r"(?im)^[^\n]{0,96}?\b(?:failure|failed|error|assertionerror|traceback|passed|exit code|"

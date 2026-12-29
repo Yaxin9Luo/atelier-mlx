@@ -140,6 +140,19 @@ class HTTPTests(HomeTest):
         self.assertEqual(session_path(self.port).stat().st_mode & 0o777, 0o600)
         self.assertFalse(self.worker.seen)
 
+    def test_preflight_gives_client_the_budget_without_starting_a_turn(self):
+        body = dict(BODY, max_tokens=100, atelier_preflight=True, atelier_next_tokens=1944)
+        code, data = self.call(COUNT, body)
+        self.assertEqual(code, 200)
+        result = json.loads(data)
+        self.assertEqual(result["input_tokens"], 5)
+        budget = result["atelier"]
+        self.assertTrue(budget["fits"])
+        self.assertEqual(budget["headroom"], 1943)
+        self.assertEqual(budget["action"], "rotate_at_boundary")
+        self.assertFalse(self.worker.seen)
+        self.assertEqual(self.app.monitor.total, 0)
+
     def test_count_gzip_invalid_and_live_stream(self):
         code, data = self.call(
             COUNT, gzip.compress(json.dumps(BODY).encode()), {"Content-Encoding": "gzip"}

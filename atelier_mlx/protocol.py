@@ -304,6 +304,7 @@ class Turn:
     stream: bool = False
     usage: bool = False
     preflight: bool = False
+    next_tokens: int = 0
 
 
 def parse(route, body, spec, plan, default="off", scope="local"):
@@ -320,6 +321,8 @@ def parse(route, body, spec, plan, default="off", scope="local"):
             type(preflight) is bool and (not preflight or route == COUNT),
             "Preflight is only for counting",
         )
+        check(preflight or "atelier_next_tokens" not in body, "Next-turn estimates require preflight")
+        growth = integer(body.get("atelier_next_tokens", 0), 0, 2**31 - 1)
         check(
             not any(
                 body.get(k)
@@ -346,14 +349,14 @@ def parse(route, body, spec, plan, default="off", scope="local"):
             "max_tokens",
             body.get("max_completion_tokens", body.get("max_output_tokens", min(1024, plan.output))),
         )
-        if route == COUNT:
+        if route == COUNT and not preflight:
             cap = 1
         return Turn(
             msgs,
             tools,
             imgs,
             mode,
-            integer(cap, 1, plan.output),
+            integer(cap, 1, 2**31 - 1 if preflight else plan.output),
             temp,
             top_p,
             integer(body.get("seed", 8482), 0, 2**32 - 1),
@@ -361,6 +364,7 @@ def parse(route, body, spec, plan, default="off", scope="local"):
             body.get("stream", False),
             bool((body.get("stream_options") or {}).get("include_usage")),
             preflight,
+            growth,
         )
     except Invalid:
         raise

@@ -2,13 +2,13 @@ import copy
 from dataclasses import replace
 from unittest.mock import Mock
 
-from atelier_mlx.context import ToolWindows, exchanges, receipt
+from atelier_mlx.context import ToolWindows, exchanges, preview_budget, receipt
 from atelier_mlx.engine import Engine
 from atelier_mlx.protocol import COUNT, MESSAGE, ContextFull, Invalid, parse
 from atelier_mlx.telemetry import sanitize
 from scripts.check_context import trace
 
-from .support import PLAN, TEXT, HomeTest
+from .support import HYBRID, PLAN, TEXT, HomeTest
 
 
 def case(n=3):
@@ -20,6 +20,41 @@ def tokens(messages):
 
 
 class MemoryTests(HomeTest):
+    def test_budget_counts_only_attention_and_distinguishes_growth_from_overflow(self):
+        body = dict(messages=trace(1), max_tokens=64, atelier_preflight=True, atelier_next_tokens=100)
+        turn = parse(COUNT, body, HYBRID, PLAN)
+        for bits, kib in ((16, 64), (8, 34), (4, 18)):
+            policy = replace(PLAN, kv_bits=bits)
+            for n, ok, action in (
+                (1884, True, "continue"),
+                (1885, True, "rotate_at_boundary"),
+                (1984, True, "rotate_at_boundary"),
+                (1985, False, "lower_cap_or_shorten_input"),
+                (2048, False, "shorten_input"),
+                (50000, False, "shorten_input"),
+            ):
+                b = preview_budget(turn, n, policy, HYBRID)
+                self.assertEqual((b["action"], b["fits"]), (action, ok))
+                self.assertEqual(b["headroom"], 1984 - n)
+                self.assertEqual(b["max_output_now"], max(0, min(128, 2048 - n)))
+                self.assertEqual(b["input_attention_bytes"], n * kib * 1024)
+
+    def test_preflight_estimates_are_opt_in_and_cannot_raise_output_limit(self):
+        body = dict(messages=trace(1), max_tokens=300, atelier_preflight=True)
+        turn = parse(COUNT, body, TEXT, PLAN)
+        result = preview_budget(turn, 10, PLAN, TEXT)
+        self.assertFalse(result["fits"])
+        self.assertEqual(result["max_output_now"], 128)
+        for growth in (-1, 1.5, "8", True, 2**31):
+            with self.assertRaises(Invalid):
+                parse(COUNT, dict(body, atelier_next_tokens=growth), TEXT, PLAN)
+        body.pop("atelier_preflight")
+        with self.assertRaises(Invalid):
+            parse(MESSAGE, body, TEXT, PLAN)
+        for route in (MESSAGE, COUNT):
+            with self.assertRaises(Invalid):
+                parse(route, dict(body, max_tokens=32, atelier_next_tokens=0), TEXT, PLAN)
+
     def test_anchor_precedes_first_future_change_and_moves_on_cut(self):
         from atelier_mlx.cache import common
 

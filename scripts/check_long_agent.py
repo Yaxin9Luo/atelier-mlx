@@ -192,15 +192,37 @@ def trial(client, *, phases=4, restart=True, cut=True, adaptive=False, emit=None
                 model=client.model, system=SYSTEM, tools=TOOLS, max_tokens=cap, temperature=0, top_p=1
             )
 
-            def size(messages, scope=scope, options=options):
-                return client.call(
+            forecast = window.reserve
+            probes = 0
+            pending = None
+            measured = None
+
+            def size(messages, scope=scope, options=options, forecast=forecast):
+                nonlocal probes, pending, measured
+                # begin() already counted its returned list. Only reuse the
+                # result until this exact list goes out on the wire.
+                if pending is messages:
+                    return measured
+                response = client.call(
                     "/v1/messages/count_tokens",
-                    dict(options, messages=messages, atelier_preflight=True),
+                    dict(
+                        options,
+                        messages=messages,
+                        atelier_preflight=True,
+                        atelier_next_tokens=forecast,
+                    ),
                     scope,
-                )["input_tokens"]
+                )
+                n, budget = response["input_tokens"], response["atelier"]
+                if budget["fits"] != (n <= limit) or (
+                    (budget["action"] != "continue") != window.rotate(n)
+                ):
+                    raise RuntimeError("Client and server disagree about the input budget")
+                probes += 1
+                pending, measured = messages, n
+                return n
 
             candidate = history + [dict(role="user", content=task)]
-            forecast = window.reserve
             # Never send forgotten history after a cold restoration.
             if cut and i and (start_over or not adaptive or window.rotate(size(candidate))):
                 history = project.memory.begin(task, count=size, budget=limit)
@@ -225,6 +247,7 @@ def trial(client, *, phases=4, restart=True, cut=True, adaptive=False, emit=None
                 if n > limit:
                     stop = "window"
                     break
+                pending = None
                 reply = client.call("/v1/messages", dict(options, messages=history), scope)
                 status = client.status()
                 row = status["rows"][-1]
@@ -262,6 +285,7 @@ def trial(client, *, phases=4, restart=True, cut=True, adaptive=False, emit=None
                 cuts=project.memory.cuts,
                 restored=start_over,
                 forecast=forecast,
+                probes=probes,
                 rescues=rescues,
                 events=project.events,
                 stop=stop,
