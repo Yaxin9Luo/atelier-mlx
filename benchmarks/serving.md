@@ -37,6 +37,22 @@ On a separate **real 4B forward pass** (`python -m scripts.measure_compaction qw
 - **Disconnect.** A late retry with `--resume-input` reused 1,594 of 1,595 input positions, reaching the first token in 0.028 s vs 2.378 s with the default discard. Changing the last instruction reused 2,409 of 2,423. Early cancellation only captured 256 or 512 positions and one packed trial was slower than cold. All eight [checks](agent/interrupt4.csv) preserved the reply in the retry control and kept scopes separate. Run `python -m scripts.check_interrupt` against a local instance and repeat with `--edit` or `--early`. Enable input retention only for trusted single-user sessions.
 - **Growth.** Reserving large known appends layer by layer lowered the 8,723-position append peak from 3,891 MiB in both laps to 3,794 and 3,823 MiB. Timings varied. All 16 outputs matched. [Growth](agent/growth4.csv) · `python -m scripts.measure_growth qwen4`.
 
+## Native file repairs with independent checks
+
+Claude Code 2.1.358 used Read and Edit on fresh, isolated copies of two files per task. The model saw the issue description, test name and paths. It could read the tests. The external check compared the whole module's parsed structure against a trusted reference and checked the test file, tool receipts and transport. No generated program was executed. This strict check can miss equivalent fixes. One fixture recreates the old SSD endpoint error. The other two are controlled defects.
+
+Qwen3-4B, 16,384 positions, 768 output cap, native KV, CPU standby before each trial, no server excerpts. Three passes on the **same** three defects, including the two diagnostic passes. The first pass used separate launches for the first case and the other two. Across [nine trials](agent/repairs4.csv), 31/31 inference requests returned normally and one generation reached its token limit. Eight files changed. **Zero of the nine matched the reference.** A successful edit receipt says nothing about correctness. These fixtures are too small to infer a general repair rate.
+
+The last pass provided concrete counterexamples to the three edits when inspecting the arithmetic.
+
+| Defect | Input or setup | Observed calculation | Expected |
+|---|---|---:|---:|
+| Volatile tail | 1,562 input tokens, cursor 1,561, alignment 512 | Aligned the intermediate value but returned 1,536 from the old cursor | 1,024 |
+| Extra page | 256 positions, 64 KiB per row, prior capacity 256 | Added 1 MiB to the estimate | Add 16 MiB |
+| Fork inside a page | 608 shared, 419 previously prefilled, current 700, step 128 | Reused 512 | Reuse 384 |
+
+Use `python3 -m scripts.check_native_repair --check-only` to confirm each original test distinguishes the controlled mutation. To reproduce one live pass use `.venv/bin/python -m scripts.check_native_repair qwen4 --standby`. Fresh directories and model sampling can change outputs. Only counters are retained. [Verification and limitations](../docs/verification.md)
+
 ## Copying and editing are different outcomes
 
 [Prompt lookup](agent/lookup4.csv) on Qwen3-4B, greedy warm decode, two laps per case, throughput computed as total tokens after the first divided by total decode seconds.

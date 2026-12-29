@@ -97,6 +97,9 @@ class AgentResultsTests(TestCase):
 
     def test_serving_replay(self):
         a = serving()
+        repairs = a["repairs4"]
+        self.assertEqual((repairs["requests"], repairs["status_errors"]), (31, 0))
+        self.assertEqual((repairs["edited_source"], repairs["changed"], repairs["complete"]), (8, 8, 0))
         sims = a["windows"]
         self.assertEqual(sims["fewer_suffixes"], 15)
         arms = [sims[k] for k in ("handoff", "eager", "guarded")]

@@ -334,6 +334,33 @@ def shape_sensitivity(root):
     return dict(edits=edits, controls=len(data), replay512=replay)
 
 
+def repairs(model, root, trials):
+    data = table("repairs" + model, "trial case", root)
+    require(len(data) == 3 * trials, "Incomplete native repair trials")
+    for trial in range(1, trials + 1):
+        for case in ("parent", "budget", "fork"):
+            row = data[trial, case]
+            require(row["standby"] and not row["excerpts_enabled"], "Changed client configuration")
+            require(row["bits"] == 16 and row["context"] == 16384 and row["cap"] == 768, "Bad limits")
+            require(0 < row["max_input"] <= row["context"] - row["cap"], "Unexpected overflow")
+            require(0 < row["requests"] <= 18 and not row["first_reused"], "Trial isolation")
+            require(row["status_errors"] <= row["requests"] and row["wall_s"] > 0, "Client status")
+            require(row["edits"] >= row["edited_source"], "Missing edit action")
+            require(row["reads"] >= row["read_source"] + row["read_test"], "Missing read")
+            if row["reference"]:
+                require(row["changed"] and row["intact"] and row["parseable"], "Incorrect match")
+            if row["complete"]:
+                require(not row["exit"] and not row["status_errors"], "Failed client")
+                require(
+                    all(row[k] for k in ("read_source", "read_test", "edited_source", "reference")),
+                    "Missing evidence",
+                )
+    return {
+        key: sum_field(data.values(), key)
+        for key in ("requests", "status_errors", "truncated", "edited_source", "changed", "complete")
+    }
+
+
 def analyze(root=EVIDENCE):
     return dict(
         windows=cost_windows(root),
@@ -345,6 +372,7 @@ def analyze(root=EVIDENCE):
         layouts4=layouts(root),
         shape4=shape_sensitivity(root),
         edits=file_edits(root),
+        repairs4=repairs("4", root, 3),
     )
 
 
