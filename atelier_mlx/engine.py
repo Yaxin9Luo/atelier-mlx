@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from .cache import common
 from .config import MIB
 from .context import ToolWindows
+from .encoding import TextSpans, supports
 from .memory import WorkerGuard
 from .protocol import ContextFull, Invalid, Visible, qwen_tokens
 from .resident import Branches
@@ -27,6 +28,8 @@ def noop(*args, **kwargs):
 
 
 class Engine:
+    spans = None
+
     def __init__(self, spec, policy):
         self.guard = WorkerGuard(spec)
         os.environ.update(
@@ -50,11 +53,12 @@ class Engine:
         self.policy = policy
         self.scope = None
         self.windows = ToolWindows()
+        if supports(self.backend.tok):
+            self.spans = TextSpans(self.backend.tok, policy.context)
         self.branches = Branches(policy.hot_mib)
 
     def reset(self):
-        self.backend.reset()
-        self.scope = None
+        self.discard_active()
         self.windows.clear()
         if self.policy.hot_mib:
             self.branches.clear()
@@ -64,10 +68,14 @@ class Engine:
         Other parked branches are independently owned and remain valid.
         """
         self.backend.reset()
+        if self.spans:
+            self.spans.clear()
         self.scope = None
 
     def close(self):
         self.backend.close()
+        if self.spans:
+            self.spans.clear()
         self.scope = None
         self.windows.clear()
         self.branches.clear()
@@ -85,6 +93,8 @@ class Engine:
         import mlx.core as mx
 
         freed = self.branches.clear()
+        if self.spans:
+            self.spans.clear()
         if self.spec.vision:
             self.backend.conserve = True
         mx.clear_cache()
@@ -99,16 +109,17 @@ class Engine:
         import mlx.core as mx
 
         before = mx.get_active_memory()
-        self.backend.reset()
-        self.scope = None
+        self.discard_active()
         self.branches.clear()
         mx.synchronize()
         mx.clear_cache()
         return max(0, before - mx.get_active_memory())
 
     def prepare(self, turn, count=False, *, stats=None):
+        encoding = self.spans.prepare(turn.scope) if self.spans and not turn.images else None
+
         def encode(messages):
-            return qwen_tokens(self.backend.tok, messages, turn.tools, turn.mode)
+            return qwen_tokens(self.backend.tok, messages, turn.tools, turn.mode, encoding=encoding)
 
         try:
             measured = {}
@@ -156,6 +167,10 @@ class Engine:
             ids, anchors = self.backend.expand(ids, turn.images)
             if len(ids) != n:
                 raise Invalid("Image token count changed during encoding")
+            if encoding is not None:
+                encoding.commit(ids, stats)
+            elif self.spans:
+                self.spans.clear()
             if self.policy.compact_tools:
                 self.windows.commit(turn.scope, cut)
                 if stats is not None:

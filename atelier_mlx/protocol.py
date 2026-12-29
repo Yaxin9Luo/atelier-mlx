@@ -439,14 +439,14 @@ def standard_messages(msgs):
     return ([dict(role="system", content="\n".join(system))] if system else []) + msgs[split:]
 
 
-def qwen_tokens(tok, msgs, tools, mode):
+def qwen_tokens(tok, msgs, tools, mode, *, encoding=None):
     """Use the checkpoint template, extending only its unsupported mid-turn system case.
     The system text and role remain intact. Never insert instructions, strip them,
     or move messages added late to the front of the conversation.
     """
     opts = dict(
         tools=[{"type": "function", "function": t["function"]} for t in tools] or None,
-        tokenize=True,
+        tokenize=encoding is None,
         add_generation_prompt=True,
         enable_thinking=mode != "off",
         reasoning_effort=mode,
@@ -454,11 +454,13 @@ def qwen_tokens(tok, msgs, tools, mode):
     if any(m["role"] == "system" for m in msgs[1:]):
         template = tok.chat_template
         error = "{{- raise_exception('System message must be at the beginning.') }}"
-        if isinstance(template, str) and '(message.role == "system" and not loop.first)' in template:
-            return list(tok.apply_chat_template(msgs, **opts))
-        if not isinstance(template, str) or template.count(error) != 1:
+        if not isinstance(template, str):
             raise ValueError("Unknown Qwen template")
-        opts["chat_template"] = template.replace(
-            error, "{{- '<|im_start|>system\\n' + content + '<|im_end|>\\n' }}"
-        )
-    return list(tok.apply_chat_template(msgs, **opts))
+        if '(message.role == "system" and not loop.first)' not in template:
+            if template.count(error) != 1:
+                raise ValueError("Unknown Qwen template")
+            opts["chat_template"] = template.replace(
+                error, "{{- '<|im_start|>system\\n' + content + '<|im_end|>\\n' }}"
+            )
+    rendered = tok.apply_chat_template(msgs, **opts)
+    return list(rendered) if encoding is None else encoding(rendered)
