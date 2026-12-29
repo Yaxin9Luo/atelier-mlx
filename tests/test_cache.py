@@ -308,6 +308,35 @@ class ColdTierTests(HomeTest):
         with self.assertRaises(ValueError):
             pack(state, 32)
 
+    def test_file_changed_after_load_keeps_resident_and_does_not_publish_stale_state(self):
+        disk = Snapshots("case", 1, interval=512)
+        ids = list(range(1700))
+        owner = prefix_key(disk.identity, "a", ids, [], 1600)
+        path = disk.root / f"1600-{owner}-{'1' * 64}.safetensors"
+        path.write_bytes(b"stub")
+        source = blank()
+        advance(source, 600)
+        stats, saved = {}, {}
+
+        def mutate(chain, state, **kw):
+            kw["retained"][100] = []
+            path.write_bytes(b"changed")
+            return state
+
+        with (
+            patch(
+                "atelier_mlx.snapshots.read_vm",
+                return_value=SimpleNamespace(pressure=1, reclaimable=4096),
+            ),
+            patch("atelier_mlx.snapshots._restore", side_effect=mutate),
+        ):
+            result = disk.load(
+                "a", ids, [], blank, stats, resident=600, source=source, root=100, retained=saved
+            )
+        self.assertIsNone(result)
+        self.assertEqual((state_position(source), saved, stats["disk_errors"]), (600, {}, 1))
+        self.assertNotIn("disk_hits", stats)
+
     def test_incremental_links_are_scoped_and_eviction_is_leaf_first(self):
         disk = Snapshots("case", 1, interval=512)
         with self.assertRaises(ValueError):
@@ -329,6 +358,19 @@ class ColdTierTests(HomeTest):
             ancestry(b, {})
         layer = KV()
         disk.origins[layer] = (a, c)
+        layer.offset = 1800
+        self.assertEqual(disk._shared((a, b), 800, [layer], None, None), 0)
+        disk.verified[a.uid] = disk._stamp(a)
+        self.assertEqual(disk._shared((a, b), 800, [layer], None, None), 1)
+        self.assertEqual(disk._shared((a, b), 699, [layer], None, None), 0)
+        self.assertEqual(disk._shared((a, b), 800, [layer], 700, {}), 0)
+        self.assertEqual(disk._shared((a, b), 800, [layer], 700, {700: [1]}), 1)
+        self.assertEqual(disk._shared((a, b), 800, [KV()], None, None), 0)
+        layer.offset = 500
+        self.assertEqual(disk._shared((a, b), 800, [layer], None, None), 0)
+        layer.offset = 1800
+        a.path.write_bytes(b"y" * 400001)
+        self.assertEqual(disk._shared((a, b), 800, [layer], None, None), 0)
         disk.rewind([layer], 1001)
         self.assertEqual(disk.origins[layer], (a,))
         disk.rewind([layer], 699)

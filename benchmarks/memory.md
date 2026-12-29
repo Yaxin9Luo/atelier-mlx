@@ -53,6 +53,24 @@ python -m scripts.measure_receipts qwen4 --branch
 python -m scripts.measure_windows qwen4 qwen27 --context 8192 --output 1024 --restart-every 16 --shape mixed --compare-cuts --phases 512
 ```
 
+### Read only the missing segments
+
+In a [two-part 4B checkpoint](agent/bridges4.csv), a restored parent supplied 767 KV rows. The child held the remaining 959. Both paths resumed at 1,726 of 1,854 positions. We alternate reading the whole chain and using the proven in-memory ancestor. The timing is for the child request alone, with the earlier parent request common to both arms. All 12 responses matched the original token IDs within their KV precision. The tiny hybrid check also verifies that the original recurrent root survives the join at each precision.
+
+| KV | Snapshot files read | Mean restore | Mean first token |
+|---|---:|---:|---:|
+| Native | 242.73 → 134.87 MiB | 114 → 81 ms | 246 → 211 ms |
+| 8-bit | 128.98 → 71.66 MiB | 93 → 68 ms | 240 → 208 ms |
+| 4-bit | 68.30 → 37.95 MiB | 68 → 50 ms | 213 → 189 ms |
+
+Sizes are the sum of files the server had to open and verify. Physical SSD traffic depends on the filesystem cache. The two laps are small warm-machine samples and exclude creating the checkpoint. Sharing requires the same chain and live KV stack. An unrelated session cannot qualify.
+
+```sh
+for bits in 16 8 4; do
+  python -m scripts.check_return qwen4 --shared --kv-bits "$bits"
+done
+```
+
 ## Precision under repeated compaction
 
 [Full Qwen3-4B observations](agent/precision4.csv), greedy decoding, 4,096 total positions with 512 reserved for replies, three excerpt advances in one growing build history. The eight recalls ask about the **same target**. The eight separate edit inputs vary names, distractors, constants and log lengths in one synthetic task family. Each requires a single valid tool call that changes only the requested condition, preserving an audit function. Five of these edit inputs cause an excerpt. No patches are executed.

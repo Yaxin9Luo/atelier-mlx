@@ -140,7 +140,16 @@ class Vision:
             live = self.bank.usable(ids, anchors) if self.bank.state is not None else None
             pins = {}
             recovered = self.disk.load(
-                turn.scope, ids, anchors, create, stats, resident=live, root=root, retained=pins
+                turn.scope,
+                ids,
+                anchors,
+                create,
+                stats,
+                resident=live,
+                root=root,
+                retained=pins,
+                source=self.bank.state,
+                marks=self.bank.marks,
             )
             if recovered:
                 self.bank.clear()

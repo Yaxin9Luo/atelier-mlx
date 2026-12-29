@@ -169,7 +169,7 @@ def attention_layer(state):
     return next(c for c in state if hasattr(c, "offset"))
 
 
-def _restore(chain, state, *, root=None, retained=None):
+def _restore(chain, state, *, root=None, retained=None, source=None, skip=0):
     """Rebuild KV in row order. Retain at most one exact schema ancestor."""
     import mlx.core as mx
 
@@ -179,8 +179,28 @@ def _restore(chain, state, *, root=None, retained=None):
         if hasattr(c, "offset")
         for j in range(6 if hasattr(c, "bits") else 2)
     }
+    if skip:
+        # These views are read only. Concatenation builds a separate cache,
+        # so a broken suffix cannot mutate the existing branch. GDN always
+        # comes from the requested end, never from a slice of a live state.
+        if not source or not 0 < skip < len(chain):
+            raise ValueError("Invalid resident snapshot boundary")
+        n = chain[skip - 1].end
+        if n > state_position(source):
+            raise ValueError("Short resident snapshot prefix")
+        for i, layer in enumerate(source):
+            if hasattr(layer, "offset"):
+                raw = (
+                    (*layer.keys, *layer.values)
+                    if hasattr(layer, "bits")
+                    else (layer.keys, layer.values)
+                )
+                for j, block in enumerate(raw):
+                    parts[f"{i}.{j}"].append(block[:, :, :n, :])
+        if any(len(xs) != 1 or xs[0].shape[2] != n for xs in parts.values()):
+            raise ValueError("Incomplete resident KV")
     tensors = {}
-    for page in chain:
+    for page in chain[skip:]:
         # Released pages may have been replaced or corrupted since indexing.
         if page.path.is_symlink() or not page.path.is_file() or checksum(page.path) != page.digest:
             raise ValueError("Invalid snapshot payload")
@@ -244,8 +264,8 @@ class Snapshots:
         # later rows actually extended a particular snapshot. Weak ownership
         # prevents a cold cache from pinning the model or an evicted branch.
         self.origins = weakref.WeakKeyDictionary()
-        # Only a write-side optimization. Restore always hashes the payload
-        # and checks the embedded dependency before passing tensors to MLX.
+        # Restore hashes every payload read from disk. A verified live
+        # ancestor can supply KV directly while its file remains unchanged.
         self.verified = {}
         self._trim(0)
 
@@ -281,7 +301,42 @@ class Snapshots:
             total -= victim.path.stat().st_size
             victim.path.unlink()
 
-    def load(self, scope, ids, anchors, make_empty, stats, *, resident=None, root=None, retained=None):
+    def _shared(self, chain, live, source, root, marks):
+        """Count complete parent pages held by this exact attention stack.
+
+        Matching token IDs alone are insufficient. The active chain must
+        have written or restored these same pages, and survived all edits.
+        """
+        if not self.interval or not source or not live or len(chain) < 2:
+            return 0
+        owners = self.origins.get(attention_layer(source), ())
+        limit = min(live, state_position(source))
+        skip = 0
+        for page, owner in zip(chain[:-1], owners, strict=False):
+            if (
+                page != owner
+                or page.end > limit
+                or (page.end == root and (not marks or root not in marks))
+                or self.verified.get(page.uid) != self._stamp(page)
+            ):
+                break
+            skip += 1
+        return skip
+
+    def load(
+        self,
+        scope,
+        ids,
+        anchors,
+        make_empty,
+        stats,
+        *,
+        resident=None,
+        root=None,
+        retained=None,
+        source=None,
+        marks=None,
+    ):
         """Prefer a substantially deeper exact prefix to a shorter resident fork.
 
         Keep the live state until the disk chain passes validation. A corrupt
@@ -293,8 +348,11 @@ class Snapshots:
         with measured(stats):
             index = {}
             keys = {}
+            parents = set()
             for p in files(self.root):
                 page = Page.read(p)
+                if page.parent:
+                    parents.add(page.parent)
                 if not 0 < page.end < len(ids) or p.stat().st_size > self.limit:
                     continue
                 if page.end not in keys:
@@ -306,29 +364,56 @@ class Snapshots:
                     break
                 try:
                     chain = ancestry(page, index)
-                    size = sum(c.path.stat().st_size for c in chain)
+                    stamps = [self._stamp(c) for c in chain]
+                    size = sum(s[2] for s in stamps)
                     if size > self.limit:
                         continue
+                    skip = self._shared(chain, resident, source, root, marks)
+                    avoided = sum(s[2] for s in stamps[:skip])
                     vm = read_vm()
                     # Account for loaded parts plus contiguous destinations.
                     # Their peak overlaps the old branch until validation ends.
-                    floor = 1536 + (2 * size + MIB - 1) // MIB
+                    floor = 1536 + (2 * size - avoided + MIB - 1) // MIB
                     if (vm is None and resident is not None) or (
                         vm and (vm.pressure != 1 or vm.reclaimable < floor)
                     ):
                         stats["disk_skips"] = stats.get("disk_skips", 0) + 1
                         continue
                     pins = {}
+                    if retained is not None and any(c.end == root for c in chain[:skip]):
+                        pins[root] = marks[root]
                     state = _restore(
-                        chain, make_empty(), root=root if retained is not None else None, retained=pins
+                        chain,
+                        make_empty(),
+                        root=root if retained is not None else None,
+                        retained=pins,
+                        source=source,
+                        skip=skip,
                     )
-                    for part in chain:
-                        os.utime(part.path, None)
+                    for part, before in zip(chain, stamps, strict=True):
+                        if self._stamp(part) != before or part.path.is_symlink():
+                            raise ValueError("Snapshot changed during restore")
+                    # Only leaves are eviction candidates. Leave parent stamps
+                    # intact for a subsequent return from a sibling branch.
+                    if page.uid not in parents:
+                        os.utime(page.path, None, follow_symlinks=False)
                     if self.interval:
+                        self.verified = {k: v for k, v in self.verified.items() if k in parents}
+                        self.verified.update(
+                            (c.uid, s) for c, s in zip(chain, stamps, strict=True) if c.uid in parents
+                        )
                         self.origins[attention_layer(state)] = chain
                     stats.update(
-                        disk_hits=page.end, disk_mib=round(size / MIB, 2), disk_parts=len(chain)
+                        disk_hits=page.end,
+                        disk_mib=round((size - avoided) / MIB, 2),
+                        disk_parts=len(chain),
                     )
+                    if skip:
+                        stats.update(
+                            disk_live=chain[skip - 1].end,
+                            disk_avoided_mib=round(avoided / MIB, 2),
+                            disk_skipped_parts=skip,
+                        )
                     if resident is not None:
                         stats["disk_delta"] = page.end - resident
                     if retained is not None and pins:
@@ -337,6 +422,9 @@ class Snapshots:
                     return page.end, state
                 except CACHE_ERRORS:
                     # A corrupt leaf must not hide a usable ancestor.
+                    # A post-load file change must release its new destination
+                    # before trying to materialize another chain.
+                    state = pins = None
                     stats["disk_errors"] = stats.get("disk_errors", 0) + 1
         return None
 

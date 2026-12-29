@@ -7,7 +7,7 @@ weights, model outputs or handoff contents are required for this replay.
 from __future__ import annotations
 
 import json
-from statistics import median
+from statistics import mean, median
 
 from .agent_replay import EVIDENCE, require, table
 
@@ -247,6 +247,32 @@ def turnback(root):
     return result
 
 
+def bridges(root):
+    rows = table("bridges4", "bits lap live", root)
+    require(len(rows) == 12, "Missing paired SSD reads")
+    result = {}
+    for bits in (16, 8, 4):
+        for lap in (0, 1):
+            base, live = (rows[bits, lap, on] for on in (0, 1))
+            for on, r in enumerate((base, live)):
+                require(r["same_ids"] and r["peak_pressure"] == 1 and not r["swap_mib"], "Unstable load")
+                require(r["disk_parts"] == 2 and r["disk_skipped_parts"] == on, "Bad ancestry")
+                require(0 < r["disk_s"] < r["ttft_s"], "Invalid snapshot timing")
+                require(0 <= r["disk_live"] <= r["reused"] - r["disk_delta"], "Oversized prefix")
+                require(r["disk_live"] == 767 * on, "Wrong source boundary")
+                require(
+                    all(r[k] == base[k] for k in ("input", "reused", "disk_delta")), "Changed source"
+                )
+                require(
+                    abs(r["disk_mib"] + r["disk_avoided_mib"] - base["disk_mib"]) < 0.016, "Bad size"
+                )
+        result[bits] = {
+            k: [round(mean(rows[bits, lap, on][k] for lap in (0, 1)), 5) for on in (0, 1)]
+            for k in ("disk_mib", "disk_s", "ttft_s")
+        }
+    return result
+
+
 def mixed(root):
     rows = table("mixed512", "model mode eager", root)
     require(len(rows) == 6, "Incomplete 512-phase replay")
@@ -276,6 +302,7 @@ def analyze(root=EVIDENCE):
         receipts=receipts(root),
         turnback=turnback(root),
         mixed=mixed(root),
+        bridges=bridges(root),
     )
 
 

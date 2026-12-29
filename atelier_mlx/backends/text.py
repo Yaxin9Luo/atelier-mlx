@@ -68,7 +68,9 @@ class Text:
         n = common(self.history, ids)
         if self.disk:
             live = min(n, len(ids) - 1) if self.state is not None else None
-            recovered = self.disk.load(turn.scope, ids, [], create, stats, resident=live)
+            recovered = self.disk.load(
+                turn.scope, ids, [], create, stats, resident=live, source=self.state
+            )
             if recovered:
                 n, self.state = recovered
                 self.history = ids[:n]

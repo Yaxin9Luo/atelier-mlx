@@ -39,6 +39,10 @@ def run():
             visual_mib=5.5,
             park_anchor=1920,
             tokenizer_reused=2500,
+            disk_live=767,
+            disk_avoided_mib=107.86,
+            disk_parts=2,
+            disk_skipped_parts=1,
         )
         archive = export(fixture, Path(temp) / "preview.html")
         fixture["info"].update(
@@ -121,6 +125,8 @@ def run():
             page.screenshot(path=files / f"memory-{w}.png")
             page.locator(".mem-flow").first.click()
             assert "工具快照目标" in page.locator("#detail").inner_text()
+            assert "免读快照" in page.locator("#detail").inner_text()
+            assert "107.9 MiB" in page.locator("#detail").inner_text()
             assert "沿用摘录位置" in page.locator("#detail").inner_text()
             page.locator("[data-screen=history]").click()
             for option in ("hot", "compact"):

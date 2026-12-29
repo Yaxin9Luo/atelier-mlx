@@ -381,7 +381,8 @@
       if (r.root_anchor) stats.push([r.pinned_root ? "共享前缀已固定" : "共享快照目标", number(r.root_anchor)]);
       if (r.hot_hit) stats.push(["命中来源", "闲置分支"]);
       if (r.retained_input) stats.push(["断开后保留的输入", number(r.retained_input) + " token"]);
-      if (r.disk_parts) stats.push(["SSD 恢复片段", number(r.disk_parts)]);
+      if (r.disk_parts) stats.push(["SSD 读取片段", number(r.disk_parts - (r.disk_skipped_parts || 0)) + " / " + number(r.disk_parts)]);
+      if (r.disk_live) stats.push(["沿用内存 KV · 免读快照", number(r.disk_live) + " token · " + fmt(r.disk_avoided_mib, " MiB", 1)]);
       if (r.disk_delta) stats.push(["SSD 比内存多复用", number(r.disk_delta) + " token"]);
       if (r.disk_skips) stats.push(["内存保护跳过恢复", number(r.disk_skips) + " 次"]);
       if (r.disk_root_saved) stats.push(["SSD 共享前缀写入", number(r.disk_root_saved)]);

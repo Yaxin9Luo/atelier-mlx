@@ -48,6 +48,8 @@ class AgentResultsTests(TestCase):
         self.assertEqual(a["turnback"]["saved"]["new"], [1, 1])
         self.assertEqual(a["mixed"]["qwen27"]["suffixes"], [468014, 603179, 472165])
         self.assertEqual(a["mixed"]["qwen4"]["cuts"], [93, 63, 90])
+        self.assertEqual(a["bridges"][16]["disk_mib"], [242.73, 134.87])
+        self.assertEqual(a["bridges"][4]["disk_mib"], [68.3, 37.95])
 
     def test_replay(self):
         a = analyze()

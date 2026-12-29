@@ -490,11 +490,20 @@ def exercise(path):
         replay, row = window(large, 3, **marks)
         assert row["disk_root_hit"] == 545 and row["disk_parts"] == 2 and replay == original
         assert 545 in backend.bank.marks
+        short = large[:545] + [90] * 370
+        probe, row = window(short, 3, **marks)
+        assert row["reused"] == 545
+        # KV for this ancestor still lives in the same stack. Its real GDN
+        # mark must survive replacing the rest of the branch from disk.
+        with patch("mlx.core.load", wraps=mx.load) as read:
+            joined, row = window(large, 3, **marks)
+        assert read.call_count == 1, row
+        assert row["disk_live"] == row["disk_root_hit"] == 545 and row["disk_skipped_parts"] == 1
+        assert 545 in backend.bank.marks and joined == original, row
         # With no disk left, the ancestor must still be an actual RAM mark.
         backend.disk = None
-        short = large[:545] + [90] * 370
         resumed, row = window(short, 3, **marks)
-        assert row["reused"] == 545
+        assert row["reused"] == 545 and resumed == probe
         backend.reset()
         assert resumed == window(short, 3, **marks)[0]
     print("segmented disk restore retains the exact text root for the next handoff")
