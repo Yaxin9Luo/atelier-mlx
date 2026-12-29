@@ -44,6 +44,7 @@ class Trial:
     group: int = 64
     shape: str = "plain"
     forks: tuple[int, ...] = ()
+    step: int = 512
 
 
 def candidate(q, indent=False):
@@ -141,7 +142,7 @@ def spans(trial):
     # An optional edit checkpoint can split this section. No cache is shared
     # between these controls, so differences here cannot come from stale KV.
     end = prefix if trial.shape == "plain" else max(0, prefix - 127)
-    step = 256 if trial.shape == "small" else 512
+    step = 256 if trial.shape == "small" else trial.step
     pos = 0
     for limit in (*trial.forks, end):
         if limit < pos or (trial.forks and limit == pos):

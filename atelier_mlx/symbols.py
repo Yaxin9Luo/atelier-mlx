@@ -63,6 +63,68 @@ def _read_path(call):
     return path
 
 
+def first_read(messages, groups):
+    """Return the first standalone numbered receipt small enough to inspect.
+
+    Only inspect existing receipts. This is an old observation in the tool's
+    original position, never a statement about the file's current contents.
+    """
+    for group in groups:
+        if len(group) != 1:
+            continue
+        i = group.start
+        text = messages[i]["content"]
+        if not 512 < len(text) <= 8192:
+            continue
+        call = messages[i - 1]["tool_calls"][0]
+        if not _read_path(call):
+            continue
+        offset = call["function"]["arguments"].get("offset", 1)
+        line = NUMBERED.match(text)
+        if type(offset) is int and offset >= 0 and line and int(line[1]) == max(1, offset):
+            if len(text.encode()) <= 8192:
+                return i
+    return None
+
+
+def early_lines(messages, groups, cut):
+    """Predict one or two sparse bindings before an explicit citation.
+
+    Abort on a gap or a dense file. Only a complete, short line outside
+    the ordinary excerpt edges is useful. The later request chooses its
+    own exact lines independently of this speculative view.
+    """
+    i = first_read(messages, groups[:-1])
+    if i is None or i >= cut:
+        return {}
+    path = _read_path(messages[i - 1]["tool_calls"][0])
+    for group in groups:
+        if group.start <= i:
+            continue
+        for call in messages[group.start - 1]["tool_calls"]:
+            other = _read_path(call)
+            if other and (path == other or path.endswith("/" + other) or other.endswith("/" + path)):
+                return {}
+    text = messages[i]["content"]
+    expected = int(NUMBERED.match(text)[1])
+    spans = []
+    start = 0
+    while start < len(text):
+        line = NUMBERED.match(text, start)
+        if not line or int(line[1]) != expected:
+            return {}
+        end = text.find("\n", line.end())
+        if end < 0:
+            end = len(text)
+        if start >= 144 and end <= len(text) - 128 and BINDING.search(text, line.end(), end):
+            if end - start > 144 or len(spans) >= 2:
+                return {}
+            spans.append((start, end))
+        start = end + 1
+        expected += 1
+    return {i: spans} if spans else {}
+
+
 def _matches(path, filename):
     return path == filename or (
         not filename.startswith("/") and "/" in filename and path.endswith("/" + filename)

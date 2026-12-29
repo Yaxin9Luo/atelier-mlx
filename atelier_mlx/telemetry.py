@@ -29,6 +29,7 @@ request_floor_mib credited_mib memory_refused
 reserve_trim reserve_freed_mib reserve_lost prefill_checks prefill_interval_s
 cut_prefix cut_suffix cut_deferred indexed_excerpts disk_cut_saved disk_cut_restored symbol_lines source_lines
 recalled_lines recall_tokens recall_suffix recall_deferred
+warmed_lines warm_tokens warm_deferred
 trimmed_excerpts trim_saved
 aligned_replay
 cache_mib idle_mib idle_branches evictions hot_hit reclaimed_mib tool_anchor root_anchor pinned_root fork_prefix

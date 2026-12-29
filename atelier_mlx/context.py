@@ -15,7 +15,15 @@ from .cache import common
 from .capacity import compact_at
 from .config import attention_stride
 from .protocol import compact
-from .symbols import BINDING, evidence, later_lines, requested_lines, requested_names, source_lines
+from .symbols import (
+    BINDING,
+    early_lines,
+    evidence,
+    later_lines,
+    requested_lines,
+    requested_names,
+    source_lines,
+)
 
 
 def preview_budget(turn, n, policy, spec, *, stats=None):
@@ -71,6 +79,12 @@ def preview_budget(turn, n, policy, spec, *, stats=None):
                 recall_tokens=stats.get("recall_tokens", 0),
                 recall_suffix=stats.get("recall_suffix", 0),
                 recall_deferred=bool(stats.get("recall_deferred")),
+            )
+        if policy.warm_lines:
+            report["tool_window"].update(
+                warmed_lines=stats.get("warmed_lines", 0),
+                warm_tokens=stats.get("warm_tokens", 0),
+                warm_deferred=bool(stats.get("warm_deferred")),
             )
     return report
 
@@ -323,7 +337,16 @@ class ToolWindows:
             # the pinned index or make an uncited sibling pay its token cost.
             other = msgs.copy()
             count = added = 0
-            for i, spans in later_lines(turn.messages, groups).items():
+            selected = later_lines(turn.messages, groups)
+            warming = False
+            if policy.warm_lines and not selected:
+                # A missing, stale or ambiguous path must never be replaced
+                # with a guess. A real citation gets the usual view exactly.
+                last = next((m for m in reversed(turn.messages) if m["role"] == "user"), None)
+                if last and not requested_lines([last]):
+                    selected = early_lines(turn.messages, groups, cut.end)
+                    warming = True
+            for i, spans in selected.items():
                 if i >= cut.end or msgs[i] is turn.messages[i]:
                     continue
                 raw = turn.messages[i]["content"]
@@ -346,13 +369,16 @@ class ToolWindows:
             result = encode(other)
             delta = len(result) - len(tokens)
             if len(result) > ceiling or (stats["compacted"] and delta >= stats["saved_tokens"]):
-                stats["recall_deferred"] = 1
+                stats["warm_deferred" if warming else "recall_deferred"] = 1
                 return tokens
-            stats.update(
-                recalled_lines=count,
-                recall_tokens=max(0, delta),
-                recall_suffix=len(result) - common(tokens, result),
-            )
+            if warming:
+                stats.update(warmed_lines=count, warm_tokens=max(0, delta))
+            else:
+                stats.update(
+                    recalled_lines=count,
+                    recall_tokens=max(0, delta),
+                    recall_suffix=len(result) - common(tokens, result),
+                )
             stats["elided_bytes"] -= added
             if stats["compacted"]:
                 stats["saved_tokens"] -= delta

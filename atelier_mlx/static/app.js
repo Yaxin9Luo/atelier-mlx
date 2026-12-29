@@ -319,6 +319,8 @@
       if (q.indexed_excerpts && !q.compacted) notes.push("沿用摘录 " + number(q.indexed_excerpts));
       if (q.disk_cut_restored) notes.push("恢复摘录边界");
       if (q.recalled_lines) notes.push("追问补回 " + number(q.recalled_lines) + " 处");
+      if (q.warmed_lines) notes.push("提前保留 " + number(q.warmed_lines) + " 行");
+      if (q.warm_deferred) notes.push("未预留源码行");
       if (q.recall_deferred) notes.push("补回源码将超预算");
       if (q.cut_deferred) notes.push("暂缓摘录");
       if (q.trim_saved) notes.push("旧摘录再省 " + number(q.trim_saved));
@@ -369,6 +371,7 @@
       ["旧工具结果摘录", p.compact_tools ? "启用 · 有损" : "关闭"],
       ...(p.keep_symbols ? [["优先保留首轮点名的代码片段", "每条摘录至多两处"]] : []),
       ...(p.follow_lines ? [["追问历史行号", "本次至多补回两处"]] : []),
+      ...(p.warm_lines ? [["提前保留源码行", "小文件 · 最多两处"]] : []),
       ...(p.trim_excerpts ? [["二次缩短旧摘录", "普通摘录仍超预算时尝试"]] : []),
       ["默认思考档位", data.info.mode],
     ];
@@ -494,6 +497,8 @@
       if (r.trimmed_excerpts) stats.push(["其中二次缩短", number(r.trimmed_excerpts) + " 条在用 · 本次节省 " + number(r.trim_saved || 0) + " token"]);
       if (r.symbol_lines) stats.push(["摘录匹配代码标识符", number(r.symbol_lines) + " 处"]);
       if (r.source_lines) stats.push(["摘录匹配文件行号", number(r.source_lines) + " 处"]);
+      if (r.warmed_lines) stats.push(["提前保留源码行", number(r.warmed_lines) + " 处 · 增加 " + number(r.warm_tokens) + " token"]);
+      if (r.warm_deferred) stats.push(["提前保留源码行", "优先保留回答空间"]);
       if (r.recalled_lines) {
         stats.push(["追问补回历史源码", number(r.recalled_lines) + " 处 · 增加 " + number(r.recall_tokens) + " token"]);
         stats.push(["相对原摘录变化的后缀", number(r.recall_suffix) + " token"]);

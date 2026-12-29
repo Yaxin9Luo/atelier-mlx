@@ -185,6 +185,11 @@ def parser():
         help="with --compact-tools, resurface up to two path:line citations from the latest user message in old Read receipts. May require fresh prefill",
     )
     launch.add_argument(
+        "--warm-lines",
+        action="store_true",
+        help="with --follow-lines, keep up to two likely source lines from a small sparse Read ahead of a question",
+    )
+    launch.add_argument(
         "--cache-edits",
         action="store_true",
         help="hybrid only: spend extra prefill and memory to reuse repeated edits near the end",
@@ -729,13 +734,14 @@ def execute(a):
                 if not spec.vision:
                     raise ValueError("--cache-edits requires a hybrid model. Text KV can already rewind")
                 plan = replace(plan, cache_edits=True)
-            if a.compact_tools or a.keep_symbols or a.trim_excerpts or a.follow_lines:
+            if a.compact_tools or a.keep_symbols or a.trim_excerpts or a.follow_lines or a.warm_lines:
                 plan = replace(
                     plan,
                     compact_tools=a.compact_tools,
                     keep_symbols=a.keep_symbols,
                     trim_excerpts=a.trim_excerpts,
                     follow_lines=a.follow_lines,
+                    warm_lines=a.warm_lines,
                 )
                 print(
                     "Opt-in tool compaction: older tool outputs may be excerpted. Keep the full history in your client.",

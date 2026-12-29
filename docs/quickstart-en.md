@@ -83,6 +83,8 @@ Keep the authoritative transcript in the client. Start with the client's own han
 
 For example, the opening request can name `replica_port`. A later assignment to this name in a tool log may survive a cut. Matching uses text and can pick up unrelated variables or comments. Confirm the value from the actual file. The [paired controls](../benchmarks/memory.md#source-fields-across-tool-cuts) show where this helped and where only the client can preserve evidence.
 
+If the user names a line later, `--compact-tools --follow-lines` can bring up to two citations such as `pkg/model.py:37` back into the earlier Read receipt. This requires the full result in the client history and may trigger a long prefill. Add `--warm-lines` only when a small, sparse source file is likely to come up again. The server can retain up to two short lines before a question arrives. It uses ordinary citation selection for explicit requests. A missed guess may cost more. Check the current file before editing. [Paired costs and full-file counterexample](../benchmarks/memory.md#anticipating-a-later-file-citation).
+
 ## Measure
 
 In the request chart choose **新算**. The dashed line is the effective input length. The solid line subtracts the matching positions actually reused. Gaps include failed requests and missing cache counters. A context replacement can shrink the first line and raise the second. Check latency and the task outcome separately.

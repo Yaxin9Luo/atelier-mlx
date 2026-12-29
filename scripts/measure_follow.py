@@ -13,10 +13,11 @@ from dataclasses import replace
 
 from atelier_mlx.cache import common
 from atelier_mlx.config import Hardware, policy, require_runtime, resolve
-from atelier_mlx.context import ToolWindows
+from atelier_mlx.context import ToolWindows, observations
 from atelier_mlx.engine import Engine
 from atelier_mlx.protocol import MESSAGE, parse, qwen_tokens
 from atelier_mlx.startup import loaded_engine
+from atelier_mlx.symbols import NUMBERED
 from atelier_mlx.telemetry import device_lock, timing_window
 
 if __package__:
@@ -38,8 +39,17 @@ def history(case, ask, logs):
     return request
 
 
-def render(case, spec, plan, tok, logs):
-    window = ToolWindows()
+def retain_source(text, start, end):
+    # Negative control, specific to this fixture's single numbered file.
+    # Covering the whole middle makes Excerpt.render return the original
+    # receipt. Never enable this policy in a serving worker.
+    if NUMBERED.match(text):
+        return [(start - 1, end + 1)]
+    return observations(text, start, end)
+
+
+def render(case, spec, plan, tok, logs, *, pin=False):
+    window = ToolWindows(select=retain_source if pin else observations)
     old = ()
     for ask in (False, True):
         t = parse(MESSAGE, history(case, ask, logs), spec, plan, scope=case.name)
@@ -58,13 +68,25 @@ def render(case, spec, plan, tok, logs):
         selected = next(m for m, current in rendered if current is ids)
         first = next(m["content"] for m in selected if m["role"] == "tool")
         visible = case.binding in first
-        if visible != (plan.follow_lines and ask) or info.get("recalled_lines", 0) != int(visible):
+        pinned = pin and first == next(m["content"] for m in t.messages if m["role"] == "tool")
+        warmed = bool(info.get("warmed_lines"))
+        recalled = bool(plan.follow_lines and ask and not pin)
+        if (
+            pin != pinned
+            or visible != (pinned or recalled or warmed)
+            or info.get("recalled_lines", 0) != int(recalled)
+        ):
             raise AssertionError("Unexpected coverage of the later citation")
         yield (
             t,
             dict(
                 case=case.name,
                 follow=int(plan.follow_lines),
+                pin=int(pin),
+                pinned_read=int(pinned),
+                warm_lines=int(plan.warm_lines),
+                warmed_lines=info.get("warmed_lines", 0),
+                warm_tokens=info.get("warm_tokens", 0),
                 phase="ask" if ask else "warm",
                 logs=logs,
                 input=len(ids),
@@ -79,7 +101,7 @@ def render(case, spec, plan, tok, logs):
         old = ids
 
 
-def run(alias, cases, logs, render_only):
+def run(alias, cases, logs, render_only, *, pin=False, warm=False, reserve=0):
     hw, spec = Hardware.detect(), resolve(alias)
     base = replace(
         policy(spec, hw, 4096, 512, block=1),
@@ -87,27 +109,36 @@ def run(alias, cases, logs, render_only):
         keep_symbols=True,
         cache_edits=spec.vision,
     )
-    plans = [base, replace(base, follow_lines=True)]
+    follow = replace(base, follow_lines=True)
+    plans = [(base, False), (follow, False)]
+    if pin or warm:
+        plans = [(follow, False), (replace(follow, warm_lines=warm), pin)]
     if render_only:
         from mlx_lm.utils import load_tokenizer
 
         tok = load_tokenizer(spec.path)
         for case in cases:
-            for plan in plans:
-                for _, row in render(case, spec, plan, tok, logs):
+            for plan, full in plans:
+                for _, row in render(case, spec, plan, tok, logs, pin=full):
                     print(json.dumps(row), flush=True)
         return
     require_runtime(spec, hw)
     guard = guard_for_comparison()
     guard()
-    with device_lock(), loaded_engine(spec, base, Engine) as engine, timing_window() as system:
+    with (
+        device_lock(),
+        loaded_engine(spec, base, Engine, wake_margin=reserve) as engine,
+        timing_window() as system,
+    ):
+        engine.reserve_mib = reserve
         for case in cases:
             order = plans if LOCATIONS.index(case) % 2 == 0 else plans[::-1]
-            for plan in order:
+            for plan, full in order:
                 engine.reset()
                 engine.policy = plan
+                engine.windows = ToolWindows(select=retain_source if full else observations)
                 before = None
-                for turn, row in render(case, spec, plan, engine.backend.tok, logs):
+                for turn, row in render(case, spec, plan, engine.backend.tok, logs, pin=full):
                     for attempt in range(2 if row["phase"] == "ask" else 1):
                         guard()
                         answer = engine.run(turn, update=guard, keep_tokens=True)
@@ -119,6 +150,8 @@ def run(alias, cases, logs, render_only):
                             "recalled_lines",
                             "recall_tokens",
                             "recall_suffix",
+                            "warmed_lines",
+                            "warm_tokens",
                         ):
                             if info.get(k, 0) != row[k]:
                                 raise AssertionError(f"Runtime and preview disagree on {k}")
@@ -147,10 +180,28 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("model")
     p.add_argument("--render-only", action="store_true")
+    pair = p.add_mutually_exclusive_group()
+    pair.add_argument(
+        "--pin", action="store_true", help="compare with a full-file control (benchmark only)"
+    )
+    pair.add_argument(
+        "--warm", action="store_true", help="compare follow-lines with and without warm-lines"
+    )
+    p.add_argument("--reserve-mib", type=int, default=0, metavar="MiB")
     p.add_argument("--logs", type=int, choices=(4, 6, 8), default=8)
     labels = [c.name for c in LOCATIONS]
     p.add_argument("--cases", choices=labels, default=labels, nargs="+")
     a = p.parse_args()
+    if a.reserve_mib < 0:
+        p.error("Expected a nonnegative reserve")
     if len(set(a.cases)) != len(a.cases):
         p.error("Each case can only appear once")
-    run(a.model, [LOCATIONS[labels.index(name)] for name in a.cases], a.logs, a.render_only)
+    run(
+        a.model,
+        [LOCATIONS[labels.index(name)] for name in a.cases],
+        a.logs,
+        a.render_only,
+        pin=a.pin,
+        warm=a.warm,
+        reserve=a.reserve_mib,
+    )

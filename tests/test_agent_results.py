@@ -21,6 +21,19 @@ class AgentResultsTests(TestCase):
         self.assertEqual(data["qwen27/4/1"], dict(exact=1, new=1973, extra=14, ttft=15.778))
         self.assertEqual(data["qwen27/4/0"]["exact"], 0)
 
+    def test_two_request_cost_and_full_read_regressions_are_visible(self):
+        data = memory()["anticipated_lines"]
+        for logs, before, after in ((4, 12759, 7193), (8, 18727, 10177)):
+            for series in ("warm", "pin"):
+                control = data[f"{series}/{logs}/0"]
+                self.assertEqual((control["combined"], control["exact"]), (before, 4))
+            target = data[f"warm/{logs}/1"]
+            self.assertEqual((target["combined"], target["fresh"], target["exact"]), (after, 109, 4))
+        self.assertEqual(data["pin/4/1"]["exact"], 3)
+        self.assertEqual(data["pin/8/1"]["exact"], 2)
+        self.assertEqual(data["warm/8/1"]["seconds"], 2.549)
+        self.assertEqual(memory()["line_forks"], dict(checks=288, verified=2, cold=4759, suffix=289))
+
     def test_prefill_intervals_and_interrupted_sessions_have_separate_denominators(self):
         data = serving()
         self.assertEqual(data["interrupted"], {"package": 1, "isolated": 9})

@@ -1037,8 +1037,113 @@ def follow(root):
     return scores
 
 
+def line_forks(root):
+    data = table("linefork27", "case logs", root)
+    require(set(data) == {("python-line", 4), ("js-line", 8)}, "Unexpected hybrid cases")
+    answers = 0
+    for row in data.values():
+        require(
+            row["depth"] == 64
+            and row["step"] == 768
+            and row["tensors"] == 144
+            and 0 < row["tool"] < row["leaf"] == row["warm"] - 128
+            and row["leaf"] < row["common"] < row["warm"] < row["ask"]
+            and row["warm_target"] == 2
+            and row["target"] == 4
+            and 0 <= row["warm_greedy"] <= row["warm_target"]
+            and 0 <= row["cold_greedy"] <= row["target"]
+            and 0 <= row["resume_greedy"] <= row["target"]
+            and 0 < row["peak_mib"] <= 4608
+            and not row["swap_mib"],
+            "Incomplete line fork",
+        )
+        answers += int(
+            row["warm_greedy"] == row["warm_target"]
+            and row["cold_greedy"] == row["resume_greedy"] == row["target"]
+        )
+    rows = list(data.values())
+    return dict(
+        checks=sum_field(rows, "tensors"),
+        verified=answers,
+        cold=sum_field(rows, "ask"),
+        suffix=sum_field(rows, "ask") - sum_field(rows, "leaf"),
+    )
+
+
+def anticipated_lines(root):
+    scores = {}
+    for name, flag in (("pin", "pin"), ("warm", "warm_lines")):
+        data = table(name, f"model logs {flag} case phase", root)
+        require(len(data) == 48, "Incomplete read controls")
+        for logs in (4, 8):
+            for enabled in (0, 1):
+                full = int(name == "pin" and enabled)
+                starts, asks = [], []
+                for label in ("python-line", "js-line", "env-line", "yaml-line"):
+                    warm, ask, retry = (
+                        data["qwen4", logs, enabled, label, phase] for phase in ("warm", "ask", "retry")
+                    )
+                    control = data["qwen4", logs, 0, label, "ask"]
+                    raw = data["qwen4", logs, 0, label, "warm"]
+                    require(
+                        warm["visible"] == enabled
+                        and not warm["reused"]
+                        and warm["exact"] == 1
+                        and not warm["recalled_lines"],
+                        "Different initial turn",
+                    )
+                    for r in (warm, ask, retry):
+                        require(
+                            r["follow"] == 1
+                            and r["excerpts"] == logs - 1 - full
+                            and r["exact"] in (0, 1)
+                            and r["reused"] <= r["common"] <= r["input"] <= 3584
+                            and r["output"] > 0
+                            and r["ttft_s"] > 0,
+                            "Read conditions changed",
+                        )
+                        if name == "pin":
+                            require(r["pinned_read"] == full, "Full-file control")
+                        else:
+                            early = int(r is warm and enabled)
+                            require(
+                                r["warmed_lines"] == early and r["warm_tokens"] == 13 * early,
+                                "Incorrect upfront cost",
+                            )
+                    for r in (ask, retry):
+                        require(
+                            r["visible"]
+                            and r["recalled_lines"] == 1 - full
+                            and r["recall_tokens"] == 13 * (1 - full),
+                            "Lost late evidence",
+                        )
+                    require(
+                        ask["input"] - control["input"] == warm["input"] - raw["input"] - 13 * enabled
+                        and (full or ask["input"] == control["input"]),
+                        "Double counted source line",
+                    )
+                    require(
+                        retry["same"]
+                        and retry["reused"] + 1 == retry["input"] == ask["input"]
+                        and retry["exact"] == ask["exact"],
+                        "Inconsistent retry",
+                    )
+                    starts.append(warm)
+                    asks.append(ask)
+                scores[f"{name}/{logs}/{enabled}"] = dict(
+                    exact=sum_field(asks, "exact"),
+                    fresh=work(asks),
+                    combined=work(starts + asks),
+                    ttft=round(mean(r["ttft_s"] for r in asks), 3),
+                    seconds=round(sum_field(starts + asks, "seconds") / len(asks), 3),
+                )
+    return scores
+
+
 def analyze(root=EVIDENCE):
     return dict(
+        anticipated_lines=anticipated_lines(root),
+        line_forks=line_forks(root),
         follow=follow(root),
         location_answers=location_answers(root),
         native_locations=native_locations(root),

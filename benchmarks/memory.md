@@ -165,6 +165,48 @@ python -m scripts.measure_follow qwen27 --logs 4 --cases python-line
 
 Append `--render-only` to inspect exposure and the changed suffix without loading the model. All runs above used 4,096 positions, a 512-position reply reserve, a 32-token answer cap, single-token greedy decoding and native KV. The 27B run also used `--cache-edits`.
 
+### Anticipating a later file citation
+
+In these deliberately sparse fixtures, the file includes one short assignment among comments and another value near the end. We tried two ways to avoid invalidating most of the prefix when a user asks about a line later.
+
+1. [Keep the whole 60-line file](agent/pin.csv). This sped up the question but reduced exact answers. It is a negative control available only in the benchmark.
+2. [Keep one or two likely source lines](agent/warm.csv) when the earlier file has few such lines. A later explicit citation uses ordinary line selection again. All four fixtures have one predictable middle line. This is a favorable condition for the heuristic.
+
+The baseline in **each pair** uses `--compact-tools --keep-symbols --follow-lines`. The first request warms a fixed history. The second replaces its last question with a file-and-line citation. A third identical request checks repeatability and is excluded from the timings. These are new runs on the same four 4B questions. Compare timings within a row because background load varied.
+
+| Treatment | Tool records | Follow-up exact, baseline → treatment | Mean follow-up first token, s | Mean time including first request, s | Fresh positions across both requests, sum |
+|---|---:|---:|---:|---:|---:|
+| Whole file | 4 | 4/4 → 3/4 | 1.782 → 0.079 | 4.030 → 3.442 | 12,759 → 10,614 |
+| Whole file | 8 | 4/4 → 2/4 | 2.664 → 0.083 | 5.764 → 4.414 | 18,727 → 13,598 |
+| `--warm-lines` | 4 | 4/4 → 4/4 | 1.276 → 0.059 | 2.856 → 1.643 | 12,759 → 7,193 |
+| `--warm-lines` | 8 | 4/4 → 4/4 | 2.155 → 0.080 | 4.620 → 2.549 | 18,727 → 10,177 |
+
+Each successful prediction added 13 positions upfront. The explicit question rendered the same tokens as ordinary follow-up selection. A matching prefix still needs a usable KV boundary. Neither strategy proves the file is still current. Dense files, a different line, a corrected user request or a deleted receipt can erase the gain. A wrong guess can add work. All 32 exact retries matched their preceding generation. Each run reported normal pressure and zero additional swap.
+
+```sh
+for n in 4 8
+do
+  python -m scripts.measure_follow qwen4 --logs "$n" --pin --reserve-mib 5632
+  python -m scripts.measure_follow qwen4 --logs "$n" --warm --reserve-mib 5632
+done
+```
+
+#### Does a real recurrent state survive this edit?
+
+The [27B layer diagnostic](agent/linefork27.csv) processes the 64 real layers four at a time with native KV, the normal 768-position step and a tool checkpoint. Each pair compares three paths. First render the explicit question from scratch. Then recover the earlier request at the last bulk-prefill boundary and process only the new suffix. Finally recompute the whole question with that extra boundary from the start. All 288 hidden and cache tensor checks between resumed and boundary-matched fresh paths passed. This checks that both the attention offsets and GDN state are restored together.
+
+| History | Later input | Shared tokens | Restored at | Fresh suffix | Greedy positions matching expected answer incl. EOS, cold and resumed |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Python, 4 records | 1,973 | 1,945 | 1,831 | 142 | 4/4 and 4/4 |
+| JavaScript, 8 records | 2,786 | 2,754 | 2,639 | 147 | 4/4 and 4/4 |
+
+The initial two-token candidate also matched in both cases. These are short teacher-forced greedy checks, including every decision through the end token. The warm view and ordinary follow-up rendered exactly the same later token sequence. Reopening layers changes memory and timing. These results give no whole-server throughput or latency estimate.
+
+```sh
+python -m scripts.check_line_fork qwen27 --logs 4 --case python-line
+python -m scripts.check_line_fork qwen27 --logs 8 --case js-line
+```
+
 ### What survives a second shortening?
 
 The [same eight questions with 14 logs](agent/trim_answers.csv) use a 4,096-position window, a 512-position reply reserve and an actual request for 32 output tokens. Both arms retain named fields, take nine cuts and excerpt 13 logs. The ordinary inputs still fit the small requested reply. Only the second arm leaves room for the full configured reply. Every final 4B decode starts with an empty KV stack, alternating order by question.

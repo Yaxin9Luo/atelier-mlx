@@ -42,6 +42,7 @@ def run():
             compact_tools=True,
             keep_symbols=True,
             follow_lines=True,
+            warm_lines=True,
             trim_excerpts=True,
             hot_mib=768,
             kv_bits=8,
@@ -251,6 +252,7 @@ def run():
             assert "重复往返拦截" in page.locator("#config").inner_text()
             assert "连续报错拦截" in page.locator("#config").inner_text()
             assert "追问历史行号" in page.locator("#config").inner_text()
+            assert "提前保留源码行" in page.locator("#config").inner_text()
             assert "34.0 KiB" in page.locator("#config").inner_text()
             assert "4.91 s" in page.locator("#config").inner_text()
             assert "闲置卸载权重" in page.locator("#config").inner_text()
