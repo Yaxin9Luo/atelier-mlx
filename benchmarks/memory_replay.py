@@ -118,12 +118,35 @@ def precision(root):
     return result
 
 
+def streamed(root):
+    data = table("streamed27", "arm case bits group", root)
+    require(len(data) == 20, "Incomplete streamed checks")
+    result = {}
+    for arm, cases in ((0, ("retention-1", "edit-1")), (1, ("retention-8", "edit-1", "edit-8"))):
+        for case in cases:
+            base = data[arm, case, 16, 64]
+            prefixes = []
+            for bits, group in ((16, 64), (8, 64), (4, 64), (4, 32)):
+                r = data[arm, case, bits, group]
+                require(r["depth"] == 64 and r["prefix_control"] == 8, "Missing layer checks")
+                require(r["indent"] == arm and not r["swap_mib"], "Bad streamed arm")
+                for k in ("candidate", "input", "excerpts", "batch_s", "peak_mib"):
+                    require(r[k] == base[k], "Unpaired streamed paths")
+                n = r["greedy_prefix"]
+                require(0 <= n <= r["candidate"] and r["nll"] >= 0, "Invalid path")
+                require(r["verified"] == (n == r["candidate"]), "Missing EOS agreement")
+                prefixes.append(n)
+            result[f"{arm}/{case}"] = prefixes
+    return result
+
+
 def analyze(root=EVIDENCE):
     return dict(
         branches=branches(root),
         kernels=kernels(root),
         terminal=terminal(root),
         precision=precision(root),
+        streamed=streamed(root),
     )
 
 

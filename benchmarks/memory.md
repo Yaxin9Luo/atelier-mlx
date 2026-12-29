@@ -35,6 +35,26 @@ python -m scripts.measure_side qwen4 --hot-mib 180 --isolated --expect-partial
 python -m scripts.measure_side qwen4 --hot-mib 190 --third
 ```
 
+## Does a 4B setting transfer to 27B?
+
+The [20 counters from the full 27B target](agent/streamed27.csv) measure the greedy prefix of a fixed, teacher-forced candidate, including its stop token. Each batch passed the states through all 64 layers, four layers at a time, with a separate eight-layer control. The peak MLX allocation stayed below 3.4 GiB on this machine. This lets a shared laptop check model behavior without keeping all weights live. It gives no serving latency measurement.
+
+| Candidate | Native | 8-bit g64 | 4-bit g64 | 4-bit g32 |
+|---|---:|---:|---:|---:|
+| Early recall | 8/8 | 8/8 | 8/8 | 8/8 |
+| Late recall after three cuts, six excerpts | 8/8 | 8/8 | 8/8 | **0/8** |
+| First edit, replacement without leading spaces | 15/48 | 15/48 | 15/48 | 15/48 |
+| First edit, including leading spaces | 50/50 | 50/50 | 50/50 | 50/50 |
+| Last edit, including leading spaces | 49/49 | 49/49 | 49/49 | 49/49 |
+
+Only decisions before the first disagreement belong to the tested greedy path. A 0 means the first decision differed, and says nothing about whether another answer would have worked. The indentation alternative was added after examining the initial mismatch. These two edits admit different correct tool strings. An eight-layer random hybrid also checks streamed decisions against ordinary greedy decoding. Keep native KV by default and verify the final files on the intended workload before selecting another precision.
+
+```sh
+python -m scripts.check_streamed qwen27
+python -m scripts.check_streamed qwen27 --cases retention-8 edit-1 edit-8 --indent
+python -m scripts.check_hybrid
+```
+
 ## Numerical controls
 
 [Key reads](agent/keyreads.csv) include 232 synthetic MLX checks across two query layouts, two group sizes, two KV precisions and multiple lengths. The optimized single-query path matched both the key scores and the final attention output exactly. It retains MLX's original softmax and value reductions. Timings include microbenchmarks of the attention call only. [One real 4B editing task](agent/attention4.csv) passed on both paths across two cold and retry pairs per path. An earlier fused online-softmax prototype failed both edits in its single comparison despite passing recall. That prototype was removed.

@@ -142,6 +142,38 @@ class BoundaryTests(TestCase):
         self.bank.protect()
         self.assertEqual(list(self.bank.marks), [2])
 
+    def test_transient_pressure_evicts_spares_but_preserves_retry_and_append(self):
+        self.dual()
+        live = self.bank.state
+        self.assertEqual(self.bank.shed_spares(), 9)
+        self.assertEqual(self.bank.shed_spares(), 0)
+        self.assertEqual(sorted(self.bank.marks), [13, 22])
+        self.assertIsNone(self.bank.root)
+        self.assertIsNone(self.bank.anchor)
+        self.assertIs(self.bank.state, live)
+        self.assertEqual(self.bank.usable(self.ids, []), 13)
+        self.assertEqual(self.bank.usable(self.ids + [90] * 9, []), 22)
+        again = self.bank.begin(self.owner, self.ids, [], blank)
+        self.assertFalse(self.bank.lean)
+        self.assertEqual(again.cache[1].cache[0].position, 13)
+        self.assertEqual(state_position(again.cache), 13)
+
+    def test_pressure_during_prefill_never_saves_a_speculative_suffix(self):
+        state = self.bank.begin(self.owner, self.ids, [], blank).cache
+        for n in (2, 4, 6):
+            advance(state, n)
+            self.bank._mark(n)
+        self.assertEqual(self.bank.shed_spares(), 6)
+        for n in (7, 8, 11, 12, 13):
+            advance(state, n)
+            self.bank.progress(n, len(self.ids), before_fork=True)
+        # The newest complete mark is also the exact-retry mark.
+        self.assertEqual(sorted(self.bank.marks), [13])
+        advance(state, 17)
+        self.bank.close([51], lookahead=2)
+        self.assertEqual(state_position(state), 13)
+        self.assertEqual(state[1].cache[0].position, 13)
+
     def test_picture_replaces_secondary_text_pin_and_cut_cannot_leak(self):
         self.dual()
         self.bank.begin(self.owner, self.ids + [90, 90, 99], [(16, b"photo")], blank)

@@ -22,6 +22,10 @@ class AgentResultsTests(TestCase):
         self.assertEqual(a["terminal"]["positive_pairs"], 6)
         self.assertEqual(a["kernels"]["wrong_online_edits"], 2)
         self.assertEqual(a["kernels"]["retained_edits"], 8)
+        self.assertEqual(a["streamed"]["0/edit-1"], [15] * 4)
+        self.assertEqual(a["streamed"]["1/edit-1"], [50] * 4)
+        self.assertEqual(a["streamed"]["1/edit-8"], [49] * 4)
+        self.assertEqual(a["streamed"]["1/retention-8"], [8, 8, 8, 0])
 
     def test_replay(self):
         a = analyze()

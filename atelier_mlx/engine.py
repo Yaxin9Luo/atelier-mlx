@@ -100,6 +100,10 @@ class Engine:
 
     def shed_idle(self, older_than=0):
         freed = self.branches.expire(older_than) if older_than else self.branches.clear()
+        # TTL only touches expired entries. A pressure event can also
+        # reclaim dormant rollback points on the foreground project.
+        if not older_than and self.spec.vision:
+            freed += self.backend.bank.shed_spares()
         if freed:
             import mlx.core as mx
 
@@ -133,11 +137,7 @@ class Engine:
             self.spans.clear()
         if self.spec.vision:
             self.backend.conserve = True
-            bank = self.backend.bank
-            if bank.root is not None:
-                before = bank.bytes()
-                bank.protect(bank.anchor)
-                freed += max(0, before - bank.bytes())
+            freed += self.backend.bank.shed_spares()
         mx.clear_cache()
         return freed
 

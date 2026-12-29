@@ -102,6 +102,7 @@ class Checkpoints:
 
     def clear(self):
         self.state = None
+        self.lean = False
         self.ids = []
         self.images = []
         self.marks = {}
@@ -111,6 +112,20 @@ class Checkpoints:
         self.parking = None
         self.prompt_end = 0
         self.pin = None
+
+    def shed_spares(self):
+        """Drop only optional history. Never touch the live KV or GDN cursor.
+
+        Keep the latest safe stop and exact input retry for this request.
+        New forks may be built from scratch on the next admitted request.
+        """
+        if not self.state or self.lean:
+            return 0
+        before = self.bytes()
+        self.lean = True
+        self.boundary = self.root = self.anchor = self.parking = self.pin = None
+        self._prune()
+        return max(0, before - self.bytes())
 
     def _mark(self, n):
         if n <= 0:
@@ -135,6 +150,10 @@ class Checkpoints:
         self._prune()
 
     def _prune(self):
+        if self.lean:
+            keep = {self.prompt_end - 1, max(self.marks, default=0)}
+            self.marks = {n: mark for n, mark in self.marks.items() if n in keep}
+            return
         # Keep the original suffix boundary for edits and the final prefill
         # checkpoint for exact retries, even when a long decode adds marks.
         while len(self.marks) > self.extra + 2 + int(self.root in self.marks):
@@ -165,6 +184,7 @@ class Checkpoints:
     def begin(self, owner, ids, images, make_empty):
         if owner is not self.owner or not ids:
             raise ValueError("Changed cache owner or empty input")
+        self.lean = False
         prefix = compatible(self.ids, ids, self.images, images)
         limit = min(prefix, len(ids) - 1)
         if images and self.ids and not self.images:
@@ -226,7 +246,7 @@ class Checkpoints:
     def progress(self, done, total, *, before_fork=False):
         n = self.begun + done
         if 0 < done < total and (
-            done == total - 1 or (self.extra and (before_fork or n >= self.next_mark))
+            done == total - 1 or (not self.lean and self.extra and (before_fork or n >= self.next_mark))
         ):
             self._mark(n)
             self.next_mark = n + self.spacing

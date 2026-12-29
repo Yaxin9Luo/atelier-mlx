@@ -17,6 +17,16 @@ def memory(level, swap=100):
 
 
 class StartupTests(HomeTest):
+    def test_one_warning_reclaims_hybrid_marks_even_without_an_idle_pool(self):
+        app = Gateway(HYBRID, PLAN, MAC, record=False)
+        app.last_inference = 1
+        app.monitor.system = memory(2)
+        self.worker.shed_idle.return_value = 3 * 1024**2
+        app.maintain(self.worker)
+        self.worker.shed_idle.assert_called_once_with()
+        self.worker.release_prefixes.assert_not_called()
+        self.assertEqual(app.monitor.info["pressure_evicted_mib"], 3)
+
     def test_swap_and_warning_shed_idle_then_drop_prefixes_without_unloading(self):
         app = Gateway(HYBRID, replace(PLAN, hot_mib=512), MAC, record=False)
         app.last_inference = 1

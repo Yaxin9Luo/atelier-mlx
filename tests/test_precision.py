@@ -1,10 +1,27 @@
+from dataclasses import replace
 from unittest import TestCase
 
 from atelier_mlx.context import receipt
+from atelier_mlx.protocol import MESSAGE, extract, parse
+from scripts.check_streamed import Trial, candidate, spans
 from scripts.measure_precision import edits, retention
+
+from .support import HYBRID, PLAN
 
 
 class PrecisionProbeTests(TestCase):
+    def test_conditional_paths_valid_and_end_before_the_last_candidate_token(self):
+        for q in (*edits(), *retention()):
+            t = parse(MESSAGE, dict(model="spec", **q.body), HYBRID, replace(PLAN, output=512))
+            for indent in (True, False):
+                self.assertTrue(q.score(extract(candidate(q, indent), t.tools))["exact"])
+        for n in (1, 2, 511, 512, 513, 514, 1025, 4096):
+            q = Trial("example", [1] * n, [5, 6, 7], 0)
+            chunks = list(spans(q))
+            self.assertEqual(chunks[-3:], [(n - 1, n), (n, n + 1), (n + 1, n + 2)])
+            self.assertEqual([i for a, b in chunks for i in range(a, b)], list(range(n + 2)))
+            self.assertTrue(all(0 < b - a <= 512 for a, b in chunks))
+
     def test_visible_decision_survives_excerpt(self):
         tasks = list(edits())
         self.assertEqual(len(tasks), 8)

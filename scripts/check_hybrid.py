@@ -139,6 +139,7 @@ def exercise(path):
         hot=0,
         temp=0,
         top_p=1.0,
+        update=None,
     ):
         turn = SimpleNamespace(
             images=list(images), temp=temp, seed=77, top_p=top_p, cap=cap, scope="fixture"
@@ -152,7 +153,10 @@ def exercise(path):
         row = {"tool_anchor": anchor} if anchor else {}
         if root:
             row["root_anchor"] = root
-        tokens = [v[0] for v in backend.generate(full, anchors, turn, policy, row, lambda **k: None)]
+        tokens = [
+            v[0]
+            for v in backend.generate(full, anchors, turn, policy, row, update or (lambda **k: None))
+        ]
         assert len(tokens) == turn.cap
         return tokens, row
 
@@ -329,6 +333,27 @@ def exercise(path):
         backend.reset()
         assert window(seq[:678] + [33] * 96, 3, **marks)[0] == after
     print("shared schema and tool roots survive a retry, log rewrite and client handoff")
+    for bits in (16, 8, 4):
+        marks = dict(root=523, anchor=678, bits=bits)
+        backend.reset()
+        reference, _ = window(seq, 3, **marks)
+        assert len(backend.bank.marks) == 5
+        freed = backend.bank.shed_spares()
+        assert freed > 0 and len(backend.bank.marks) == 2
+        same, info = window(seq, 3, **marks)
+        assert same == reference and info["reused"] == 719 and not backend.bank.lean
+        backend.reset()
+
+        def warn(**event):
+            if event.get("prefill_done", 0) >= 523 and not backend.bank.lean:
+                backend.conserve = True
+                backend.bank.shed_spares()
+
+        conserved, _ = window(seq, 3, **marks, update=warn)
+        assert conserved == reference and backend.bank.lean and len(backend.bank.marks) <= 2
+        same, info = window(seq, 3, **marks)
+        assert same == reference and info["reused"] == 719 and not backend.bank.lean
+    print("transient memory warnings keep the exact input retry in all three formats")
     # The affine path need not agree with dense attention. Compare with
     # independently recomputed tokens at the same precision.
     for bits in (8, 4):
@@ -587,6 +612,42 @@ def exercise(path):
     two, r = window(seq, 2)
     assert one == two and r["disk_hits"] == n and r["reused"] == n
     print("verified", len(original), "KV and GDN tensors byte-for-byte, restored output identical")
+    # The layer-stream diagnostic consumes its private module. Validate it
+    # against ordinary single-token greedy decoding on an eight-layer fixture.
+    if __package__:
+        from .check_streamed import Trial, probe, walk
+    else:
+        from check_streamed import Trial, probe, walk
+
+    from atelier_mlx.cache import attention_format
+
+    lm = backend.model.language_model
+    original_layers = list(lm.layers)
+    try:
+        lm.model.layers = original_layers * 2
+        trials = []
+        for bits, group in ((16, 64), (8, 64), (4, 64), (4, 32)):
+            cache = attention_format(lm.make_cache(), bits, group)
+            prompt = seq[:83]
+            suffix = []
+            for step in range(9):
+                lo = 0 if not step else len(prompt) + step - 2
+                batch = prompt[:-1] if not step else [prompt[-1] if step == 1 else suffix[-1]]
+                xyz = mx.broadcast_to(mx.arange(lo, lo + len(batch)), (3, 1, len(batch)))
+                hidden = lm.model(mx.array([batch]), cache=cache, position_ids=xyz)
+                if step:
+                    projection = (
+                        lm.model.embed_tokens.as_linear if lm.args.tie_word_embeddings else lm.lm_head
+                    )
+                    suffix.append(mx.argmax(projection(hidden)).item())
+                mx.eval([layer.state for layer in cache])
+            trials.append(Trial("synthetic", prompt, suffix, 0, bits, group))
+        outputs = walk(lm, trials, lambda: None)
+        checked = list(probe(lm, trials, outputs, lambda: None))
+        assert len(checked) == 4 and all(x["verified"] for x in checked)
+        print("four streamed paths matched the full greedy decode on the tiny hybrid")
+    finally:
+        lm.model.layers = original_layers
     backend.close()
 
 

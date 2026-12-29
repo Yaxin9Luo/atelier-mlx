@@ -316,7 +316,7 @@ class Gateway:
             self.last_inference = None
             reason = "expiry" if expired else "pressure"
             mon.info["cache_resets"] = mon.info.get("cache_resets", 0) + 1
-        elif self.policy.hot_mib and (pressure or swapping):
+        elif (self.policy.hot_mib or self.spec.vision) and (pressure or swapping):
             released = engine.shed_idle()
             reason = "pressure"
         elif self.policy.hot_mib and self.cache_idle:

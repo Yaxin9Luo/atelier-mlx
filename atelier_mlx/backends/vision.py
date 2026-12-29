@@ -150,6 +150,9 @@ class Vision:
                 self.bank.prompt_end = n
                 self.bank._mark(n)
                 self.bank.marks.update(pins)
+            # From here the checkpoint bank exclusively owns live marks.
+            # Otherwise the generator frame retains superseded tensors.
+            del recovered, pins
         reuse = self.bank.begin(m, ids, anchors, create)
         state = reuse.cache
         matched = reuse.n
@@ -238,9 +241,9 @@ class Vision:
             for fork in forks:
                 if pos < fork < next_end:
                     next_end = fork
-            if want_park and park_at is None:
+            if want_park and not self.conserve and park_at is None:
                 plan_parking()
-            if park_at and pos <= park_at < next_end:
+            if not self.conserve and park_at and pos <= park_at < next_end:
                 self.bank.parking = pos
             self.bank.progress(
                 pos - matched,
@@ -256,7 +259,7 @@ class Vision:
             self.bank._mark(pos)
         if state_position(state) != pos:
             raise ValueError("Inconsistent post-prefill offsets")
-        if self.disk and (not matched or self.disk.interval):
+        if self.disk and not self.conserve and (not matched or self.disk.interval):
             self.disk.write(turn.scope, ids, anchors, pos, state, stats)
         mx.clear_cache()
         chunk = mx.array([ids[pos:]])
