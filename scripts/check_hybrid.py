@@ -133,6 +133,7 @@ def exercise(path):
         step=128,
         edits=False,
         anchor=0,
+        root=0,
         bits=16,
         lookup=0,
         hot=0,
@@ -149,6 +150,8 @@ def exercise(path):
         full, anchors = backend.expand(ids, turn.images)
         assert estimated == len(full)
         row = {"tool_anchor": anchor} if anchor else {}
+        if root:
+            row["root_anchor"] = root
         tokens = [v[0] for v in backend.generate(full, anchors, turn, policy, row, lambda **k: None)]
         assert len(tokens) == turn.cap
         return tokens, row
@@ -306,6 +309,26 @@ def exercise(path):
         backend.reset()
         assert grown == window(edited, width)[0]
     print("planned tool boundaries, physical KV shrink, GDN rewind and regrowth: exact tokens")
+    for bits in (16, 8, 4):
+        backend.reset()
+        # One turn has both a future log edit and a reusable tool schema.
+        # The final user question, retry and new client summary fork separately.
+        marks = dict(root=523, anchor=678, bits=bits)
+        first, _ = window(seq, 3, **marks)
+        assert {523, 592, 678, 719}.issubset(backend.bank.marks)
+        repeat, details = window(seq, 3, **marks)
+        assert first == repeat and details["reused"] == 719
+        after, details = window(seq[:678] + [33] * 96, 3, **marks)
+        assert details["reused"] == 678
+        revised = seq[:523] + [19] * 230
+        resumed, details = window(revised, 3, **marks)
+        assert details["reused"] == 523
+        assert len(backend.bank.marks) <= 5
+        backend.reset()
+        assert window(revised, 3, **marks)[0] == resumed
+        backend.reset()
+        assert window(seq[:678] + [33] * 96, 3, **marks)[0] == after
+    print("shared schema and tool roots survive a retry, log rewrite and client handoff")
     # The affine path need not agree with dense attention. Compare with
     # independently recomputed tokens at the same precision.
     for bits in (8, 4):
@@ -398,6 +421,26 @@ def exercise(path):
     print(
         "incremental KV, complete GDN at each boundary, checked restore and corrupt-leaf fallback passed"
     )
+    for bits in (16, 8, 4):
+        backend.reset()
+        large = seq * 2
+        marks = dict(root=545, anchor=888, bits=bits)
+        backend.disk = Snapshots("schema-" + str(bits), 32, interval=512)
+        original, cold = window(large, 3, **marks)
+        assert cold["disk_root_saved"] == cold["disk_base"] == 545
+        assert cold["disk_rows"] == len(large) - 128 - 545
+        backend.reset()
+        replay, row = window(large, 3, **marks)
+        assert row["disk_root_hit"] == 545 and row["disk_parts"] == 2 and replay == original
+        assert 545 in backend.bank.marks
+        # With no disk left, the ancestor must still be an actual RAM mark.
+        backend.disk = None
+        short = large[:545] + [90] * 370
+        resumed, row = window(short, 3, **marks)
+        assert row["reused"] == 545
+        backend.reset()
+        assert resumed == window(short, 3, **marks)[0]
+    print("segmented disk restore retains the exact text root for the next handoff")
     backend.reset()
     raw, _ = window(seq, 3)
     entry = backend.prompt()

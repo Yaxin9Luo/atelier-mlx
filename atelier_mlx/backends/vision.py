@@ -134,9 +134,14 @@ class Vision:
         def create():
             return attention_format(lm.make_cache(), policy.kv_bits)
 
+        tool = stats.get("tool_anchor") if self.bank.extra >= 2 else None
+        root = stats.get("root_anchor") if self.bank.extra >= 2 else None
         if self.disk:
             live = self.bank.usable(ids, anchors) if self.bank.state is not None else None
-            recovered = self.disk.load(turn.scope, ids, anchors, create, stats, resident=live)
+            pins = {}
+            recovered = self.disk.load(
+                turn.scope, ids, anchors, create, stats, resident=live, root=root, retained=pins
+            )
             if recovered:
                 self.bank.clear()
                 n, self.bank.state = recovered
@@ -144,13 +149,14 @@ class Vision:
                 self.bank.images = [a for a in anchors if a[0] < n]
                 self.bank.prompt_end = n
                 self.bank._mark(n)
+                self.bank.marks.update(pins)
         reuse = self.bank.begin(m, ids, anchors, create)
         state = reuse.cache
         matched = reuse.n
         if self.disk:
             self.disk.rewind(state, matched)
-        anchor = stats.get("tool_anchor", stats.get("root_anchor", 0)) if self.bank.extra >= 2 else 0
-        self.bank.anchor = anchor or None
+        self.bank.protect(tool or root, root if tool else None)
+        forks = tuple(k for k in (self.bank.root, self.bank.anchor) if k)
         n_in = len(ids)
         block = policy.width(n_in)
         tail = min(128, n_in - matched)
@@ -204,8 +210,9 @@ class Vision:
             size = min(step(pos), n_in - tail - pos)
             if self.conserve:
                 stats["pressure_step"] = step(pos)
-            if pos < anchor < pos + size:
-                size = anchor - pos
+            for fork in forks:
+                if pos < fork < pos + size:
+                    size = fork - pos
             right = pos + size
             x = mx.array([ids[pos:right]])
             features = self.vision.chunk(ids, pos, right) if imgs else None
@@ -222,10 +229,15 @@ class Vision:
             pos = right
             if pos == size:
                 reserve(state, initial)
+            if self.disk and not matched and not imgs and pos == root and not self.conserve:
+                self.disk.write_root(turn.scope, ids, pos, n_in - tail, state, stats)
             # If an edit fell between checkpoints, keep the last natural
             # chunk before that fork. A future sibling can then reuse it.
             # Never split a matmul or copy a snapshot from the old branch.
             next_end = min(pos + step(pos), n_in - tail)
+            for fork in forks:
+                if pos < fork < next_end:
+                    next_end = fork
             if want_park and park_at is None:
                 plan_parking()
             if park_at and pos <= park_at < next_end:
@@ -233,7 +245,7 @@ class Vision:
             self.bank.progress(
                 pos - matched,
                 new,
-                before_fork=pos in (anchor, self.bank.parking) or pos <= reuse.common < next_end,
+                before_fork=pos in forks or pos == self.bank.parking or pos <= reuse.common < next_end,
             )
             update(phase="prefill", prefill_done=pos - matched)
             if self.conserve or n_in > 32768:
@@ -254,8 +266,9 @@ class Vision:
         shared = reuse.common - pos
         if policy.cache_edits and MIN_EDIT_REUSE <= shared < tail - 1:
             lengths.append(shared)
-        if 0 < anchor - pos < tail - 1 and anchor - pos not in lengths:
-            lengths.append(anchor - pos)
+        for fork in forks:
+            if 0 < fork - pos < tail - 1 and fork - pos not in lengths:
+                lengths.append(fork - pos)
 
         def checkpoint(done, cache):
             # MLX-VLM already evaluates the tail up to its last token. Capture

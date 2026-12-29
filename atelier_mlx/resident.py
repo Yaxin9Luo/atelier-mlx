@@ -145,7 +145,7 @@ class Prompt:
             bank.rewind(n)
             bank.ids = bank.ids[:n]
             bank.marks = {n: mark}
-            bank.anchor = None
+            bank.protect()
             bank.parking = None
             bank.boundary = n
             bank.prompt_end = min(bank.prompt_end, n + 1)

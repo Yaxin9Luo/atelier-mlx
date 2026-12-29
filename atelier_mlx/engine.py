@@ -118,6 +118,8 @@ class Engine:
                 bank = self.backend.bank
                 if bank.parking and bank.parking in bank.marks:
                     stats["park_anchor"] = bank.parking
+                if bank.root and bank.root in bank.marks:
+                    stats["pinned_root"] = bank.root
         if self.policy.hot_mib:
             stats.update(self.branches.metrics())
         return stats
@@ -131,6 +133,11 @@ class Engine:
             self.spans.clear()
         if self.spec.vision:
             self.backend.conserve = True
+            bank = self.backend.bank
+            if bank.root is not None:
+                before = bank.bytes()
+                bank.protect(bank.anchor)
+                freed += max(0, before - bank.bytes())
         mx.clear_cache()
         return freed
 
@@ -183,7 +190,6 @@ class Engine:
                 and stats is not None
                 and not turn.images
                 and turn.tools
-                and not (self.policy.compact_tools and measured.get("tool_anchor"))
             ):
                 # A client handoff can replace everything after the system
                 # and tool definitions. Compute a conservative, template-aware
@@ -191,7 +197,10 @@ class Engine:
                 pos = next((i for i, m in enumerate(turn.messages) if m["role"] != "system"), 0)
                 probe = encode(turn.messages[:pos] + [dict(role="user", content="")])
                 fork = common(ids, probe)
-                if 128 <= fork < n - 1:
+                # When the next log edit needs its own recurrent mark, only
+                # pin a second position for a substantial shared template.
+                tool = measured.get("tool_anchor")
+                if (512 if tool else 128) <= fork < (tool or n - 1):
                     stats["root_anchor"] = fork
             if self.policy.hot_mib:
                 self.branches.switch(

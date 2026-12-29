@@ -333,13 +333,16 @@
     if (selected) {
       if (Number.isFinite(r.headroom)) stats.push(["输出预算 · 空余位置", number(r.requested_output) + " · " + number(r.headroom)]);
       if (Number.isFinite(r.cache_mib)) stats.push(["注意力 KV · 循环状态", fmt(r.kv_mib, " MiB", 1) + " · " + fmt(r.recurrent_mib, " MiB", 1)]);
-      if (r.root_anchor || r.tool_anchor) stats.push([r.tool_anchor ? "工具快照目标" : "共享快照目标", number(r.tool_anchor || r.root_anchor)]);
+      if (r.tool_anchor) stats.push(["工具快照目标", number(r.tool_anchor)]);
+      if (r.root_anchor) stats.push([r.pinned_root ? "共享前缀已固定" : "共享快照目标", number(r.root_anchor)]);
       if (r.hot_hit) stats.push(["命中来源", "闲置分支"]);
       if (r.retained_input) stats.push(["断开后保留的输入", number(r.retained_input) + " token"]);
       if (r.disk_parts) stats.push(["SSD 恢复片段", number(r.disk_parts)]);
       if (r.disk_delta) stats.push(["SSD 比内存多复用", number(r.disk_delta) + " token"]);
       if (r.disk_skips) stats.push(["内存保护跳过恢复", number(r.disk_skips) + " 次"]);
-      if (r.disk_rows) stats.push(["SSD 新写 KV 行 · 继承位置", number(r.disk_rows) + " · " + number(r.disk_base)]);
+      if (r.disk_root_saved) stats.push(["SSD 共享前缀写入", number(r.disk_root_saved)]);
+      if (r.disk_root_hit) stats.push(["SSD 共享前缀恢复", number(r.disk_root_hit)]);
+      if (r.disk_rows) stats.push(["SSD 末段 KV 行 · 继承位置", number(r.disk_rows) + " · " + number(r.disk_base)]);
       if (r.fork_prefix) stats.push(["分支共享位置", number(r.fork_prefix) + " token"]);
       if (r.pressure_trim) stats.push(["请求中内存退让", r.pressure_step ? "后续分块上限 " + number(r.pressure_step) : "已释放可回收缓存"]);
       if (r.parked_prefix) stats.push(["缩存位置 · 释放", number(r.parked_prefix) + " · " + fmt(r.park_saved_mib, " MiB", 1)]);

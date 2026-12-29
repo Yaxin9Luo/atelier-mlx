@@ -20,7 +20,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from .cache import state_position
+from .cache import capacity, save_linear, state_position
 from .config import MIB, home, private_dir
 from .memory import read_vm
 from .tune import key as model_key
@@ -169,8 +169,8 @@ def attention_layer(state):
     return next(c for c in state if hasattr(c, "offset"))
 
 
-def _restore(chain, state):
-    """Rebuild KV in row order, retaining only the terminal GDN snapshot."""
+def _restore(chain, state, *, root=None, retained=None):
+    """Rebuild KV in row order. Retain at most one exact schema ancestor."""
     import mlx.core as mx
 
     parts = {
@@ -205,8 +205,16 @@ def _restore(chain, state):
             ):
                 raise ValueError("Incompatible KV storage")
             columns.append(block)
-        # Drop intermediate recurrent tensors before reading another part.
+        # A client handoff may drop every message after the shared tools.
+        # Only use a real ancestor of this exact byte-checked chain. Nothing
+        # can be published into the active bank until the entire load passes.
         if page != chain[-1]:
+            if page.end == root and retained is not None:
+                for i, layer in enumerate(state):
+                    if not hasattr(layer, "offset"):
+                        layer.cache = [tensors[f"{i}.{j}"] for j in range(len(layer.cache))]
+                        mx.eval(layer.cache)
+                retained[root] = save_linear(state)
             tensors.clear()
     if len(chain) > 1:
         for key, columns in parts.items():
@@ -214,7 +222,12 @@ def _restore(chain, state):
             mx.eval(tensors[key])
             columns.clear()
     mx.eval(list(tensors.values()))
-    return unpack(tensors, state, chain[-1].end)
+    unpack(tensors, state, chain[-1].end)
+    if retained:
+        for (_, old, _, _), (_, live, _, _) in zip(retained[root], save_linear(state), strict=True):
+            if any(a.shape != b.shape or a.dtype != b.dtype for a, b in zip(old, live, strict=True)):
+                raise ValueError("Invalid schema checkpoint")
+    return state
 
 
 class Snapshots:
@@ -268,7 +281,7 @@ class Snapshots:
             total -= victim.path.stat().st_size
             victim.path.unlink()
 
-    def load(self, scope, ids, anchors, make_empty, stats, *, resident=None):
+    def load(self, scope, ids, anchors, make_empty, stats, *, resident=None, root=None, retained=None):
         """Prefer a substantially deeper exact prefix to a shorter resident fork.
 
         Keep the live state until the disk chain passes validation. A corrupt
@@ -305,7 +318,10 @@ class Snapshots:
                     ):
                         stats["disk_skips"] = stats.get("disk_skips", 0) + 1
                         continue
-                    state = _restore(chain, make_empty())
+                    pins = {}
+                    state = _restore(
+                        chain, make_empty(), root=root if retained is not None else None, retained=pins
+                    )
                     for part in chain:
                         os.utime(part.path, None)
                     if self.interval:
@@ -315,6 +331,9 @@ class Snapshots:
                     )
                     if resident is not None:
                         stats["disk_delta"] = page.end - resident
+                    if retained is not None and pins:
+                        retained.update(pins)
+                        stats["disk_root_hit"] = root
                     return page.end, state
                 except CACHE_ERRORS:
                     # A corrupt leaf must not hide a usable ancestor.
@@ -327,6 +346,26 @@ class Snapshots:
             layer = attention_layer(state)
             if layer in self.origins:
                 self.origins[layer] = tuple(p for p in self.origins[layer] if p.end <= matched)
+
+    def write_root(self, scope, ids, n, end, state, stats):
+        """Only split a cold segmented prefill if both snapshots can fit.
+
+        Capture the recurrent tensors while they still match the schema.
+        The later write adds just the KV delta and its own full recurrent state.
+        """
+        if not self.interval or n < MIN_DISK_GAIN or end - n < self.interval:
+            return
+        slope = sum(c.nbytes // capacity(c) for c in state if hasattr(c, "offset"))
+        fixed = sum(x.nbytes for _, buf, _, _ in save_linear(state) for x in buf if x is not None)
+        if self.limit < end * slope + 2 * (fixed + 65536):
+            return
+        vm = read_vm()
+        if not vm or vm.pressure != 1 or vm.reclaimable < 1536 + (n * slope + fixed) // MIB:
+            stats["disk_skips"] = stats.get("disk_skips", 0) + 1
+            return
+        self.write(scope, ids, [], n, state, stats)
+        if stats.get("disk_rows") == n:
+            stats["disk_root_saved"] = n
 
     def write(self, scope, ids, anchors, n, state, stats):
         if n < 512 or n >= len(ids):
@@ -392,6 +431,10 @@ class Snapshots:
                         page = Page.read(final)
                         self.verified[page.uid] = self._stamp(page)
                         self.origins[layer] = (*chain, page)
-                    stats.update(disk_saved=round(size / MIB, 2), disk_rows=n - start, disk_base=start)
+                    stats.update(
+                        disk_saved=round(stats.get("disk_saved", 0) + size / MIB, 2),
+                        disk_rows=n - start,
+                        disk_base=start,
+                    )
             finally:
                 tmp.unlink(missing_ok=True)

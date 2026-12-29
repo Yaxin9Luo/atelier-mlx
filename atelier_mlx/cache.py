@@ -107,6 +107,7 @@ class Checkpoints:
         self.marks = {}
         self.boundary = None
         self.anchor = None
+        self.root = None
         self.parking = None
         self.prompt_end = 0
         self.pin = None
@@ -117,9 +118,26 @@ class Checkpoints:
         if state_position(self.state) != n:
             raise ValueError("checkpoint offset mismatch")
         self.marks[n] = save_linear(self.state)
+        self._prune()
+
+    def protect(self, anchor=None, root=None):
+        """Keep a long system/tool prefix across both kinds of compaction.
+
+        A text-only turn can spend the slot otherwise reserved for a picture
+        boundary on the shared root. Never allocate both kinds of pin.
+        """
+        self.anchor = anchor or None
+        self.root = (
+            root
+            if self.extra >= 2 and root and anchor and root < anchor and not self.images and not self.pin
+            else None
+        )
+        self._prune()
+
+    def _prune(self):
         # Keep the original suffix boundary for edits and the final prefill
         # checkpoint for exact retries, even when a long decode adds marks.
-        if len(self.marks) > self.extra + 2:
+        while len(self.marks) > self.extra + 2 + int(self.root in self.marks):
             protected = {self.boundary}
             if self.extra:
                 protected.add(self.prompt_end - 1)
@@ -127,9 +145,10 @@ class Checkpoints:
                 protected.add(self.anchor)
                 # If the whole retry would exceed the idle budget, retain
                 # the deepest natural boundary we can actually park. Prefer
-                # it to the 128-token tail when all four slots are occupied.
+                # it to the 128-token tail when the regular slots are full.
                 if self.parking:
                     protected = {self.prompt_end - 1, self.parking, self.anchor or self.boundary}
+                protected.add(self.root)
             del self.marks[min(k for k in self.marks if k not in protected)]
 
     def _point(self, limit):
@@ -192,6 +211,11 @@ class Checkpoints:
             self.boundary = n or None
         self.prompt_end = len(ids)
         self.parking = None
+        # Release an old text-only reservation on the transition to vision.
+        # Keep the selected cursor even if another mark has to be evicted.
+        if images:
+            self.root = None
+            self._prune()
         self.ids = list(ids)
         self.images = list(images)
         self.state = state
@@ -241,7 +265,8 @@ class Checkpoints:
         self.ids = ids[:pos]
         self.prompt_end = pos + 1
         self.boundary = pos
-        self.anchor = self.parking = None
+        self.protect()
+        self.parking = None
         return pos
 
     def close(self, generated, *, lookahead=2):

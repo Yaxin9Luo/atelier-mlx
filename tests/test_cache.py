@@ -121,6 +121,45 @@ class BoundaryTests(TestCase):
         same = self.bank.begin(self.owner, self.ids, [], blank)
         self.assertEqual(same.n, len(self.ids) - 1)
 
+    def dual(self):
+        state = self.bank.begin(self.owner, self.ids, [], blank).cache
+        self.bank.protect(6, 2)
+        self.bank.boundary = 8
+        for n in (2, 4, 6, 8, 13, 14, 15, 19, 22):
+            advance(state, n)
+            self.bank._mark(n)
+        self.bank.close([90] * 8)
+        self.assertEqual(sorted(self.bank.marks), [2, 6, 8, 13, 22])
+        self.assertEqual(self.bank.bytes(), 4 + 3 * 5)
+
+    def test_root_and_tool_survive_until_the_client_changes_history(self):
+        self.dual()
+        for k in (13, 8, 6, 2):
+            self.assertEqual(self.bank.usable(self.ids[:k] + [99], []), k)
+        ret = self.bank.begin(self.owner, self.ids[:2] + [99], [], blank)
+        self.assertEqual(ret.n, 2)
+        self.assertEqual(ret.cache[1].cache[0].position, 2)
+        self.bank.protect()
+        self.assertEqual(list(self.bank.marks), [2])
+
+    def test_picture_replaces_secondary_text_pin_and_cut_cannot_leak(self):
+        self.dual()
+        self.bank.begin(self.owner, self.ids + [90, 90, 99], [(16, b"photo")], blank)
+        self.bank.protect(6, 2)
+        self.assertIsNone(self.bank.root)
+        self.assertIsNotNone(self.bank.pin)
+        self.assertLessEqual(len(self.bank.marks), 4)
+        self.bank.clear()
+        self.assertEqual(self.bank.bytes(), 0)
+
+    def test_leaving_dual_mode_keeps_exact_retry(self):
+        self.dual()
+        same = self.bank.begin(self.owner, self.ids, [], blank)
+        self.bank.protect(2)
+        self.assertEqual(same.n, 13)
+        self.assertLessEqual(len(self.bank.marks), 4)
+        self.assertIsNone(self.bank.root)
+
     def test_long_decode_and_exact_retries_preserve_suffix_boundary(self):
         owner, bank = self.owner, self.bank
         state = bank.begin(owner, self.ids, [], blank).cache
