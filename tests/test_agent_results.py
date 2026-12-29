@@ -96,6 +96,13 @@ class AgentResultsTests(TestCase):
             self.assertEqual([layout[f"1/{restart}/{one}/0"]["completed"] for one in (0, 1)], [2, 2])
         self.assertEqual(layout["1/1/1/1"]["followups"], 1)
         self.assertEqual(layout["1/1/1/1"]["completed"], 2)
+        shape = a["shape4"]
+        self.assertEqual(shape["controls"], 44)
+        self.assertEqual(shape["replay512"]["shorten"], 369)
+        self.assertEqual(shape["edits"]["stock"]["outcomes"], ["pass", "shape", "shape"])
+        self.assertEqual(shape["edits"]["stock"]["common"], 131)
+        for step, action in (("128", "limit"), ("256", "shape"), ("512", "shape")):
+            self.assertEqual(shape["edits"][step]["outcomes"], [action] * 3)
         self.assertEqual(a["edits"]["qwen27"]["prepend"], [75.604, 3.943, 14, 89975])
         self.assertEqual(a["edits"]["qwen4"]["replace"][-2:], [45001, 84153])
 

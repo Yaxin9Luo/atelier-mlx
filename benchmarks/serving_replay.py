@@ -241,6 +241,99 @@ def file_edits(root):
     return results
 
 
+def shape_sensitivity(root):
+    evidence = table("align4", "aligned step mode", root)
+    require(len(evidence) == 14, "Missing edit controls")
+    edits = {}
+    for enabled, size in ((0, 512), (1, 128), (1, 256), (1, 512)):
+        modes = ["first", "after_other", "cold_second"]
+        if not enabled:
+            modes.extend(("fresh_split", "fresh_whole"))
+        cases = [evidence[enabled, size, key] for key in modes]
+        first, warm, cold = cases[:3]
+        for r in cases:
+            require(
+                r["same_prompt"] == 1
+                and (r["first_input"], r["first_out"], r["input"]) == (420, 42, 601),
+                "Unmatched prompt",
+            )
+            require(
+                (r["split"], r["prefix_diffs"], r["tensors"]) == (408, 0, 72)
+                and r["eq_embedding"] == r["eq_norm"] == 1
+                and r["eq_q"] == r["eq_k"] == r["eq_v"] == 0,
+                "Uncontrolled projection comparison",
+            )
+            require(0 < r["common_output"] <= min(first["output"], r["output"]), "Invalid output length")
+            if r["same_tokens"]:
+                require(
+                    r["common_output"] == r["output"] == first["output"]
+                    and r["action"] == first["action"],
+                    "Invalid identical output",
+                )
+        require(first["first_used"] == cold["first_used"] == cold["reused"] == 0, "Invalid empty state")
+        if enabled:
+            require(
+                all(r["same_tokens"] == 1 and not r["suffix_diffs"] for r in cases), "Aligned mismatch"
+            )
+            require(
+                warm["first_used"] == 408 // size * size
+                and first["reused"] == warm["reused"] == 419 // size * size,
+                "Misaligned reuse",
+            )
+        else:
+            for other, rebuilt in ((first, cases[4]), (warm, cases[3])):
+                for k in (
+                    "first_used",
+                    "reused",
+                    "suffix_diffs",
+                    "action",
+                    "same_tokens",
+                    "common_output",
+                    "output",
+                ):
+                    require(other[k] == rebuilt[k], "Reconstruction differs")
+            require(warm["first_used"] == 408 and warm["suffix_diffs"] == 72, "Missing tail drift")
+        edits[str(size) if enabled else "stock"] = dict(
+            outcomes=[x["action"] for x in cases[:3]],
+            common=warm["common_output"],
+            warm_reuse=[warm["first_used"], warm["reused"]],
+            matches=sum_field(cases, "same_tokens"),
+        )
+    data = table("paths4", "bits step mode", root)
+    require(len(data) == 44, "Missing replay controls")
+    phases = "retry branch different_scope extend edited shorten resume_prefill resume_decode write_child restore disk_isolation".split()
+    replay = {}
+    for bits, size in ((16, 512), (8, 512), (4, 512), (8, 128)):
+        for phase in phases:
+            row = data[bits, size, phase]
+            pos = row["positions"]
+            used = row["reused"]
+            require(
+                pos == row["input"] - 1 == 2421 and row["tensors"] == (72 if bits == 16 else 216),
+                "Missing inputs or KV",
+            )
+            require(
+                row["diffs"] == 0 and row["same_tokens"] == 1 and row["output"] == 2, "Unstable replay"
+            )
+            require(0 <= row["replay"] < size, "Invalid chunk remainder")
+            if phase in ("different_scope", "disk_isolation"):
+                require(not used and not row["disk"], "Leaked scope")
+            elif phase in ("retry", "branch", "resume_decode"):
+                require(
+                    used == pos and bool(row["hot"]) == (phase == "branch"), "Failed retry or return"
+                )
+            else:
+                require(0 < used < pos and used % size == 0, "Invalid prefill boundary")
+            if phase == "restore":
+                require(
+                    used == row["disk"] == pos // size * size and row["parts"] == 2,
+                    "Incomplete disk proof",
+                )
+            if bits == 16:
+                replay[phase] = row["replay"]
+    return dict(edits=edits, controls=len(data), replay512=replay)
+
+
 def analyze(root=EVIDENCE):
     return dict(
         windows=cost_windows(root),
@@ -250,6 +343,7 @@ def analyze(root=EVIDENCE):
         ops4=operations("4", root),
         phases4=phases(root),
         layouts4=layouts(root),
+        shape4=shape_sensitivity(root),
         edits=file_edits(root),
     )
 

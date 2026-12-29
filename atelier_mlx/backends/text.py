@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from ..cache import attention_format, common, state_position
 from ..config import MIB
-from ..resident import Prompt, grow_text, seal, shrink
+from ..resident import Prompt, aligned_boundary, grow_text, seal, shrink
 from .lookup import enabled
 
 
@@ -21,13 +21,14 @@ class Text:
     def reset(self):
         self.state = None
         self.history = []
+        self.prefill = None
 
     close = reset
 
     def prompt(self):
         if not self.state or not self.history:
             return None
-        return Prompt(self.history, self.state, sum(c.nbytes for c in self.state))
+        return Prompt(self.history, self.state, sum(c.nbytes for c in self.state), prefill=self.prefill)
 
     def interrupt(self, ids):
         if not self.state:
@@ -49,7 +50,7 @@ class Text:
         if entry is None:
             self.reset()
         else:
-            self.state, self.history = entry.payload, entry.ids
+            self.state, self.history, self.prefill = entry.payload, entry.ids, entry.prefill
 
     def expand(self, ids, images):
         if images:
@@ -66,17 +67,32 @@ class Text:
             return attention_format(make_prompt_cache(self.model), policy.kv_bits, policy.kv_group)
 
         n = common(self.history, ids)
+        matched = n
+        chunk = policy.chunk(len(ids))
+        scope = turn.scope
+        boundary = (len(ids) - 1, chunk)
+        if policy.aligned_prefill:
+            n = aligned_boundary(n, self.prefill, boundary)
+            scope = f"aligned/{chunk}/{scope}"
+            stats["aligned_replay"] = min(matched, len(ids) - 1) - n
+            self.prefill = boundary
+        else:
+            self.prefill = None
         if self.disk:
             live = min(n, len(ids) - 1) if self.state is not None else None
-            recovered = self.disk.load(
-                turn.scope, ids, [], create, stats, resident=live, source=self.state
-            )
+            recovered = self.disk.load(scope, ids, [], create, stats, resident=live, source=self.state)
             if recovered:
                 n, self.state = recovered
                 self.history = ids[:n]
+                if policy.aligned_prefill:
+                    if n % chunk:
+                        raise ValueError("Misaligned disk cache")
+                    stats["aligned_replay"] = max(0, min(matched, len(ids) - 1) - n)
         used = min(n, len(ids) - 1)
         if self.state is None or not used:
             reason = "cold" if not self.history else "no_match"
+            if stats.get("aligned_replay"):
+                reason = "aligned_restart"
             self.state = create()
             used = 0
         else:
@@ -92,11 +108,10 @@ class Text:
                 stats["reclaimed_mib"] = round(freed / MIB, 2)
         if self.disk:
             self.disk.rewind(self.state, used)
-        chunk = policy.chunk(len(ids))
         stats.update(
             input=len(ids),
             reused=used,
-            common=n,
+            common=max(matched, n) if policy.aligned_prefill else n,
             cache="restore" if stats.get("disk_hits") else reason,
             step=chunk,
             block=1,
@@ -119,7 +134,9 @@ class Text:
                 # A changed message often replaces the template's trailing
                 # assistant opener. Keep that tail out of a durable parent.
                 end = len(ids) - 128 if self.disk.interval else used + done
-                self.disk.write(turn.scope, ids, [], end, self.state, stats)
+                if policy.aligned_prefill:
+                    end = (used + done) // chunk * chunk
+                self.disk.write(scope, ids, [], end, self.state, stats)
 
         sampler = make_sampler(temp=turn.temp, top_p=turn.top_p)
         use_lookup = enabled(turn, policy)

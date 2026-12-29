@@ -349,8 +349,11 @@ class Policy:
     resume_input: bool = False
     grouped_kv: bool = False
     kv_group: int = 64
+    aligned_prefill: bool = False
 
     def __post_init__(self):
+        if type(self.aligned_prefill) is not bool:
+            raise ValueError("Invalid prefill alignment")
         if type(self.grouped_kv) is not bool or (self.grouped_kv and self.kv_bits not in (4, 8)):
             raise ValueError("--grouped-kv requires --kv-bits 4 or 8")
         if type(self.resume_input) is not bool:
@@ -402,6 +405,8 @@ class Policy:
             data.pop("resume_input")
         if not self.grouped_kv:
             data.pop("grouped_kv")
+        if not self.aligned_prefill:
+            data.pop("aligned_prefill")
         return data
 
 

@@ -17,6 +17,22 @@ ENTRY_OVERHEAD = 65536
 TOKEN_OVERHEAD = 40
 
 
+def aligned_boundary(matched, previous, current):
+    """Only reuse rows the cold pass would have produced in the same shape.
+
+    previous and current describe prefill (length, step), excluding the
+    token handled by the autoregressive loop. Decoded rows are never a
+    prefill segment. A fork may have less state than its original prompt.
+    """
+    n, step = current
+    if not previous or previous[1] != step:
+        return 0
+    if previous == current and matched >= n:
+        return n
+    end = min(matched, previous[0], n)
+    return end - end % step
+
+
 def parking_limit(state, budget):
     """How many whole pages and one actual recurrent snapshot fit while idle?"""
     if budget <= ENTRY_OVERHEAD:
@@ -56,15 +72,20 @@ class Prompt:
     size: int
     marks: tuple | None = None
     parked_at: float = 0
+    # Length of the original full prompt prefill (excludes the last input
+    # token), and its chunk size. Cropping never creates a new partial chunk.
+    prefill: tuple[int, int] | None = None
 
     @property
     def charge(self):
         # Budget tensor payload, the ID list, and an allowance for Python objects.
         return self.size + TOKEN_OVERHEAD * len(self.ids) + ENTRY_OVERHEAD
 
-    def usable(self, overlap, total):
+    def usable(self, overlap, total, aligned=None):
         limit = min(overlap, total - 1)
         if self.marks is None:
+            if aligned is not None:
+                return aligned_boundary(limit, self.prefill, (total - 1, aligned))
             return limit
         return max((n for n in self.marks if n <= limit), default=0)
 
@@ -98,7 +119,7 @@ class Prompt:
             state.append(layer)
         ids = self.ids[:n]
         if not bank:
-            return Prompt(ids, state, sum(c.nbytes for c in state))
+            return Prompt(ids, state, sum(c.nbytes for c in state), prefill=self.prefill)
         split = Checkpoints(bank.owner, bank.extra, bank.spacing)
         split.ids, split.state = ids, state
         split.marks = {n: bank.marks[n]}
@@ -185,7 +206,7 @@ class Prompt:
         for layer in state:
             layer.trim(layer.offset - n)
         shrink(state, n, force=True)
-        return Prompt(self.ids[:n], state, sum(c.nbytes for c in state))
+        return Prompt(self.ids[:n], state, sum(c.nbytes for c in state), prefill=self.prefill)
 
     def layout(self):
         bank = self.payload if isinstance(self.payload, Checkpoints) else None
@@ -290,7 +311,7 @@ class Branches:
         if saved and stats is not None:
             stats["idle_trim_mib"] = round(saved / MIB, 2)
 
-    def switch(self, backend, previous, turn, ids, stats):
+    def switch(self, backend, previous, turn, ids, stats, *, aligned=None):
         """Activate only a verifiable match in this scope. An ordinary continuation
         keeps its active cache. Preserve unrelated forks without deep-copying KV.
         """
@@ -299,14 +320,14 @@ class Branches:
             return
         current = backend.prompt()
         overlap = common(current.ids, ids) if same and current else 0
-        best = current.usable(overlap, len(ids)) if same and current else 0
+        best = current.usable(overlap, len(ids), aligned) if same and current else 0
         found = None
         if not turn.images:
             for i in range(len(self.idle) - 1, -1, -1):
                 scope, entry = self.idle[i]
                 if scope != turn.scope:
                     continue
-                count = entry.usable(common(entry.ids, ids), len(ids))
+                count = entry.usable(common(entry.ids, ids), len(ids), aligned)
                 if count > best:
                     best, found = count, i
         # Short shared template openers are unlikely to belong to the same

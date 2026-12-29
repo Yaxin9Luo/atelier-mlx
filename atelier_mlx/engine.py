@@ -32,6 +32,8 @@ class Engine:
     retained_input = 0
 
     def __init__(self, spec, policy):
+        if policy.aligned_prefill and spec.vision:
+            raise ValueError("Full-attention text model required for aligned prefill")
         self.guard = WorkerGuard(spec)
         os.environ.update(
             HF_HUB_OFFLINE="1",
@@ -204,7 +206,12 @@ class Engine:
                     stats["root_anchor"] = fork
             if self.policy.hot_mib:
                 self.branches.switch(
-                    self.backend, self.scope, turn, ids, stats if stats is not None else {}
+                    self.backend,
+                    self.scope,
+                    turn,
+                    ids,
+                    stats if stats is not None else {},
+                    aligned=self.policy.chunk(n) if self.policy.aligned_prefill else None,
                 )
             elif self.scope != turn.scope:
                 self.backend.reset()

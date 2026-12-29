@@ -25,6 +25,7 @@ step block images image_hits image_runs calls tool_results accepted proposed
 peak_mib active_mib prefill_done status tools disk_hits disk_mib disk_saved disk_errors disk_s
 requested_output headroom context_full excerpts compacted compact_round saved_tokens elided_bytes
 cut_prefix cut_suffix cut_deferred indexed_excerpts
+aligned_replay
 cache_mib idle_mib idle_branches evictions hot_hit reclaimed_mib tool_anchor root_anchor pinned_root fork_prefix
 kv_mib recurrent_mib kv_capacity checkpoints park_saved_mib parked_prefix output_limit tool_rejected
 pressure_step pressure_trim disk_parts disk_rows disk_base disk_skips disk_delta disk_root_saved disk_root_hit
@@ -35,7 +36,7 @@ lookup_rounds lookup_proposed lookup_accepted retained_input
 )
 ENUMS = {
     "phase": {"queued", "prepare", "prefill", "decode", "done", "error", "cancelled"},
-    "cache": {"cold", "append", "rewind", "no_match", "restore"},
+    "cache": {"cold", "append", "rewind", "no_match", "restore", "aligned_restart"},
     "route": PATHS,
     "scenario": {"cold", "repeat", "suffix", "control"},
     "mode": {"off", "low", "medium", "xhigh"},

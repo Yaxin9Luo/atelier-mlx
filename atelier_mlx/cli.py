@@ -115,6 +115,11 @@ def parser():
     launch.add_argument("--open", action="store_true", help="open dashboard in the default browser")
     launch.add_argument("--prefill", type=int)
     launch.add_argument(
+        "--aligned-prefill",
+        action="store_true",
+        help="Reuse only complete prefill chunks or exact retries on text models. Reduces shape changes at an extra input cost.",
+    )
+    launch.add_argument(
         "--resume-input",
         action="store_true",
         help="on disconnect keep only a verified text input prefix in RAM (off by default)",
@@ -547,6 +552,11 @@ def execute(a):
                     "Context admission limits are unchanged.",
                     flush=True,
                 )
+            if a.aligned_prefill:
+                if spec.vision:
+                    raise ValueError("--aligned-prefill is currently for full-attention text models")
+                plan = replace(plan, aligned_prefill=True)
+                print("Aligned prefill selected. Short edits can recompute an extra chunk.", flush=True)
             if a.grouped_kv:
                 plan = replace(plan, grouped_kv=True)
                 print(

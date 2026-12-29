@@ -79,6 +79,52 @@ Use `--context 4096 --max-output 768 --compact-tools` on the 4B server. Run each
 python -m scripts.check_long_agent --max-tokens 768 --focused --verify-reads --single-request
 ```
 
+## Same prompt, different patch
+
+Qwen3-4B, 4-bit weights, native KV, greedy decoding. A release edit starts with
+420 input tokens. All runs ask to read the same two files in the same 42
+generated tokens, then receive **identical 601-token inputs**. We compare the
+proposed patch to the file contract and hidden checks. The cold control clears
+all model state immediately before the 601-token request. No automated repair
+or second sampling is used. [Per-run evidence](agent/align4.csv).
+
+| Reuse policy | Started empty | After another file | Cold second request | Positions reused after another file, first / second |
+| --- | --- | --- | --- | ---: |
+| Default, 512 | Pass | Shape violation | Shape violation | 408 / 419 |
+| Aligned, 512 | Shape violation | Shape violation | Shape violation | 0 / 0 |
+| Aligned, 256 | Shape violation | Shape violation | Shape violation | 256 / 256 |
+| Aligned, 128 | Output limit | Output limit | Output limit | 384 / 384 |
+
+The first two default patches share their first 131 tokens. The preceding
+420-token request has identical K/V values over the shared first 408 rows in
+all 72 tensors. All 72 differ over the next 11. A fresh state split at 408
+reproduces the failure. Rebuilding the 419 rows together reproduces the pass.
+Comparing the final 11 rows before any attention lookup, embeddings and the
+first normalized inputs are identical, but all three Q/K/V projections already
+differ. This locates a source of numerical sensitivity. It does not isolate
+the cause of every lost edit.
+
+The optional flag controls this source of variation. It can cost substantial
+prefill work and gives no task success guarantee. In a separate
+[cache exercise](agent/paths4.csv), all 44 replay paths matched their own
+cold references at every **2,421** prefill positions and both output tokens.
+There were 11 paths each at 512 with native, 8-bit and 4-bit KV, and at 128
+with 8-bit KV. The checks include RAM return, isolation, an edit, cancellation
+in each phase and a two-part SSD recovery. Precision is held fixed within
+each comparison. At 512, editing a row repeated 16 shared positions and
+shortening the log repeated 369. Exact retries repeated none.
+
+```sh
+python -m scripts.check_alignment qwen4
+for step in 128 256 512; do
+  python -m scripts.check_alignment qwen4 --aligned "$step"
+done
+for bits in 16 8 4; do
+  python -m scripts.check_alignment qwen4 --aligned 512 --sweep --kv-bits "$bits"
+done
+python -m scripts.check_alignment qwen4 --aligned 128 --sweep --kv-bits 8
+```
+
 ## Edits inside one file
 
 CPU only. We put a 3,000-row synthetic code manifest in a single message. The control caches at message boundaries. The new path checks the exact tokenizer configuration, splits large messages at isolated newlines, caches lexical blocks and indexes intact messages. Six interleaved repetitions per input. Elapsed is the median for rendering, tokenization and commit in milliseconds. All token IDs matched the original full-template path, including 128 randomized boundary tests per tokenizer. The fixtures exceed typical serving windows and were never submitted to a model.

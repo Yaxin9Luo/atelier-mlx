@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 from atelier_mlx.cache import Checkpoints
 from atelier_mlx.config import MIB, policy
-from atelier_mlx.resident import Branches, Prompt, parking_limit
+from atelier_mlx.resident import Branches, Prompt, aligned_boundary, parking_limit
 
 from .support import HYBRID, MAC, TEXT
 
@@ -30,6 +30,41 @@ def entry(tag, num=320, kib=384, marks=None):
 
 
 class BranchTests(unittest.TestCase):
+    def test_aligned_reuse_only_counts_cold_prefill_rows(self):
+        # An edit inside a chunk cannot reuse its leading rows. The old
+        # assistant output must never be mistaken for prefill on an append.
+        self.assertEqual(aligned_boundary(408, (419, 128), (419, 128)), 384)
+        self.assertEqual(aligned_boundary(419, (419, 128), (419, 128)), 419)
+        self.assertEqual(aligned_boundary(608, (419, 128), (700, 128)), 384)
+        self.assertEqual(aligned_boundary(300, (419, 128), (300, 128)), 256)
+        self.assertEqual(aligned_boundary(419, (419, 128), (419, 256)), 0)
+        self.assertEqual(aligned_boundary(419, None, (419, 128)), 0)
+        self.assertEqual(aligned_boundary(408, (419, 512), (419, 512)), 0)
+        for n in range(1, 210, 3):
+            for k in range(1, 230, 5):
+                got = aligned_boundary(min(n + 15, k), (n, 32), (k, 32))
+                self.assertLessEqual(got, min(n, k))
+                self.assertTrue(got % 32 == 0 or (got == n == k))
+        plain = policy(TEXT, MAC)
+        self.assertNotIn("aligned_prefill", plain.public())
+        self.assertTrue(replace(plain, aligned_prefill=True).public()["aligned_prefill"])
+        with self.assertRaises(ValueError):
+            replace(plain, aligned_prefill=1)
+
+    def test_aligned_branch_selection_prefers_applicable_cache(self):
+        b = Backend()
+        pool = Branches(4)
+        stored = entry(7, 400)
+        stored.prefill = (399, 128)
+        pool.park("p", stored)
+        b.active = entry(7, 400)
+        b.active.prefill = (255, 128)
+        stats = {}
+        pool.switch(b, "p", turn("p"), [7] * 400, stats, aligned=128)
+        self.assertIs(b.active, stored)
+        self.assertTrue(stats["hot_hit"])
+        self.assertEqual(b.active.usable(400, 400, 128), 399)
+
     def test_large_fork_previews_the_exact_affordable_boundary(self):
         # An active hybrid branch can be much larger than the idle cap.
         bank = Checkpoints("owner")

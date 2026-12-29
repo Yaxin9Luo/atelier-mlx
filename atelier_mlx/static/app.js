@@ -36,7 +36,7 @@
     const a = vs.filter(Number.isFinite).sort((a, b) => a - b);
     return a.length ? (a[(a.length - 1) >> 1] + a[a.length >> 1]) / 2 : null;
   };
-  const nameOf = { cold: "冷前缀", append: "续接", rewind: "回退", no_match: "重算", restore: "磁盘恢复" };
+  const nameOf = { cold: "冷前缀", append: "续接", rewind: "回退", no_match: "重算", restore: "磁盘恢复", aligned_restart: "分块重算" };
   const stages = {
     done: "完成",
     prepare: "准备中",
@@ -288,6 +288,7 @@
       ["会话总窗口", number(p.context) + " token"],
       ["单轮最大输出", number(p.output) + " token"],
       ["预填充分块上限", number(p.prefill)],
+      ...(p.aligned_prefill ? [["前缀复用边界", "整块或原长重试"]] : []),
       [bytes ? "当前精度每个位置的 KV" : "原生精度每个位置的 KV", fmt((bytes || m.kv_bytes) / 1024, " KiB", 1)],
       ["本地磁盘缓存", data.info.ssd_mib ? number(data.info.ssd_mib) + " MiB" : "关闭"],
       ["闲置分支预算", p.hot_mib ? number(p.hot_mib) + " MiB" : "关闭"],
@@ -387,6 +388,7 @@
       if (r.disk_skips) stats.push(["内存保护跳过恢复", number(r.disk_skips) + " 次"]);
       if (r.disk_root_saved) stats.push(["SSD 共享前缀写入", number(r.disk_root_saved)]);
       if (r.disk_root_hit) stats.push(["SSD 共享前缀恢复", number(r.disk_root_hit)]);
+      if (r.aligned_replay != null) stats.push(["分块对齐重算", number(r.aligned_replay) + " token"]);
       if (r.disk_rows) stats.push(["SSD 末段 KV 行 · 继承位置", number(r.disk_rows) + " · " + number(r.disk_base)]);
       if (r.fork_prefix) stats.push(["分支共享位置", number(r.fork_prefix) + " token"]);
       if (r.pressure_trim) stats.push(["请求中内存退让", r.pressure_step ? "后续分块上限 " + number(r.pressure_step) : "已释放可回收缓存"]);

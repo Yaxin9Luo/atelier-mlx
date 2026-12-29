@@ -25,6 +25,7 @@ def run():
             compacted=1,
             excerpts=2,
             indexed_excerpts=1,
+            aligned_replay=49,
             saved_tokens=600,
             tool_anchor=180,
             cache_mib=622.5,
@@ -126,6 +127,7 @@ def run():
             page.locator(".mem-flow").first.click()
             assert "工具快照目标" in page.locator("#detail").inner_text()
             assert "免读快照" in page.locator("#detail").inner_text()
+            assert "分块对齐重算" in page.locator("#detail").inner_text()
             assert "107.9 MiB" in page.locator("#detail").inner_text()
             assert "沿用摘录位置" in page.locator("#detail").inner_text()
             page.locator("[data-screen=history]").click()
