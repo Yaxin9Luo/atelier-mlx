@@ -49,7 +49,35 @@ class FileReceipts(HomeTest):
         for text in (out.getvalue(), err.getvalue()):
             self.assertNotIn("Private test description", text)
             self.assertNotIn("private implementation", text)
+        if action == "brief":
+            return out.getvalue()
         return json.loads(out.getvalue()) if out.getvalue() else None
+
+    def test_brief_focus_limits_output_without_weakening_revalidation(self):
+        self.command("save", *self.inputs)
+        (manifest,) = (self.folder / "handoffs").glob("*.json")
+        original = manifest.read_bytes()
+        focus = ("--inspect", "src/fee.py")
+        note = self.command("brief", *focus, *focus)
+        self.assertIn("First read TASK.md", note)
+        stats = json.loads(note.splitlines()[-1])
+        self.assertEqual(stats["read_before_editing"], ["TASK.md", "src/fee.py"])
+        self.assertEqual(stats["tests"], {"basic": "pass", "lint": "fail"})
+        self.assertEqual(stats["other_files_omitted"], 1)
+        self.assertNotIn("tests.py", note)
+        self.assertNotIn(str(self.root), note)
+        self.assertIn("tests.py", self.command("brief"))
+        self.assertEqual(self.command("brief", "--inspect", "unknown.py", ok=False), "")
+        self.assertEqual(self.command("brief", "--inspect", "../up", ok=False), "")
+        self.assertEqual(self.command("brief", session="other", ok=False), "")
+        # Even a file excluded from the displayed set must invalidate the note.
+        test = self.root / "tests.py"
+        test.write_text("new tests")
+        self.assertEqual(self.command("brief", *focus, ok=False), "")
+        test.unlink()
+        test.symlink_to(self.code)
+        self.assertEqual(self.command("brief", *focus, ok=False), "")
+        self.assertEqual(manifest.read_bytes(), original)
 
     def test_hash_and_revalidate_across_multiple_resumes(self):
         saved = self.command("save", *self.inputs)

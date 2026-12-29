@@ -85,6 +85,19 @@ For example, the opening request can name `replica_port`. A later assignment to 
 
 If the user names a line later, `--compact-tools --follow-lines` can bring up to two citations such as `pkg/model.py:37` back into the earlier Read receipt. This requires the full result in the client history and may trigger a long prefill. Add `--warm-lines` only when a small, sparse source file is likely to come up again. The server can retain up to two short lines before a question arrives. It uses ordinary citation selection for explicit requests. A missed guess may cost more. Check the current file before editing. [Paired costs and full-file counterexample](../benchmarks/memory.md#anticipating-a-later-file-citation).
 
+### Pick up after a reset
+
+Keep the task and its active constraints in a file the client can reopen. From the checkout, point these commands at a project with the named files. Supply only test results you actually observed.
+
+```sh
+./atelier handoff save --root ./work --session order-fix --task TASK.md \
+  --edited src/fee.py --watch tests/test_fee.py --watch pyproject.toml --failed unit
+./atelier handoff brief --root ./work --session order-fix --task TASK.md \
+  --inspect src/fee.py --inspect tests/test_fee.py
+```
+
+Review the note and give it to a fresh client in that project along with the next request. It lists paths and reported test labels. It contains no source, terminal output or generated summary. Every tracked file is verified, even one omitted from the note. On any change, `brief` exits with no note. Run `handoff check` with the same root, session and task, inspect changes and repeat affected checks. The service never submits the note. Files outside the manifest and changes in the test environment are invisible to the check.
+
 ## Measure
 
 In the request chart choose **新算**. The dashed line is the effective input length. The solid line subtracts the matching positions actually reused. Gaps include failed requests and missing cache counters. A context replacement can shrink the first line and raise the second. Check latency and the task outcome separately.

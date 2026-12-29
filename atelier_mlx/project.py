@@ -23,8 +23,9 @@ def register(parser):
     commands = parser.add_subparsers(dest="action", required=True)
     save = commands.add_parser("save", help="Snapshot an explicit list of project inputs")
     show = commands.add_parser("check", help="Verify watched files before resuming")
+    brief = commands.add_parser("brief", help="Verify all inputs and print a local continuation note")
     forget = commands.add_parser("forget", help="Delete this checkpoint only")
-    for p in (save, show, forget):
+    for p in (save, show, brief, forget):
         p.add_argument("--root", type=Path, default=Path("."), help="project folder")
         p.add_argument("--session", required=True, help="short project or task label")
         p.add_argument("--task", required=True, help="relative path to an existing task document")
@@ -36,6 +37,12 @@ def register(parser):
     ):
         save.add_argument("--" + flag, action="append", default=[], help=desc + ", repeatable")
     save.add_argument("--replace", action="store_true", help="replace the entire previous manifest")
+    brief.add_argument(
+        "--inspect",
+        action="append",
+        default=[],
+        help="Focus on this watched path, repeatable. All watched files are still verified.",
+    )
     forget.add_argument("--yes", action="store_true", help="confirm removal of this manifest")
 
 
@@ -88,7 +95,19 @@ def _save(args, folder, root_fd, work, exists):
     return dict(saved=True, watched=len(inputs), reported_checks=len(work.checks))
 
 
-def _check(folder, project, task, root_fd):
+def continuation(work, task, inspect=()):
+    """Render only validated identifiers. Caller verifies every tracked input first."""
+    if work.pending or task not in work.files:
+        raise ValueError("Verify all project inputs before resuming")
+    paths = [task, *inspect] if inspect else [task, *sorted(work.files)]
+    return (
+        f"First read {reference(task)} for the task and its constraints. "
+        "Reopen the listed files before editing. Reported checks are prior observations, "
+        "not fresh test runs. Verify the result after any changes.\n" + work.summary(inspect=paths)
+    )
+
+
+def _check(folder, project, task, root_fd, *, inspect=None):
     work = Handoff.restore(folder, project, task)
     if task not in work.files:
         raise ValueError("Task document missing from checkpoint")
@@ -104,6 +123,10 @@ def _check(folder, project, task, root_fd):
             drift.append(name)
     # The on-disk manifest is a record of the prior observation. Never refresh
     # it just because somebody inspected it in a different working tree.
+    if inspect is not None:
+        if drift or work.pending:
+            raise ValueError("Project inputs changed or became unavailable. Run handoff check first")
+        return continuation(work, task, inspect)
     return dict(
         inputs_match=not drift and not work.pending,
         task=task,
@@ -136,11 +159,16 @@ def run(args):
             result = _save(args, folder, root_fd, work, path.exists())
         elif args.action == "check":
             result = _check(folder, project, task, root_fd)
+        elif args.action == "brief":
+            result = _check(folder, project, task, root_fd, inspect=args.inspect)
         elif args.action == "forget" and args.yes:
             path.unlink()
             result = dict(forgotten=True)
         else:
             raise ValueError("Use --yes to forget a checkpoint")
+    if args.action == "brief":
+        print(result)
+        return
     print(json.dumps(result, indent=2, sort_keys=True))
     if result.get("inputs_match") is False:
         raise ValueError("Re-read changed inputs and rerun checks before relying on the old results")
