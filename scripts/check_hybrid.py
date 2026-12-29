@@ -152,6 +152,38 @@ def exercise(path):
         return tokens, row
 
     seq = [(i % 127) + 10 for i in range(720)]
+
+    def draft_is_empty():
+        head = backend.draft
+        assert head._seed_hidden is None and head._seed_token is None
+        assert not head.accept_lens and not head.draft_lens
+        assert all(not c.offset and not c.nbytes for c in head._cache)
+
+    _, multi = window(seq, 3, cap=20)
+    assert multi["proposed"] > 0
+    draft_is_empty()
+    _, first_only = window(seq, 3, cap=1)
+    assert first_only["proposed"] == first_only["accepted"] == 0
+    draft_is_empty()
+    turn = SimpleNamespace(images=[], temp=0, seed=77, top_p=1, cap=32, scope="fixture")
+    partial = backend.generate(seq, [], turn, Policy(2048, 32, 128, 3, 3), {}, lambda **k: None)
+    try:
+        for _ in range(6):
+            next(partial)
+    finally:
+        partial.close()
+    draft_is_empty()
+    backend.reset()
+    with patch.object(backend.draft, "accept_verified_tokens", side_effect=RuntimeError("fixture")):
+        try:
+            window(seq, 3)
+        except RuntimeError as error:
+            assert str(error) == "fixture"
+        else:
+            raise AssertionError("Missing injected rejection")
+        draft_is_empty()
+    backend.reset()
+    print("end, one-token stop, cancellation and failed MTP verification retain no draft state")
     first, _ = window(seq, 1)
     for width in (1, 2, 3):
         backend.reset()

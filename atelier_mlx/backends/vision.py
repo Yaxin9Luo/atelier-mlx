@@ -51,6 +51,11 @@ class Vision:
     def reset(self):
         self.bank.clear()
         self.vision.clear()
+        # The MTP head owns its own attention buffers and seed hidden state.
+        if self.draft is not None:
+            self.draft.reset(self.model)
+        self.model.language_model._position_ids = None
+        self.model.language_model._rope_deltas = None
 
     def prompt(self):
         if self.bank.images or not self.bank.state or not self.bank.ids:
@@ -302,12 +307,21 @@ class Vision:
                 if last:
                     break
         finally:
-            series.close()
+            try:
+                series.close()
+            finally:
+                # A one-token stop may skip the library's initial drafter
+                # reset entirely. Counters and draft inputs belong to one
+                # request only, even on client cancellation or verifier errors.
+                if block > 1:
+                    stats.update(
+                        proposed=int(sum(self.draft.draft_lens)),
+                        accepted=int(sum(self.draft.accept_lens)),
+                    )
+                    self.draft.reset(m)
+                lm._position_ids = None
+                lm._rope_deltas = None
         mx.synchronize()
         self.bank.close(generated, lookahead=block - 1)
         if self.bank.parking and self.bank.parking in self.bank.marks:
             stats["park_anchor"] = self.bank.parking
-        if block > 1:
-            stats.update(
-                proposed=int(sum(self.draft.draft_lens)), accepted=int(sum(self.draft.accept_lens))
-            )
