@@ -5,11 +5,24 @@ from pathlib import Path
 from unittest import TestCase
 
 from benchmarks.agent_replay import analyze, table
+from benchmarks.memory_replay import analyze as memory
 from benchmarks.serving_replay import analyze as serving
 from scripts.measure_tools import verify_pair
 
 
 class AgentResultsTests(TestCase):
+    def test_memory_controls_and_failed_alternatives(self):
+        a = memory()
+        self.assertEqual(a["precision"]["16g64"]["edits"], 8)
+        self.assertEqual(a["precision"]["4g64"]["edits"], 0)
+        self.assertEqual(a["precision"]["4g32"]["edits"], 7)
+        self.assertEqual(a["precision"]["4g32"]["max_kv_mib"], 146.25)
+        self.assertEqual(a["branches"]["180-partial"]["new"], 3434)
+        self.assertEqual(a["branches"]["190-balance"]["reused"], [768, 1280])
+        self.assertEqual(a["terminal"]["positive_pairs"], 6)
+        self.assertEqual(a["kernels"]["wrong_online_edits"], 2)
+        self.assertEqual(a["kernels"]["retained_edits"], 8)
+
     def test_replay(self):
         a = analyze()
         self.assertEqual(
