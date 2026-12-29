@@ -22,6 +22,8 @@ class AgentResultsTests(TestCase):
         self.assertEqual(a["standby"]["unloads"], 12)
         self.assertEqual(a["standby"]["probes"], 42)
         self.assertEqual(a["standby"]["idle_mib"], 0)
+        self.assertEqual(a["admission"]["qwen4"], dict(preserved=1561, credit_mib=216))
+        self.assertEqual(a["admission"]["qwen27"], dict(preserved=1733, credit_mib=96))
         self.assertEqual(a["wake"]["fresh"]["completed"], 12)
         self.assertEqual(a["wake"]["reuse"]["completed"], 12)
         self.assertEqual(a["wake"]["fresh"]["wait_ms"], 489.5)

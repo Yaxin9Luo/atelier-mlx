@@ -385,6 +385,21 @@ def cold_cuts(root):
     return result
 
 
+def admission(root):
+    rows = table("admission", "model", root)
+    require(set(rows) == {("qwen4",), ("qwen27",)}, "Missing admission control")
+    report = {}
+    for (name,), r in rows.items():
+        require(r["reloads"] == r["cold_rejections"] == r["resident_rejections"] == 1, "Unexpected load")
+        require(r["reserve_mib"] == 1024 and r["correct"] == 2, "Missing retry or margin")
+        require(r["reused"] == r["input"] - 1 and not r["swap_mib"], "Damaged state")
+        require(r["wake_mib"] > r["fresh_mib"] > r["applied_mib"] > r["reserve_mib"], "Invalid floor")
+        require(r["fresh_mib"] - r["applied_mib"] == r["credited_mib"], "Incorrect page credit")
+        require(r["timing_unstable"] or r["peak_pressure"] == 1, "Unmarked memory pressure")
+        report[name] = dict(preserved=r["reused"], credit_mib=r["credited_mib"])
+    return report
+
+
 def standby(root):
     rows = table("standby4", "order index", root)
     require(len(rows) == 18, "Missing standby requests")
@@ -606,6 +621,7 @@ def analyze(root=EVIDENCE):
         bridges=bridges(root),
         cold_cuts=cold_cuts(root),
         standby=standby(root),
+        admission=admission(root),
         wake=wake(root),
         branch_encoding=branch_encoding(root),
         client_windows=client_windows(root),
