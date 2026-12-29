@@ -15,6 +15,17 @@ def run():
     with TemporaryDirectory() as temp, sync_playwright() as api:
         fixture = demo()
         fixture["info"]["startup"] = dict(load_s=3.72, warmup_s=1.12, ready_s=4.91)
+        fixture["info"].update(
+            standby_after=180,
+            start_standby=True,
+            counter_ready_s=0.82,
+            wake_floor_mib=17587,
+            unloads=2,
+            reloads=2,
+            standby_freed_mib=16384,
+            standby_active_mib=0,
+            standby_counts=4,
+        )
         fixture["info"]["policy"].update(compact_tools=True, hot_mib=768, kv_bits=8)
         fixture["info"]["budget"] = layouts_for(65536, 153944064, 32768, 4096, 768)
         fixture["rows"][-2].update(output_limit=1, tool_rejected=1)
@@ -26,6 +37,7 @@ def run():
             excerpts=2,
             indexed_excerpts=1,
             aligned_replay=49,
+            wait_s=0.87,
             disk_cut_saved=1,
             disk_cut_restored=1,
             saved_tokens=600,
@@ -132,6 +144,7 @@ def run():
             assert "分块对齐重算" in page.locator("#detail").inner_text()
             assert "107.9 MiB" in page.locator("#detail").inner_text()
             assert "沿用摘录位置" in page.locator("#detail").inner_text()
+            assert "入队到首 token" in page.locator("#detail").inner_text()
             assert "SSD 摘录边界" in page.locator("#detail").inner_text()
             assert "已核验并恢复" in page.locator("#detail").inner_text()
             page.locator("[data-screen=history]").click()
@@ -142,6 +155,7 @@ def run():
             assert "MTP" in page.locator("#config").inner_text()
             assert "34.0 KiB" in page.locator("#config").inner_text()
             assert "4.91 s" in page.locator("#config").inner_text()
+            assert "闲置卸载权重" in page.locator("#config").inner_text()
             fits()
             page.locator("[data-screen=overview]").click()
             page.screenshot(path=files / f"dark-{w}.png")
@@ -150,6 +164,7 @@ def run():
             assert "记录结束时" in page.locator("#residentUse").inner_text()
             assert page.locator("#residentUse .amount").inner_text().startswith("0")
             assert "899" in page.locator("#residentUse").inner_text()
+            assert "待机期间 CPU 计数" in page.locator("#residentUse").inner_text()
             fits()
             page.goto(noisy.as_uri())
             page.locator("#warning").wait_for()

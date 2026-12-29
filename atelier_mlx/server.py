@@ -24,8 +24,8 @@ from pathlib import Path
 from .capacity import estimate
 from .config import home, private_dir, save
 from .context import preview_budget
-from .engine import Engine
-from .memory import MemoryStop
+from .engine import Counter, Engine, WakeInput
+from .memory import MemoryStop, read_vm, start_budget
 from .protocol import (
     COUNT,
     MAX_BODY,
@@ -43,6 +43,7 @@ from .telemetry import Monitor
 from .wire import Wire, error_body
 
 ASSETS = Path(__file__).with_name("static")
+ADMIT = {"ready", "unloading", "standby", "reloading"}
 FILE_TYPES = {
     "/": ("index.html", "text/html"),
     "/app.css": ("app.css", "text/css"),
@@ -59,6 +60,7 @@ class Job:
     events: queue.Queue = dataclasses.field(default_factory=lambda: queue.Queue(128))
     cancel: threading.Event = dataclasses.field(default_factory=threading.Event)
     short_count: bool = False
+    wake: WakeInput | None = dataclasses.field(default=None, repr=False)
 
     def send(self, kind, data):
         if self.cancel.is_set():
@@ -94,7 +96,19 @@ class WaitLane:
 
 class Gateway:
     def __init__(
-        self, spec, policy, hw, *, mode="off", capacity=3, record=True, idle=0, tuned=False, cache_idle=0
+        self,
+        spec,
+        policy,
+        hw,
+        *,
+        mode="off",
+        capacity=3,
+        record=True,
+        idle=0,
+        tuned=False,
+        cache_idle=0,
+        standby_after=0,
+        start_standby=False,
     ):
         self.spec = spec
         self.policy = policy
@@ -109,6 +123,8 @@ class Gateway:
         self.token = secrets.token_urlsafe(32)
         self.idle = idle
         self.cache_idle = cache_idle
+        self.standby_after = standby_after
+        self.start_standby = start_standby
         self.last_inference = None
         self.stopping = threading.Event()
         self.monitor = Monitor(
@@ -121,6 +137,9 @@ class Gateway:
                 capacity=capacity,
                 tuned=tuned,
                 cache_idle=cache_idle,
+                standby_after=standby_after,
+                start_standby=start_standby,
+                wake_floor_mib=start_budget(spec),
             ),
             record,
         )
@@ -133,7 +152,27 @@ class Gateway:
         if self.stopping.is_set():
             return "stopping"
         state = self.monitor.availability
-        return "busy" if state == "ready" and self.queue.full() else state
+        if state in ADMIT and self.queue.full():
+            return "busy"
+        if state == "standby":
+            # Readiness means we can accept a generation. CPU counts keep
+            # working when only the weight budget is short. Recheck the
+            # live memory sample in await_generation before actually loading.
+            free = self.monitor.system.get("reclaimable_mib")
+            if free is not None and free < self.monitor.info["wake_floor_mib"]:
+                return "headroom"
+        return state
+
+    def _idle_expired(self):
+        if not self.idle or time.monotonic() - self.last < self.idle:
+            return False
+        with self.monitor.lock:
+            # Never acknowledge a submit between checking both lanes and
+            # marking the endpoint as stopping.
+            if not self.queue.empty() or not self.probes.empty():
+                return False
+            self.stopping.set()
+            return True
 
     def _lane(self, job):
         if job.route == COUNT and job.short_count and not job.turn.images:
@@ -147,7 +186,7 @@ class Gateway:
     def submit(self, job):
         with self.monitor.lock:
             state = "stopping" if self.stopping.is_set() else self.monitor.availability
-            if state != "ready":
+            if state not in ADMIT:
                 return 429 if state == "pressure" else 503
             lane = self._lane(job)
             if lane.full():
@@ -198,11 +237,17 @@ class Gateway:
         if job.route == COUNT:
             try:
                 metrics = {}
-                kwargs = {"stats": metrics} if job.turn.preflight and isinstance(engine, Engine) else {}
+                kwargs = (
+                    {"stats": metrics}
+                    if job.turn.preflight and isinstance(engine, (Engine, Counter))
+                    else {}
+                )
                 n = engine.prepare(job.turn, count=True, **kwargs)
                 reply = dict(input_tokens=n)
                 if job.turn.preflight:
                     reply["atelier"] = preview_budget(job.turn, n, self.policy, self.spec, stats=metrics)
+                if isinstance(engine, Counter):
+                    mon.info["standby_counts"] = mon.info.get("standby_counts", 0) + 1
                 job.send("count", reply)
             except ContextFull:
                 job.send("overflow", 400)
@@ -249,7 +294,10 @@ class Gateway:
                 job.send("text", segment)
 
         try:
-            result = engine.run(job.turn, update=progress, emit=emit)
+            if job.wake is not None and isinstance(engine, Engine):
+                result = engine.run(job.turn, update=progress, emit=emit, wake=job.wake)
+            else:
+                result = engine.run(job.turn, update=progress, emit=emit)
         except ContextFull:
             mon.finalize(400, context_full=1)
             with contextlib.suppress(ConnectionAbortedError):
@@ -291,11 +339,154 @@ class Gateway:
 
     def work(self, make_engine=Engine):
         mon = self.monitor
+        counter = None
         try:
-            with loaded_engine(self.spec, self.policy, make_engine, mon, self.stopping) as engine:
-                self.dispatch(engine)
+            stamp = self._model_stamp() if self.start_standby or self.standby_after else None
+            if self.start_standby:
+                start = time.monotonic()
+                counter = Counter.start(self.spec, self.policy, self.snapshots)
+                self.last = time.monotonic()
+                mon.info["counter_ready_s"] = round(self.last - start, 3)
+                self._mark_standby()
+                print("Standby. CPU token count available. First generation loads weights.", flush=True)
+                if not self.await_generation(counter):
+                    return
+            while not self.stopping.is_set():
+                if counter is not None and self._model_stamp() != stamp:
+                    raise RuntimeError("Local model files changed during standby. Restart the service.")
+                baseline = mon.system.get("swap_mib", 0) if counter is not None else 0
+                with loaded_engine(
+                    self.spec, self.policy, make_engine, mon, self.stopping, swap_baseline=baseline
+                ) as engine:
+                    if stamp is not None and self._model_stamp() != stamp:
+                        raise RuntimeError(
+                            "Local model files changed during loading. Restart the service."
+                        )
+                    if counter is not None:
+                        engine.windows.cuts.update(counter.windows.cuts)
+                        counter = None
+                        mon.info["reloads"] = mon.info.get("reloads", 0) + 1
+                    if not self.dispatch(engine):
+                        break
+                    counter = Counter.detach(engine)
+                    before = accelerator_bytes()
+                # Both the context manager above and this local must release
+                # their strong references before checking the actual allocator.
+                del engine
+                after = accelerator_bytes(reclaim=True)
+                with mon.lock:
+                    mon.info["unloads"] = mon.info.get("unloads", 0) + 1
+                    mon.info["standby_freed_mib"] = round(max(0, before - after) / 1048576, 2)
+                    mon.info["standby_active_mib"] = round(after / 1048576, 2)
+                self._mark_standby()
+                if not self.await_generation(counter):
+                    break
         finally:
             self.stopping.set()
+
+    def _mark_standby(self):
+        mon = self.monitor
+        self.last_inference = None
+        with mon.lock:
+            mon.info["resident"] = dict(
+                cache_mib=0,
+                idle_mib=0,
+                idle_branches=0,
+                kv_mib=0,
+                kv_capacity=0,
+                recurrent_mib=0,
+                checkpoints=0,
+            )
+            mon.state = "standby"
+        mon.persist()
+
+    def _model_stamp(self):
+        # Guard against attaching the old tokenizer or SSD namespace to
+        # replacement weights. This stat check is for trusted local files.
+        stamp = []
+        for root in filter(None, (self.spec.path, self.spec.draft)):
+            for path in sorted(root.iterdir()):
+                if (
+                    path.suffix in (".safetensors", ".json", ".txt", ".jinja", ".model", ".tiktoken")
+                    and path.is_file()
+                ):
+                    s = path.stat()
+                    stamp.append(
+                        (path.name, s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns)
+                    )
+        return tuple(stamp)
+
+    def plan_wake(self, counter, job):
+        """Return an error for this job, or None if its CPU preparation fit."""
+        mon = self.monitor
+        if mon.backoff:
+            return "error", 429
+        try:
+            job.wake = counter.admit(job.turn)
+        except ContextFull:
+            mon.info["wake_overflows"] = mon.info.get("wake_overflows", 0) + 1
+            return "overflow", 400
+        except Invalid:
+            return "error", 400
+        except MemoryError:
+            self.stopping.set()
+            return "error", 503
+        return None
+
+    def await_generation(self, counter):
+        """Remain reachable with no live model. Never dequeue a wake request
+        until the engine can accept it. Counts can be answered entirely on CPU.
+        """
+        mon = self.monitor
+        while not self.stopping.is_set() and not mon.abort:
+            self.pending.clear()
+            self.service_probe(counter)
+            if self.stopping.is_set() or mon.abort:
+                break
+            with mon.lock:
+                front = next(iter(self.queue.jobs), None)
+            # Tokenization can be slow. Keep disconnect, queue admission and
+            # the memory watchdog responsive. Re-check identity before wake.
+            error = None
+            if front is not None and front.route != COUNT:
+                error = self.plan_wake(counter, front)
+            with mon.lock:
+                if front is not next(iter(self.queue.jobs), None):
+                    del front
+                    continue
+                if front is not None and front.route != COUNT and error is None:
+                    memory = read_vm()
+                    if (
+                        not mon.backoff
+                        and not front.cancel.is_set()
+                        and not self.stopping.is_set()
+                        and not mon.abort
+                        and memory
+                        and memory.pressure == 1
+                        and memory.reclaimable >= start_budget(self.spec)
+                    ):
+                        mon.state = "reloading"
+                        return True
+                    mon.info["wake_refusals"] = mon.info.get("wake_refusals", 0) + 1
+                    error = "error", 429
+                job = self.take(self.queue)
+                del front
+            if job is None:
+                if self._idle_expired():
+                    break
+                self.pending.wait(0.2)
+                continue
+            try:
+                if job.route == COUNT:
+                    self.execute(counter, job)
+                else:
+                    job.send(*error)
+            except ConnectionAbortedError:
+                pass
+            finally:
+                self.last = time.monotonic()
+                del job
+        return False
 
     def maintain(self, engine):
         """Only the inference worker owns cache buffers, never the sampler."""
@@ -336,16 +527,22 @@ class Gateway:
         if self.snapshots:
             engine.backend.disk = self.snapshots
         self.last = time.monotonic()
+        last_active = self.last
         mon.state = "ready"
         mon.persist()
         print(
             f"Ready. Model startup {mon.info['startup']['ready_s']:.2f}s. Ctrl+C to unload.", flush=True
         )
+        park = False
         try:
             while not self.stopping.is_set():
                 if mon.abort:
                     print("Memory guard requested unload.", file=sys.stderr, flush=True)
                     break
+                # Prefix expiry and idle model expiry have independent clocks.
+                # maintain() can clear last_inference after releasing the KV.
+                if self.last_inference is not None:
+                    last_active = self.last_inference
                 self.maintain(engine)
                 # Clear before either queue check to avoid a lost wakeup.
                 self.pending.clear()
@@ -354,8 +551,14 @@ class Gateway:
                     break
                 job = self.take(self.queue)
                 if job is None:
-                    if self.idle and time.monotonic() - self.last >= self.idle:
+                    if self._idle_expired():
                         break
+                    if self.standby_after and time.monotonic() - last_active >= self.standby_after:
+                        with mon.lock:
+                            if self.queue.empty() and self.probes.empty():
+                                mon.state = "unloading"
+                                park = True
+                                return True
                     self.pending.wait(0.2)
                     continue
                 try:
@@ -368,7 +571,20 @@ class Gateway:
                     # this worker frame while waiting for another request.
                     del job
         finally:
-            self.stopping.set()
+            if not park:
+                self.stopping.set()
+
+
+def accelerator_bytes(*, reclaim=False):
+    import gc
+
+    import mlx.core as mx
+
+    mx.synchronize()
+    if reclaim:
+        gc.collect()
+        mx.clear_cache()
+    return mx.get_active_memory()
 
 
 class HTTP(http.server.ThreadingHTTPServer):
@@ -479,7 +695,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.respond(200, dict(self.app.monitor.snapshot(), state=self.app.availability))
         elif self.route in ("/health", "/ready"):
             state = self.app.availability
-            status = 200 if self.route == "/health" or state == "ready" else 503
+            status = 200 if self.route == "/health" or state in ("ready", "standby") else 503
             self.respond(status, dict(state=state, waiting=self.app.queue.qsize()))
         elif self.route == "/v1/models":
             self.respond(

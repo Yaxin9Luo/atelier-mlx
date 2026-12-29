@@ -1,0 +1,280 @@
+from __future__ import annotations
+
+import gc
+import io
+import weakref
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import redirect_stdout
+from dataclasses import replace
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+from atelier_mlx.context import ToolWindows
+from atelier_mlx.engine import Counter, Engine
+from atelier_mlx.memory import Reading
+from atelier_mlx.protocol import CHAT, COUNT, Invalid
+from atelier_mlx.server import Gateway, Job
+from atelier_mlx.startup import loaded_engine
+from atelier_mlx.telemetry import Monitor
+
+from .support import HYBRID, MAC, PLAN, TEXT, HomeTest, request
+from .test_context import case, tokens
+from .test_server import Synthetic, eventually
+
+
+class Offline(Synthetic):
+    def __init__(self, spec, plan):
+        super().__init__()
+        self.spec = spec
+        self.policy = plan
+        self.backend = SimpleNamespace(tok=Mock(), disk=None)
+        self.backend.tok.apply_chat_template.return_value = [1, 2, 3]
+        if spec.vision:
+            self.backend.model = SimpleNamespace(
+                config=SimpleNamespace(video_token_id=81, image_token_id=80)
+            )
+            self.backend.vision = SimpleNamespace(pre=Mock())
+        self.windows = ToolWindows()
+
+    def close(self):
+        self.windows.clear()
+        super().close()
+
+
+class StandbyTests(HomeTest):
+    def test_detached_counter_does_not_own_model_or_last_prompt(self):
+        engine = Offline(HYBRID, PLAN)
+        engine.backend.model = Mock(config=engine.backend.model.config)
+        ref = weakref.ref(engine.backend.model)
+        engine.backend.history = [100, 200]
+        engine_ref = weakref.ref(engine)
+        counter = Counter.detach(engine)
+        del engine
+        gc.collect()
+        self.assertIsNone(engine_ref())
+        self.assertIsNone(ref())
+        self.assertFalse(hasattr(counter, "history"))
+        self.assertEqual(counter.prepare(request(), count=True), 3)
+        with self.assertRaises(Invalid):
+            counter.prepare(request())
+        for placeholder in (80, 81):
+            counter.tok.apply_chat_template.return_value = [1, placeholder]
+            with self.assertRaises(Invalid):
+                counter.prepare(request(), count=True)
+
+    def fixture(self):
+        spec = replace(TEXT, path=self.folder)
+        app = Gateway(spec, PLAN, MAC, standby_after=0.06, record=False)
+        machines = []
+
+        def make(*args):
+            worker = Offline(*args)
+            machines.append(weakref.ref(worker))
+            return worker
+
+        for cm in (
+            patch("atelier_mlx.telemetry.sample", return_value=dict(pressure=1, swap_mib=0)),
+            patch(
+                "atelier_mlx.server.accelerator_bytes",
+                side_effect=lambda reclaim=False: 0 if reclaim else 2**30,
+            ),
+            redirect_stdout(io.StringIO()),
+        ):
+            self.enterContext(cm)
+        vm = self.enterContext(patch("atelier_mlx.server.read_vm", return_value=Reading(1, 0, 8192)))
+        return app, make, machines, vm
+
+    def test_start_parked_refuses_to_allocate_until_generation(self):
+        app, make, machines, vm = self.fixture()
+        app.start_standby = True
+        cold = Counter.detach(Offline(TEXT, PLAN))
+        with (
+            patch.object(Counter, "start", return_value=cold),
+            ThreadPoolExecutor(max_workers=1) as executor,
+        ):
+            future = executor.submit(app.work, make)
+            try:
+                eventually(lambda: app.monitor.state == "standby")
+                app.monitor.system.update(reclaimable_mib=400)
+                vm.return_value = Reading(1, 0, 400)
+                self.assertEqual(app.availability, "headroom")
+                for short in (False, True):
+                    job = Job(request(), COUNT, short_count=short)
+                    self.assertEqual(app.submit(job), 200)
+                    self.assertEqual(job.events.get(timeout=2)[0], "count")
+                self.assertFalse(machines)
+                app.monitor.system.update(reclaimable_mib=8192)
+                vm.return_value = Reading(1, 0, 8192)
+                self.assertEqual(app.availability, "standby")
+                self.assertEqual(app.submit(Job(request(), CHAT)), 200)
+                eventually(lambda: app.monitor.info.get("unloads") == 1)
+                self.assertEqual(len(machines), 1)
+                self.assertEqual(app.monitor.info["reloads"], 1)
+                self.assertEqual(app.monitor.total, 1)
+            finally:
+                app.stopping.set()
+                app.pending.set()
+            future.result(timeout=2)
+
+    def test_cache_expiry_keeps_its_own_clock(self):
+        app, make, *_ = self.fixture()
+        app.cache_idle = 5
+        app.standby_after = 60
+        app.monitor.info["startup"] = dict(ready_s=0.1)
+        engine = make(TEXT, PLAN)
+        engine.release_prefixes = Mock(return_value=2**20)
+        clock = [0]
+        ticks = iter([55, 61, 62, 116])
+
+        def advance(_):
+            clock[0] = next(ticks)
+            if clock[0] == 55:
+                app.submit(Job(request(), CHAT))
+
+        with (
+            patch("atelier_mlx.server.time", SimpleNamespace(monotonic=lambda: clock[0])),
+            patch.object(app.pending, "wait", side_effect=advance),
+        ):
+            self.assertTrue(app.dispatch(engine))
+        self.assertEqual(clock[0], 116)
+        engine.release_prefixes.assert_called_once()
+
+    def test_idle_retains_already_queued_clients_and_closes_admission(self):
+        for short in (False, True):
+            app, *_ = self.fixture()
+            app.idle = 1
+            app.monitor.state = "standby"
+            app.last -= 3
+            job = Job(request(), COUNT, short_count=short)
+            self.assertEqual(app.submit(job), 200)
+            self.assertFalse(app._idle_expired())
+            app.disconnect(job)
+            self.assertTrue(app._idle_expired())
+            self.assertEqual(app.submit(Job(request(), CHAT)), 503)
+
+    def test_bad_or_cancelled_first_turn_does_not_wake_the_next_client(self):
+        app, _, _, _ = self.fixture()
+        app.monitor.state = "standby"
+        idle = Counter.detach(Offline(TEXT, PLAN))
+        first = Job(request(), CHAT)
+        second = Job(request(), COUNT)
+        app.submit(first)
+        app.submit(second)
+        original = idle.admit
+
+        def disconnect(turn):
+            app.disconnect(first)
+            return original(turn)
+
+        with (
+            patch.object(idle, "admit", side_effect=disconnect),
+            ThreadPoolExecutor(max_workers=1) as pool,
+        ):
+            worker = pool.submit(app.await_generation, idle)
+            try:
+                self.assertEqual(second.events.get(timeout=2)[0], "count")
+                self.assertFalse(worker.done())
+                self.assertEqual(app.monitor.state, "standby")
+                self.assertTrue(first.events.empty())
+            finally:
+                app.stopping.set()
+                app.pending.set()
+            self.assertFalse(worker.result(timeout=2))
+
+    def test_wake_reuses_only_the_checked_job_and_does_not_rerender(self):
+        engine = Engine.__new__(Engine)
+        engine.spec, engine.backend = TEXT, Offline(TEXT, PLAN).backend
+        engine.policy = replace(PLAN, hot_mib=0)
+        engine.windows, engine.scope = ToolWindows(), None
+        engine.backend.reset = Mock()
+        engine.backend.expand = lambda ids, images: (ids, [])
+        turn = request()
+        idle = Counter.detach(engine)
+        wake = idle.admit(turn)
+        engine.backend.tok.apply_chat_template.reset_mock()
+        self.assertEqual(engine.prepare(turn, wake=wake), ([1, 2, 3], []))
+        engine.backend.tok.apply_chat_template.assert_not_called()
+        with self.assertRaises(Invalid):
+            engine.prepare(request(), wake=wake)
+
+    def test_counts_use_cpu_and_cannot_delay_unload(self):
+        app, make, machines, mem = self.fixture()
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            future = executor.submit(app.work, make)
+            try:
+                eventually(lambda: app.monitor.state == "standby")
+                self.assertIsNone(machines[0]())
+                self.assertEqual(app.monitor.info["standby_freed_mib"], 1024)
+                for short in (True, False):
+                    job = Job(replace(request(), preflight=True), COUNT, short_count=short)
+                    self.assertEqual(app.submit(job), 200)
+                    kind, reply = job.events.get(timeout=2)
+                    self.assertEqual((kind, reply["input_tokens"]), ("count", 3))
+                    self.assertEqual(reply["atelier"]["context"], PLAN.context)
+                self.assertEqual(app.monitor.info["standby_counts"], 2)
+                self.assertEqual(len(machines), 1)
+                self.assertFalse(app.monitor.total)
+                mem.return_value = Reading(1, 0, 400)
+                wait = Job(request(), CHAT)
+                self.assertEqual(app.submit(wait), 200)
+                self.assertEqual(wait.events.get(timeout=2), ("error", 429))
+                self.assertEqual(app.monitor.info["wake_refusals"], 1)
+                self.assertEqual(len(machines), 1)
+                mem.return_value = Reading(1, 0, 8192)
+                for i in (1, 2):
+                    go = Job(request(), CHAT)
+                    self.assertEqual(app.submit(go), 200)
+                    eventually(
+                        lambda i=i: app.monitor.total == i and app.monitor.info.get("unloads") == i + 1
+                    )
+                    self.assertEqual(len(machines), i + 1)
+                    self.assertTrue(all(w() is None for w in machines))
+                    self.assertEqual(app.monitor.info["reloads"], i)
+                    self.assertEqual(app.monitor.rows[-1]["status"], 200)
+            finally:
+                app.stopping.set()
+                app.pending.set()
+            future.result(timeout=2)
+
+    def test_changed_model_during_standby_prevents_resuming(self):
+        app, make, machines, _ = self.fixture()
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            future = executor.submit(app.work, make)
+            try:
+                eventually(lambda: app.monitor.state == "standby")
+                (self.folder / "tokenizer.json").write_text("{}")
+                self.assertEqual(app.submit(Job(request(), CHAT)), 200)
+                with self.assertRaisesRegex(RuntimeError, "changed during standby"):
+                    future.result(timeout=2)
+                self.assertEqual(len(machines), 1)
+                self.assertTrue(app.stopping.is_set())
+            finally:
+                app.stopping.set()
+                app.pending.set()
+
+    def test_idle_exit_still_applies_and_reload_swap_budget_is_per_load(self):
+        app, make, machines, _ = self.fixture()
+        app.idle = 0.3
+        app.work(make)
+        self.assertEqual(len(machines), 1)
+        self.assertTrue(app.stopping.is_set())
+        self.assertEqual(app.monitor.info["unloads"], 1)
+        monitor = Monitor({}, record=False)
+        monitor.swap = 0
+        with patch("atelier_mlx.telemetry.sample", return_value=dict(pressure=1, swap_mib=950)):
+            with loaded_engine(TEXT, PLAN, Offline, monitor, swap_baseline=900):
+                self.assertFalse(monitor.abort)
+            with self.assertRaisesRegex(RuntimeError, "swap"):
+                with loaded_engine(TEXT, PLAN, Offline, monitor, swap_baseline=400):
+                    self.fail("Unsafe reload")
+
+    def test_retains_cuts_across_unload_and_drops_cache_buffers(self):
+        engine = Offline(TEXT, replace(PLAN, compact_tools=True))
+        original = case()
+        _, _, cut = engine.windows.plan(original, PLAN, tokens)
+        engine.windows.commit(original.scope, cut)
+        counter = Counter.detach(engine)
+        engine.close()
+        self.assertEqual(len(counter.windows.cuts), 1)
+        self.assertNotIn("COBALT", repr(counter.windows.cuts))
+        self.assertIsNone(counter.disk)

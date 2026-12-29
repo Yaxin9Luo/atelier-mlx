@@ -44,6 +44,16 @@ Hybrid models run a private, capped warm-up before admitting requests. The runti
 
 For repeated variations of the last question on a shared document, try `./atelier serve qwen27 --cache-edits`. It can save a finer recurrent checkpoint inside the last 128 positions. The first edit can take longer and keep one more state in RAM. Later edits must share that prefix to benefit. This option changes prefill grouping and can affect floating-point results. Leave it off for one-off prompts. Full-attention text models already rewind to individual positions.
 
+## Leave the endpoint up while you work
+
+```sh
+./atelier serve qwen4 --start-standby --cache-idle 120 --standby-after 300 --no-record
+```
+
+This optional configuration starts a CPU token counter, loads weights on the first valid generation, evicts idle prefixes after two minutes and unloads weights after five minutes. Model and KV timers ignore token counts. The endpoint and credential stay valid across wakes. Add `--idle` to shut the endpoint down after inactivity, including counts. A cold request pays for model startup. Include queue time in comparisons. An oversized request can return HTTP 400 before model load. When the state is `headroom`, counts can still run, `/ready` returns 503 and a generation with insufficient memory returns 429. System pressure protection can still close the service.
+
+The client must continue sending its history. SSD restore requires separate opt-in and a full model fingerprint at service startup. The [agent memory guide](agent-memory.md) covers the limits of persistent state.
+
 ## Measure
 
 With the server stopped, `./atelier bench qwen4 --repeat 3 --open` compares two kinds of prefix reuse with empty caches. It excludes model loading and a warm-up. Identical generated token IDs are required for timing ratios. `./atelier tune qwen4` separately calibrates prefill chunks on short synthetic prompts. With a draft head, `tune` compares verification widths instead. Use `--no-profile` on the next launch to ignore the result.

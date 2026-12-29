@@ -7,11 +7,15 @@ from ..cache import capacity, signature
 from ..config import load_json
 
 
+def load_processor(path):
+    from mlx_vlm.models.qwen3_vl.processing_qwen3_vl import Qwen3VLImageProcessor
+
+    return Qwen3VLImageProcessor(**load_json(path / "preprocessor_config.json"))
+
+
 class Pixels:
     def __init__(self, model, path):
-        from mlx_vlm.models.qwen3_vl.processing_qwen3_vl import Qwen3VLImageProcessor
-
-        self.pre = Qwen3VLImageProcessor(**load_json(path / "preprocessor_config.json"))
+        self.pre = load_processor(path)
         self.model = model
         self.clear()
 
@@ -22,11 +26,17 @@ class Pixels:
         self.hits = self.runs = 0
 
     def estimate(self, ids, images):
+        return self.measure(ids, images, self.model.config.image_token_id, self.pre)
+
+    @staticmethod
+    def measure(ids, images, placeholder, processor):
         """Read image headers and the processor sizing rule, without a vision forward."""
+        if ids.count(placeholder) != len(images):
+            raise ValueError("Expected one placeholder per image")
+        if not images:
+            return len(ids)
         from PIL import Image
 
-        if ids.count(self.model.config.image_token_id) != len(images):
-            raise ValueError("Expected one placeholder per image")
         n = len(ids) - len(images)
         pixels = 0
         for image in images:
@@ -41,7 +51,7 @@ class Pixels:
                 pixels += src.width * src.height
                 if src.width * src.height > 12_000_000 or pixels > 48_000_000:
                     raise ValueError("Image dimensions exceed the local limit")
-                n += self.pre.num_image_tokens(src.height, src.width)
+                n += processor.num_image_tokens(src.height, src.width)
         return n
 
     def _picture(self, image):

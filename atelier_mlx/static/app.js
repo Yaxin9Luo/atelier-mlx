@@ -125,6 +125,10 @@
       ["图片复用", number(sum(rows, "image_hits")) + " / " + number(sum(rows, "images"))],
     ];
     if (data.info.queue_withdrawals) system.push(["排队中已取消", number(data.info.queue_withdrawals)]);
+    if (data.info.standby_after || data.info.start_standby) {
+      system.push(["卸载 · 唤醒", number(data.info.unloads || 0) + " · " + number(data.info.reloads || 0)]);
+      if (data.info.unloads) system.push(["上次卸载释放 MLX", fmt(data.info.standby_freed_mib, " MiB", 1)]);
+    }
     html("system", system.map(([k, v]) => `<span>${k}<b>${v}</b></span>`).join(""));
   }
   const scenarios = { cold: "首次冷算", repeat: "完整重放", suffix: "更改末尾", control: "末尾冷算" };
@@ -230,7 +234,7 @@
     const active = cache?.cache_mib + visual, idle = cache?.idle_mib || 0;
     const resets = data.info.cache_resets || 0;
     const freed = (data.info.expiry_evicted_mib || 0) + (data.info.pressure_evicted_mib || 0);
-    const when = snapshot ? (data.current ? "本轮开始前" : (snap ? "记录结束时" : "最近一次空闲")) :
+    const when = ["standby", "headroom"].includes(data.state) ? "权重未驻留" : snapshot ? (data.current ? "本轮开始前" : (snap ? "记录结束时" : "最近一次空闲")) :
       (cache ? label(Number(cache.id)) + " 完成时" : "");
     html("residentUse",
       "<h2>缓存分配" + (when ? " · " + when : "") + "</h2>" +
@@ -248,6 +252,17 @@
         ["SSD 恢复位置", data.info.ssd_mib ? number(sum(completed, "disk_hits")) : "关闭"],
         ...(data.info.ssd_step ? [["增量写入间隔", number(data.info.ssd_step) + " token"]] : []),
         ["进程内清空 · 退让及过期回收", number(resets) + " · " + MiB(freed)],
+        ...(data.info.unloads ? [
+          ["最近卸载释放 · 剩余 MLX", MiB(data.info.standby_freed_mib) + " · " + MiB(data.info.standby_active_mib)],
+        ] : []),
+        ...(data.info.start_standby || data.info.standby_after ? [
+          ["待机期间 CPU 计数", number(data.info.standby_counts || 0) + " 次"],
+          ["唤醒内存下限 · 拒绝次数", MiB(data.info.wake_floor_mib) + " · " + number(data.info.wake_refusals || 0)],
+          ["加载前拦截超窗", number(data.info.wake_overflows || 0) + " 次"],
+        ] : []),
+        ...(data.info.counter_ready_s != null ? [
+          ["启动 CPU 计数", fmt(data.info.counter_ready_s, " s", 2)],
+        ] : []),
         ...(data.system.swap_recent_mib == null ? [] : [
           ["近 8 秒整机换出 · 峰值", MiB(data.system.swap_recent_mib) + " · " + MiB(data.info.peak_swap_8s_mib || 0)],
         ]),
@@ -294,6 +309,9 @@
       ["本地磁盘缓存", data.info.ssd_mib ? number(data.info.ssd_mib) + " MiB" : "关闭"],
       ["闲置分支预算", p.hot_mib ? number(p.hot_mib) + " MiB" : "关闭"],
       ["缓存闲置回收", data.info.cache_idle ? fmt(data.info.cache_idle, " s", 0) : "关闭"],
+      ["闲置卸载权重", data.info.standby_after ? fmt(data.info.standby_after, " s", 0) : "关闭"],
+      ["首次加载权重", data.info.start_standby ? "首次生成时" : "启动时"],
+      ...(data.info.wake_refusals ? [["内存不足暂缓唤醒", number(data.info.wake_refusals) + " 次"]] : []),
       ["断开后保留已计算的文本输入", p.resume_input ? "已启用" : "关闭"],
       ["旧工具结果摘录", p.compact_tools ? "启用 · 有损" : "关闭"],
       ["默认思考档位", data.info.mode],
@@ -416,6 +434,7 @@
         ["请求路径", r.route],
         ["首段可见文字", fmt(r.visible_s)],
         ["排队时间", fmt(r.wait_s)],
+        ...(Number.isFinite(r.wait_s) && Number.isFinite(r.ttft_s) ? [["入队到首 token", fmt(r.wait_s + r.ttft_s, " s", 2)]] : []),
         ["思考档位", r.mode],
         ["状态码", r.status || "—"],
       );
@@ -542,6 +561,10 @@
     const phases = {
       starting: "加载权重",
       warming: "预热中",
+      unloading: "释放权重中",
+      standby: "待机 · 按需加载",
+      headroom: "待机 · 仅计数",
+      reloading: "重新加载权重",
       ready: "在线",
       busy: "队列已满",
       pressure: "等待内存恢复",
@@ -556,7 +579,7 @@
           : paused
             ? "暂停刷新"
             : phases[data.state] || "载入中";
-    const blocked = live && !paused && ["pressure", "busy"].includes(data.state);
+    const blocked = live && !paused && ["pressure", "busy", "headroom"].includes(data.state);
     status(mode, blocked || data.state === "demo" ? "warn" : snap || paused ? "grey" : "");
     $("model").textContent = m.alias;
     $("bits").textContent = m.bits + "-bit";
@@ -591,6 +614,7 @@
     else if (data.system.swap_recent_mib >= 128) warnings.push("近期整机换出较多，暂缓接收新请求");
     else if (data.system.pressure >= 2) warnings.push("整机内存压力升高，暂缓接收新请求");
     else if (data.state === "pressure") warnings.push("内存压力读数不可用，暂缓接收新请求");
+    else if (data.state === "headroom") warnings.push("可回收内存低于唤醒下限。仍可在 CPU 上预检上下文");
     if (data.total > data.rows.length + (data.current ? 1 : 0))
       warnings.push("已滚动保留最近 " + data.rows.length + " 条，请求统计仅限此窗口");
     if (!data.record && live) warnings.push("仅本次进程可见，未写入磁盘");

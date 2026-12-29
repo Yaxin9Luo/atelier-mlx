@@ -14,7 +14,7 @@ SETTLE_SECONDS = 8
 
 
 @contextmanager
-def loaded_engine(spec, plan, make_engine, monitor=None, stop=None):
+def loaded_engine(spec, plan, make_engine, monitor=None, stop=None, *, swap_baseline=0):
     """Warm the hybrid compute path privately, before attaching user caches."""
     mon = monitor if monitor is not None else Monitor({}, record=False)
     stop = stop if stop is not None else threading.Event()
@@ -27,7 +27,7 @@ def loaded_engine(spec, plan, make_engine, monitor=None, stop=None):
         swap = system.get("swap_mib")
         if mon.abort or level not in (1, 2) or (level == 2 and swap is None):
             raise RuntimeError("Unsafe or unknown memory conditions during startup")
-        if swap is not None and swap > MAX_SWAP_MIB:
+        if swap is not None and swap - swap_baseline > MAX_SWAP_MIB:
             raise RuntimeError("Excessive swap activity during startup. Retry with more free memory")
         return level
 

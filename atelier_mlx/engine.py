@@ -7,7 +7,7 @@ import time
 from dataclasses import dataclass
 
 from .cache import common
-from .config import MIB
+from .config import MIB, load_json
 from .context import ToolWindows
 from .encoding import TextSpans, supports
 from .memory import WorkerGuard, read_vm
@@ -24,24 +24,144 @@ class Completion:
     token_ids: tuple = ()
 
 
+@dataclass(slots=True, repr=False)
+class WakeInput:
+    """Transient CPU work for exactly the pending job that requested a wake."""
+
+    turn: object
+    policy: object
+    payload: tuple
+    encoding: object
+
+
 def noop(*args, **kwargs):
     pass
+
+
+def _inputs(turn, policy, windows, backend, encode, *, vision, count):
+    """Render the same prompt for a live forward and a CPU-only budget probe."""
+    measured, cut = {}, None
+    if policy.compact_tools:
+        disk = getattr(backend, "disk", None)
+        source = {"resume": disk.resume_cut} if isinstance(disk, Snapshots) else {}
+        ids, measured, cut = windows.plan(turn, policy, encode, anchor=vision and not count, **source)
+    else:
+        ids = encode(turn.messages)
+    preview = count and turn.preflight
+    if not preview and len(ids) > policy.context:
+        raise ContextFull()
+    n = backend.estimate(ids, turn.images) if vision else len(ids)
+    if not preview and n + (0 if count else turn.cap) > policy.context:
+        raise ContextFull()
+    return ids, n, measured, cut
+
+
+def offline():
+    os.environ.update(
+        HF_HUB_OFFLINE="1",
+        TRANSFORMERS_OFFLINE="1",
+        HF_HUB_DISABLE_TELEMETRY="1",
+        TOKENIZERS_PARALLELISM="false",
+    )
+
+
+class Counter:
+    """Standby keeps only a tokenizer, image sizing rules and excerpt digests.
+
+    Never capture a backend or a method bound to it. Either would keep the
+    entire model alive. No previous token IDs or image features are needed.
+    """
+
+    def __init__(self, policy, tok, disk, geometry):
+        self.policy = policy
+        self.tok = tok
+        self.disk = disk
+        self.windows = ToolWindows()
+        self.geometry = geometry
+
+    @classmethod
+    def detach(cls, engine):
+        backend = engine.backend
+        geometry = None
+        if engine.spec.vision:
+            config = backend.model.config
+            geometry = config.video_token_id, config.image_token_id, backend.vision.pre
+        counter = cls(engine.policy, backend.tok, backend.disk, geometry)
+        counter.windows.cuts.update(engine.windows.cuts)
+        return counter
+
+    @classmethod
+    def start(cls, spec, policy, disk):
+        """No model creation, weight tensor mapping or accelerator forwards."""
+        offline()
+        from mlx_lm.utils import load_tokenizer
+
+        config = load_json(spec.path / "config.json")
+        tok = load_tokenizer(spec.path, eos_token_ids=config.get("eos_token_id"))
+        geometry = None
+        if spec.vision:
+            from .backends.pixels import load_processor
+
+            geometry = config["video_token_id"], config["image_token_id"], load_processor(spec.path)
+        return cls(policy, tok, disk, geometry)
+
+    def estimate(self, ids, images):
+        from .backends.pixels import Pixels
+
+        video, placeholder, processor = self.geometry
+        if video in ids:
+            raise ValueError("Unsupported video marker")
+        return Pixels.measure(ids, images, placeholder, processor)
+
+    def _render(self, turn, count, encoding=None):
+
+        def encode(messages):
+            return qwen_tokens(self.tok, messages, turn.tools, turn.mode, encoding=encoding)
+
+        try:
+            return _inputs(
+                turn,
+                self.policy,
+                self.windows,
+                self,
+                encode,
+                vision=self.geometry is not None,
+                count=count,
+            )
+        except (MemoryError, ContextFull):
+            raise
+        except Exception as e:
+            raise Invalid("Invalid template, media or input + output context budget") from e
+
+    def prepare(self, turn, count=False, *, stats=None):
+        if not count:
+            raise Invalid("Standby only accepts token counts")
+        _, n, measured, _ = self._render(turn, True)
+        if stats is not None:
+            stats.update(measured)
+        return n
+
+    def admit(self, turn):
+        """Refuse a bad generation before creating a model or any GPU arrays."""
+        encoding = None
+        if not turn.images and supports(self.tok):
+            encoding = TextSpans(self.tok, self.policy.context).prepare(turn.scope)
+        payload = self._render(turn, False, encoding)
+        if encoding is not None:
+            encoding.retain(payload[0])
+        return WakeInput(turn, self.policy, payload, encoding)
 
 
 class Engine:
     spans = None
     retained_input = 0
+    windows = None
 
     def __init__(self, spec, policy):
         if policy.aligned_prefill and spec.vision:
             raise ValueError("Full-attention text model required for aligned prefill")
         self.guard = WorkerGuard(spec)
-        os.environ.update(
-            HF_HUB_OFFLINE="1",
-            TRANSFORMERS_OFFLINE="1",
-            HF_HUB_DISABLE_TELEMETRY="1",
-            TOKENIZERS_PARALLELISM="false",
-        )
+        offline()
         import mlx.core as mx
 
         mx.set_cache_limit(384 * MIB)
@@ -159,29 +279,30 @@ class Engine:
         mx.clear_cache()
         return max(0, before - mx.get_active_memory())
 
-    def prepare(self, turn, count=False, *, stats=None, accepted=None):
+    def prepare(self, turn, count=False, *, stats=None, accepted=None, wake=None):
         encoding = self.spans.prepare(turn.scope) if self.spans and not turn.images else None
 
         def encode(messages):
             return qwen_tokens(self.backend.tok, messages, turn.tools, turn.mode, encoding=encoding)
 
         try:
-            measured = {}
-            if self.policy.compact_tools:
-                disk = getattr(self.backend, "disk", None)
-                source = {"resume": disk.resume_cut} if isinstance(disk, Snapshots) else {}
-                ids, measured, cut = self.windows.plan(
-                    turn, self.policy, encode, anchor=self.spec.vision and not count, **source
+            if wake is None:
+                ids, n, measured, cut = _inputs(
+                    turn,
+                    self.policy,
+                    self.windows,
+                    self.backend,
+                    encode,
+                    vision=self.spec.vision,
+                    count=count,
                 )
             else:
-                ids = encode(turn.messages)
-            preview = count and turn.preflight
-            if not preview and len(ids) > self.policy.context:
-                raise ContextFull()
-            # Counting must not evict a warm session or invoke the vision tower.
-            n = self.backend.estimate(ids, turn.images) if self.spec.vision else len(ids)
-            if not preview and n + (0 if count else turn.cap) > self.policy.context:
-                raise ContextFull()
+                if count or wake.turn is not turn or wake.policy is not self.policy:
+                    raise Invalid("Standby input belongs to a different request")
+                ids, n, measured, cut = wake.payload
+                if wake.encoding is not None and self.spans is not None:
+                    encoding = wake.encoding
+                    encoding.owner = self.spans
             if count:
                 # An explicit preflight may count drafts that do not fit.
                 # No KV allocation, model forward, eviction or cut is committed.
@@ -242,7 +363,7 @@ class Engine:
             raise Invalid("Invalid template, media or input + output context budget") from e
         return ids, anchors
 
-    def run(self, turn, update=noop, emit=noop, *, keep_tokens=False):
+    def run(self, turn, update=noop, emit=noop, *, keep_tokens=False, wake=None):
         import mlx.core as mx
 
         self.retained_input = 0
@@ -259,7 +380,10 @@ class Engine:
         stats = {}
         before = self.windows.cuts.copy() if self.policy.compact_tools else None
         accepted = []
-        ids, anchors = self.prepare(turn, stats=stats, accepted=accepted)
+        ids, anchors = self.prepare(
+            turn, stats=stats, accepted=accepted, **({"wake": wake} if wake else {})
+        )
+        del wake
         prepared = time.monotonic()
         stats.update(phase="prefill", images=len(turn.images), prepare_s=round(prepared - start, 5))
 

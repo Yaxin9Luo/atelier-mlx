@@ -31,6 +31,17 @@
 - 短输入调参用表格和代码两种负载。6 个预热窗口加 12 个计时窗口。相对 512 分块，128 和 1,024 分块的整次速度比分别为 0.9815 和 1.0031，均未达到门槛。本机继续使用 512。
 - 查看实时页与回放，验证暂停刷新、恢复、选中请求、切换四项曲线、筛选、调参记录与深浅模式。桌面和窄屏回放不依赖网络。`demo` 的 27B 数据全为模拟值。
 
+## CPU 计数与按需加载
+
+```sh
+.venv/bin/python -m scripts.check_standby qwen4 --preflight-only
+.venv/bin/python -m scripts.check_standby qwen27 --preflight-only
+.venv/bin/python -m scripts.check_standby qwen4 --start-standby
+.venv/bin/python -m scripts.check_standby qwen4 --start-standby --ssd
+```
+
+前两条使用本地分词器和图片预处理规则，禁止加载权重。覆盖独立 CPU 计数、卸载后的计数、HTTP 预检、生成时的预算检查及超窗拒绝。后两条实际加载模型，在同一个临时端口连续唤醒，校验答案、摘录、输入计数和卸载后 MLX 活跃内存。测试数据为合成工具历史，临时目录自动清理。默认不写 SSD。加 `--ssd` 才会为该测试写入临时激活快照。
+
 ## 混合架构
 
 已按 [固定清单](../atelier_mlx/catalog.py) 核对本地 4B、27B、MTP 共 5 个权重文件的 SHA-256。用实际分词器检查两种模型的中途 system 消息，以及 27B 的 off、low、medium、xhigh 模板。这些步骤没有加载完整 27B 推理权重。

@@ -147,7 +147,7 @@ class Monitor:
     @property
     def availability(self):
         with self.lock:
-            if self.state == "ready":
+            if self.state in ("ready", "standby", "unloading", "reloading"):
                 if self.abort:
                     return "stopping"
                 if self.backoff:

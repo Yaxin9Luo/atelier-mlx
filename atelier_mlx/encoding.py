@@ -199,6 +199,12 @@ class Encoding:
             self.pending.append((ids, spans, files, reused, local))
         return ids
 
+    def retain(self, ids):
+        """Keep only the admitted rendering while a cold model loads."""
+        self.pending = [entry for entry in self.pending if entry[0] is ids]
+        self.staged.clear()
+        self.staged_size = 0
+
     def commit(self, ids, stats):
         # Count-only requests and failed admission never reach this point.
         # Do not retain full logs when a different, shorter prompt was used.

@@ -168,6 +168,17 @@ def parser():
         help="expire parked branches individually and clear RAM prefixes after N idle seconds (0 disables)",
     )
     launch.add_argument(
+        "--start-standby",
+        action="store_true",
+        help="start with the CPU tokenizer only. The first generation loads local weights",
+    )
+    launch.add_argument(
+        "--standby-after",
+        type=number(0, 86400),
+        default=0,
+        help="unload weights while idle and reload on the next generation. Keep the local endpoint and CPU token counter up (0 disables)",
+    )
+    launch.add_argument(
         "--queue", type=number(1, 12), default=3, help="FIFO wait slots, not parallel GPUs"
     )
     launch.add_argument(
@@ -592,6 +603,8 @@ def execute(a):
                 record=not a.no_record,
                 idle=a.idle,
                 cache_idle=a.cache_idle,
+                standby_after=a.standby_after,
+                start_standby=a.start_standby,
                 tuned=bool(profile),
             )
             if a.ssd_step and (not a.ssd_mib or a.ssd_step < 512):
