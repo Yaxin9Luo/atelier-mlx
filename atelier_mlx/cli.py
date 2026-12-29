@@ -11,7 +11,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from . import __version__
-from .capacity import compact_at, describe, estimate
+from .capacity import cold_window, compact_at, describe, describe_cold, estimate
 from .config import (
     Hardware,
     Model,
@@ -88,6 +88,14 @@ def parser():
         cmd.add_argument("name")
         cmd.add_argument("--context", type=int, help="total input + output positions")
         cmd.add_argument("--max-output", type=int)
+        cmd.add_argument(
+            "--reserve-mib",
+            type=number(0, 1048576),
+            default=0 if cmd is launch else None,
+            help="extra MiB for other apps at load and admission (0 disables)"
+            if cmd is launch
+            else "estimate a cold standby wake with this many MiB for other apps. Use 0 for no margin",
+        )
         cmd.add_argument(
             "--kv-bits",
             type=int,
@@ -172,12 +180,6 @@ def parser():
         type=number(0, 86400),
         default=0,
         help="expire parked branches individually and clear RAM prefixes after N idle seconds (0 disables)",
-    )
-    launch.add_argument(
-        "--reserve-mib",
-        type=number(0, 1048576),
-        default=0,
-        help="extra MiB to leave for other apps at model load and request admission (0 disables)",
     )
     launch.add_argument(
         "--start-standby",
@@ -577,10 +579,16 @@ def execute(a):
             kv_group=a.kv_group,
         )
         budget = estimate(spec, plan)
+        cold = cold_window(spec, plan, read_vm(), a.reserve_mib) if a.reserve_mib is not None else None
         if a.json:
-            print(json.dumps(dict(model=spec.public(), policy=plan.public(), budget=budget)))
+            report = dict(model=spec.public(), policy=plan.public(), budget=budget)
+            if cold:
+                report["cold_start"] = cold
+            print(json.dumps(report))
         else:
             print(describe(spec, plan, budget))
+            if cold:
+                print("\n" + describe_cold(cold))
         return
     require_runtime(spec, hw)
     signal.signal(signal.SIGTERM, exit_on_signal)

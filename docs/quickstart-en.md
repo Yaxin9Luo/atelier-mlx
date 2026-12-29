@@ -33,6 +33,8 @@ For a first 27B session, stop the 4B process. Use `plan` to see how a 1 GiB atte
 
 Add `--hot-mib 320` to the service to keep short idle branches. At native precision an attention position uses 64 KiB and each complete recurrent boundary adds about 147 MiB on this checkpoint. A branch needs both. Budget separately for weights, temporary memory, memory held by other apps and the client.
 
+Before loading weights, try `./atelier plan qwen27 --context 16384 --max-output 2048 --reserve-mib 3072`. Adding the reserve asks for a live estimate of how much input would fit a cold wake today, leaving 3 GiB for other apps and reserving the full reply. Use the same `--reserve-mib 3072` on `serve` to apply that margin. A zero input limit may reflect memory pressure or insufficient space for even one input plus this reply. No memory is allocated or held by the planner. For a running service, use `count` against the actual messages instead.
+
 ## Connect a client
 
 For a local Chat Completions call with the Python standard library, run this from the checkout in the second terminal. The subshell limits the temporary environment to the example. Avoid shell tracing, which can print credentials.

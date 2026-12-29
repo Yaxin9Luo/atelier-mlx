@@ -5,15 +5,67 @@ from dataclasses import replace
 from unittest.mock import patch
 
 from atelier_mlx import cli
-from atelier_mlx.capacity import estimate, request_budget, wake_budget
+from atelier_mlx.capacity import cold_window, describe_cold, estimate, request_budget, wake_budget
 from atelier_mlx.config import MIB, Model, link, policy, recurrent_bytes, resolve
-from atelier_mlx.memory import start_budget
+from atelier_mlx.memory import Reading, start_budget
 from atelier_mlx.server import Gateway
 
 from .support import HYBRID, MAC, PLAN, TEXT, HomeTest
 
 
 class Capacity(HomeTest):
+    def test_cold_input_limit_is_the_last_admissible_position_with_full_output(self):
+        hybrid = replace(HYBRID, snapshot_bytes=153944064)
+        for spec in (TEXT, hybrid):
+            for bits, group in ((16, 64), (8, 64), (4, 32)):
+                p = replace(PLAN, context=8191, output=1025, kv_bits=bits, kv_group=group)
+                reserve = 1024
+                full = reserve + wake_budget(spec, p, p.context)
+                first = reserve + wake_budget(spec, p, 1 + p.output)
+                for available in (first - 1, first, (first + full) // 2, full - 1, full, full + 8192):
+                    data = cold_window(spec, p, Reading(1, 0, available), reserve)
+                    self.assertEqual(data["one_input_mib"], first)
+                    self.assertEqual(data["full_window_mib"], full)
+                    limit = data["cold_prompt_limit"]
+                    self.assertLessEqual(limit, p.context - p.output)
+                    if limit > 0:
+                        self.assertLessEqual(wake_budget(spec, p, limit + p.output) + reserve, available)
+                    if limit < p.context - p.output:
+                        self.assertGreater(
+                            wake_budget(spec, p, limit + p.output + 1) + reserve, available
+                        )
+                for level in (2, 4):
+                    blocked = cold_window(spec, p, Reading(level, 0, full), reserve)
+                    self.assertEqual(blocked["cold_prompt_limit"], 0)
+                    self.assertIn("stay in standby", describe_cold(blocked))
+                unknown = cold_window(spec, p, None, 0)
+                self.assertIsNone(unknown["cold_prompt_limit"])
+                self.assertIn("unknown", describe_cold(unknown))
+        with self.assertRaises(ValueError):
+            cold_window(TEXT, PLAN, None, -1)
+
+    def test_cold_estimate_is_explicit_and_never_starts_or_contacts_a_worker(self):
+        link(Model.inspect("linked", self.model()))
+        args = ["plan", "linked", "--context", "4096", "--max-output", "1024", "--json"]
+        with (
+            patch.object(cli.Hardware, "detect", return_value=MAC),
+            patch.object(cli, "read_vm", return_value=Reading(1, 1920, 32768)) as sample,
+            patch.object(cli, "require_runtime") as runtime,
+            patch.object(cli, "device_lock") as lock,
+        ):
+            with redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(cli.main(args), 0)
+            self.assertNotIn("cold_start", json.loads(out.getvalue()))
+            sample.assert_not_called()
+            for reserve in (0, 3072):
+                with redirect_stdout(io.StringIO()) as out:
+                    self.assertEqual(cli.main([*args, "--reserve-mib", str(reserve)]), 0)
+                data = json.loads(out.getvalue())["cold_start"]
+                self.assertEqual(data["reserve_mib"], reserve)
+                self.assertEqual(data["cold_prompt_limit"], 3072)
+            runtime.assert_not_called()
+            lock.assert_not_called()
+
     def test_only_full_attention_pages_can_reduce_the_increment(self):
         spec = replace(HYBRID, snapshot_bytes=146 * MIB + 1)
         for bits, page in ((16, 16), (8, 8.5), (4, 4.5)):

@@ -39,6 +39,63 @@ def wake_budget(spec, plan, positions):
     return start_budget(spec) + request_budget(spec, plan, positions)
 
 
+def cold_window(spec, plan, vm, reserve):
+    """Invert the real cold-admission rule, reserving the configured output.
+
+    Only meaningful before loading weights. An empty worker has no live
+    project KV to credit and no parked allocations to charge yet.
+    """
+    if type(reserve) is not int or reserve < 0:
+        raise ValueError("Invalid memory reserve")
+
+    def floor(prompt):
+        return reserve + wake_budget(spec, plan, prompt + plan.output)
+
+    limit = plan.context - plan.output
+    room = None
+    if vm is not None:
+        # Check the same rounded pages, GDN charge and MiB rounding as a wake.
+        # Zero means even one input position with the full reply is blocked.
+        room, hi = 0, limit if vm.pressure == 1 else 0
+        while room < hi:
+            mid = (room + hi + 1) // 2
+            if floor(mid) <= vm.reclaimable:
+                room = mid
+            else:
+                hi = mid - 1
+    return dict(
+        reserve_mib=reserve,
+        free_file_mib=vm.reclaimable if vm is not None else None,
+        pressure=vm.pressure if vm is not None else None,
+        one_input_mib=floor(1),
+        full_window_mib=floor(limit),
+        full_output_tokens=plan.output,
+        cold_prompt_limit=room,
+    )
+
+
+def describe_cold(data):
+    room = data["cold_prompt_limit"]
+    free = data["free_file_mib"]
+    lines = [
+        f"Standby wake · {data['full_output_tokens']:,} output tokens and "
+        f"{data['reserve_mib']:,} MiB for other apps reserved in this estimate.",
+        f"With one input token: {data['one_input_mib']:,} MiB. "
+        f"At the configured window: {data['full_window_mib']:,} MiB.",
+    ]
+    if room is None:
+        lines.append("System memory reading unavailable. Current input limit unknown.")
+    else:
+        lines.append(
+            f"Free + file-backed: {free:,} MiB. Pressure: {data['pressure']}. "
+            f"Estimated cold input limit now: {room:,}."
+        )
+        if not room:
+            lines.append("The worker would stay in standby with this reply cap.")
+    lines.append("Run before loading weights. No allocation, idle branches or guarantee of peak usage.")
+    return "\n".join(lines)
+
+
 def estimate(spec, plan):
     fixed = spec.snapshot_bytes if spec.vision else 0
     return layouts_for(spec.kv_bytes, fixed, plan.context, plan.output, plan.hot_mib, plan.kv_group)
