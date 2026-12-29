@@ -471,6 +471,35 @@ def wake(root):
     return summary
 
 
+def trim_wakes(root):
+    rows = table("trim_wakes4", "order index", root)
+    require(len(rows) == 12, "Missing trim trials")
+    result = {}
+    for mode, orders in (("fresh", (2, 3)), ("ssd", (1, 4))):
+        disk = mode == "ssd"
+        first = [[], [], []]
+        for order in orders:
+            for i, n in enumerate((2903, 3091, 3091)):
+                row = rows[order, i]
+                require(row["bits"] == 16 and row["ssd"] == disk and row["start_cold"], "Wrong mode")
+                require(row["host_reuses"] == row["reloads"] == i + 1, "Missing cold start")
+                require(row["input"] == n and row["preflights"] == 3, "Counter mismatch")
+                require(row["excerpts"] == (13 if not i else 14), "Missing excerpt")
+                require(row["symbol_lines"] == 1 and row["trimmed_excerpts"] == 11, "Retention")
+                require(row["trim_saved"] == 693 * (not i), "Double-counted savings")
+                require(row["exact"] and row["output"] == 4, "Unexpected answer")
+                require(row["disk_parts"] == i * disk, "Missing segment")
+                require(row["reused"] == (0, 1951, 2963)[i] * disk, "Wrong restore")
+                require(row["disk_root_saved"] == 1951 * disk * (not i), "Missed tool fork")
+                if i:
+                    require(row["freed_mib"] > 0 and row["idle_mib"] == 0, "Failed unload")
+                t = row["queue_s"] + row["ttft_s"]
+                require(0 < row["startup_s"] <= row["queue_s"] < t <= row["wall_s"] + 0.001, "Clock")
+                first[i].append(round(t, 4))
+        result[mode] = dict(cold_s=first[0], append_s=first[1], retry_s=first[2])
+    return result
+
+
 def branch_encoding(root):
     rows = table("branch_encoding", "model rows case", root)
     require(len(rows) == 16, "Missing tokenizer detour measurements")
@@ -606,6 +635,64 @@ def symbol_cli(root):
     return report
 
 
+def enforced_windows(root):
+    """Requests the real Read client saw rejected, including summary calls."""
+    rows = table("enforced_windows", "files rows_per_file early excerpts trim", root)
+    require(len(rows) == 20, "Missing enforced client controls")
+    report = {}
+    for count in (24, 64):
+        for lines in (380, 720):
+            group = {}
+            for arm, flags in {
+                "default": (0, 0, 0),
+                "early": (1, 0, 0),
+                "symbols": (0, 1, 0),
+                "both": (1, 1, 0),
+                "trim": (0, 1, 1),
+            }.items():
+                r = rows[count, lines, *flags]
+                ok = [int(n) for n in str(r["admitted"]).split()]
+                refused = [int(n) for n in str(r["refused"] or "").split()]
+                require(min(ok) > 0 and max(ok) <= 32768 - 4096, "Bad accepted request")
+                require(all(n + 4096 > 32768 for n in refused), "Bad rejection")
+                require(
+                    0 <= r["summary_errors"] <= r["rejections"] == len(refused),
+                    "Missing context error",
+                )
+                require(max(ok) <= r["suffix"] <= sum(ok), "Impossible suffix total")
+                require(0 <= r["cuts"] < len(ok), "Invalid client summaries")
+                require(0 <= r["full_files"] <= r["tails_received"] <= count, "Bad read coverage")
+                require(
+                    r["full_files"] * lines <= r["unique_rows"] <= r["required_rows"] == count * lines,
+                    "Impossible source row count",
+                )
+                require(not r["finished"] or r["exit_code"] == 0, "Unsuccessful exit")
+                complete = (
+                    r["finished"]
+                    and r["verified_reads"] == count == r["full_files"]
+                    and len(ok) == count + 1 + r["cuts"]
+                )
+                require(bool(r["complete"]) == bool(complete), "Incorrect completion flag")
+                require(0 <= r["advances"] <= len(ok) * flags[1], "Unrequested excerpt")
+                require(0 <= r["trimmed"] <= (count - 3) * flags[2], "Unrequested trim")
+                require(
+                    bool(r["trims"]) == bool(r["trimmed"]) == bool(r["trim_saved"]),
+                    "Missing second-stage accounting",
+                )
+                group[arm] = dict(
+                    files=r["full_files"],
+                    rows=r["unique_rows"],
+                    passed=bool(complete and r["decision"] and r["detail"]),
+                    errors=len(refused),
+                    summaries=r["cuts"],
+                    summary_errors=r["summary_errors"],
+                    peak=max(ok + refused),
+                    trim_saved=r["trim_saved"],
+                )
+            report[f"{count}x{lines}"] = group
+    return report
+
+
 def analyze(root=EVIDENCE):
     return dict(
         branches=branches(root),
@@ -623,9 +710,11 @@ def analyze(root=EVIDENCE):
         standby=standby(root),
         admission=admission(root),
         wake=wake(root),
+        trim_wakes=trim_wakes(root),
         branch_encoding=branch_encoding(root),
         client_windows=client_windows(root),
         symbol_cli=symbol_cli(root),
+        enforced_windows=enforced_windows(root),
         symbol_answers=symbol_answers(root),
     )
 

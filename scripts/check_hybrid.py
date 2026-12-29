@@ -507,6 +507,24 @@ def exercise(path):
         backend.reset()
         assert resumed == window(short, 3, **marks)[0]
     print("segmented disk restore retains the exact text root for the next handoff")
+    for bits in (16, 8, 4):
+        backend.reset()
+        backend.disk = Snapshots("tool-" + str(bits), 32, interval=512)
+        original, cold = window(large, 3, anchor=545, bits=bits)
+        assert cold["disk_root_saved"] == cold["disk_base"] == 545
+        backend.reset()
+        replay, row = window(large, 3, anchor=545, bits=bits)
+        assert row["disk_root_hit"] == 545 and replay == original
+        assert 545 in backend.bank.marks
+        backend.reset()
+        revised = large[:545] + [90] * 370
+        resumed, row = window(revised, 3, anchor=730, bits=bits)
+        assert row["disk_hits"] == row["reused"] == 545
+        backend.disk = None
+        backend.reset()
+        # Force the identical partition at the edit in a cold computation.
+        assert resumed == window(revised, 3, anchor=730, root=545, bits=bits)[0]
+    print("tool edits after a cold restart recover simultaneous attention and recurrent state")
     backend.reset()
     raw, _ = window(seq, 3)
     entry = backend.prompt()

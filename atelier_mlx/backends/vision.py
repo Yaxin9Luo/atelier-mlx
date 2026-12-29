@@ -138,6 +138,7 @@ class Vision:
 
         tool = stats.get("tool_anchor") if self.bank.extra >= 2 else None
         root = stats.get("root_anchor") if self.bank.extra >= 2 else None
+        durable = root or tool
         if self.disk:
             live = self.bank.usable(ids, anchors) if self.bank.state is not None else None
             pins = {}
@@ -148,7 +149,7 @@ class Vision:
                 create,
                 stats,
                 resident=live,
-                root=root,
+                root=durable,
                 retained=pins,
                 source=self.bank.state,
                 marks=self.bank.marks,
@@ -243,7 +244,10 @@ class Vision:
             pos = right
             if pos == size:
                 reserve(state, initial)
-            if self.disk and not matched and not imgs and pos == root and not self.conserve:
+            # Save only on a real prefill boundary, while KV and the
+            # recurrent state are simultaneous. Keep the existing template
+            # root when enabled, otherwise protect the impending tool cut.
+            if self.disk and not matched and not imgs and pos == durable and not self.conserve:
                 self.disk.write_root(turn.scope, ids, pos, n_in - tail, state, stats)
             # If an edit fell between checkpoints, keep the last natural
             # chunk before that fork. A future sibling can then reuse it.

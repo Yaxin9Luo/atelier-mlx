@@ -41,7 +41,7 @@ def exercise(lm, tasks, bits, check, grouped=False, group=64):
     def empty():
         return attention_format(lm.make_cache(), bits, group)
 
-    def run(bank, ids, info, expected, *, disk=None, repeat=None):
+    def run(bank, ids, info, expected, *, disk=None, repeat=None, anchor=root):
         use = bank.begin(lm, ids, [], empty)
         state, start = use.cache, use.n
         if start != expected:
@@ -67,7 +67,7 @@ def exercise(lm, tasks, bits, check, grouped=False, group=64):
                 assert state_position(state) == pos
                 if pos in cuts:
                     bank._mark(pos)
-                if disk and pos == root:
+                if disk and pos == anchor:
                     disk.write_root("project", ids, pos, end, state, stats)
                 if disk and pos == end:
                     disk.write("project", ids, [], pos, state, stats)
@@ -132,6 +132,18 @@ def replay(lm, bits, tasks, root, fork, refs, run, empty):
     bank.marks.update(pins)
     verified += run(bank, before, a, n, repeat=refs[0])
     verified += run(bank, after, c, root, repeat=refs[2])
+    # Without a separate schema root, persist the boundary of the next
+    # tool rewrite. Reopen with a fresh stack and verify each tensor.
+    edit = Snapshots(f"edit-{bits}", 256, interval=512)
+    bank.clear()
+    _, saved = run(bank, before, a, 0, disk=edit, anchor=fork)
+    assert saved["disk_root_saved"] == saved["disk_base"] == fork
+    bank.clear()
+    n_edit, bank.state = edit.load("project", revised, [], empty, {})
+    assert n_edit == fork
+    bank.ids, bank.prompt_end = revised[:n_edit], n_edit
+    bank._mark(n_edit)
+    edit_verified = run(bank, revised, b, n_edit, repeat=refs[1])
     print(
         json.dumps(
             dict(
@@ -141,6 +153,7 @@ def replay(lm, bits, tasks, root, fork, refs, run, empty):
                 log_edit=fork,
                 restored=n,
                 comparisons=verified,
+                tool_comparisons=edit_verified,
                 cache_mib=round(mem / MIB, 2),
                 peak_mib=round(mx.get_peak_memory() / MIB, 1),
                 exact=True,

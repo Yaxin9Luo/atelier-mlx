@@ -15,7 +15,7 @@ from .cache import common
 from .capacity import compact_at
 from .config import attention_stride
 from .protocol import compact
-from .symbols import evidence, requested_names
+from .symbols import BINDING, evidence, requested_names
 
 
 def preview_budget(turn, n, policy, spec, *, stats=None):
@@ -61,6 +61,8 @@ def preview_budget(turn, n, policy, spec, *, stats=None):
             changed_suffix=stats.get("cut_suffix", 0),
             deferred=bool(stats.get("cut_deferred")),
             symbol_lines=stats.get("symbol_lines", 0),
+            trimmed_excerpts=stats.get("trimmed_excerpts", 0),
+            trim_saved=stats.get("trim_saved", 0),
         )
     return report
 
@@ -116,16 +118,27 @@ class Excerpt:
             spans = merged
         return cls(len(data), hashlib.sha256(data).hexdigest()[:16], tuple(spans), len(extra))
 
-    def render(self, text, position):
+    def render(self, text, position, *, trim=False):
         marker = (
             f"[Atelier tool excerpt #{position} · {self.size} bytes · sha256 {self.digest} · partial]"
         )
-        pieces = [marker, text[:144], "…"]
+        head, tail = (48, 48) if trim else (144, 128)
+        pieces = [marker, text[:head], "…"]
         for start, end in self.spans:
             pieces.extend((text[start:end], "…"))
-        pieces.append(text[-128:])
+        pieces.append(text[-tail:])
         short = "\n".join(pieces)
         return short if len(short.encode()) < self.size else text
+
+    def can_trim(self, text):
+        """Keep both edges of errors, labeled decisions, tests and source bindings."""
+        if text.startswith("[tool_result is_error=true]"):
+            return False
+        # A label or identifier can straddle an original edge. Inspect
+        # extra context on both sides. Selected interior spans never shrink.
+        return not any(
+            EVIDENCE.search(piece) or BINDING.search(piece) for piece in (text[:256], text[-256:])
+        )
 
 
 def receipt(text, position, *, select=observations, names=None):
@@ -179,6 +192,7 @@ class Cut:
     digest: bytes
     rounds: int
     ranges: tuple = field(default=(), repr=False)
+    trim_end: int = 0
 
 
 class ToolWindows:
@@ -210,6 +224,9 @@ class ToolWindows:
         if old is None and end and resume is not None:
             old = resume(turn, {group.stop for group in groups[:-1]})
             restored = old is not None
+        if old and old.trim_end and not policy.trim_excerpts:
+            # A custom cursor source must never enable additional elision.
+            old = None
         # Positions are advisory. Use them only after checking the whole
         # prefix. Keep planning side-effect free on rejected requests.
         ranges = dict(old.ranges) if old else {}
@@ -240,11 +257,32 @@ class ToolWindows:
                         stats["elided_bytes"] += index.size - len(short.encode())
                         msgs[i] = dict(msgs[i], content=short)
 
+        def trim(start, stop):
+            # Only touch results already excerpted. Re-render from their
+            # original bytes so earlier partial markers never accumulate.
+            for group in groups[:-1]:
+                if group.start < start or group.stop > stop:
+                    continue
+                for i in group:
+                    if msgs[i] is turn.messages[i]:
+                        continue
+                    raw = turn.messages[i]["content"]
+                    index = ranges.get(i) or Excerpt.locate(raw, self.select, names)
+                    if not index.can_trim(raw):
+                        continue
+                    short = index.render(raw, i, trim=True)
+                    stats["elided_bytes"] += len(msgs[i]["content"].encode()) - len(short.encode())
+                    stats["trimmed_excerpts"] = stats.get("trimmed_excerpts", 0) + 1
+                    msgs[i] = dict(msgs[i], content=short)
+
+        trim_end = old.trim_end if old else 0
         if old:
             shrink(0, old.end)
+            if trim_end:
+                trim(0, trim_end)
             if restored:
                 stats["disk_cut_restored"] = 1
-                old = Cut(old.end, old.digest, old.rounds, tuple(ranges.items()))
+                old = Cut(old.end, old.digest, old.rounds, tuple(ranges.items()), trim_end)
         ids = encode(msgs)
 
         def planned(tokens, cut):
@@ -270,37 +308,42 @@ class ToolWindows:
         # in batches before the hard limit instead of changing one item per turn.
         ceiling = policy.context - policy.output
         trigger = compact_at(policy.context, policy.output)
-        if end and len(ids) >= trigger and (not old or old.end < end):
+        # The latest full group and the two most recent earlier groups
+        # are protected from second-stage shortening, including parallel calls.
+        target = groups[-4].stop if policy.trim_excerpts and len(groups) >= 4 else 0
+        advance = not old or old.end < end
+        if end and len(ids) >= trigger and (advance or target > trim_end and len(ids) > ceiling):
             prior = stats.copy()
             before = msgs.copy()
-            shrink(old.end if old else 0, end)
-            if stats["excerpts"] > prior["excerpts"]:
-                smaller = encode(msgs)
-                if len(smaller) < len(ids):
-                    prefix = common(ids, smaller)
-                    saved = len(ids) - len(smaller)
-                    suffix = len(smaller) - prefix
-                    if not self.eager and len(ids) <= ceiling and saved < max(ceiling - trigger, suffix):
-                        # Rewriting early tool results invalidates everything
-                        # after them on a causal decoder. If the original fits,
-                        # wait until one cut buys at least the 20% reserve and
-                        # covers the length of the rewritten tail. Always
-                        # attempt a beneficial cut above the input ceiling.
-                        stats, msgs = prior, before
-                        stats["cut_deferred"] = 1
-                        return planned(ids, old)
-                    stats.update(
-                        compacted=1,
-                        saved_tokens=saved,
-                        cut_prefix=prefix,
-                        cut_suffix=suffix,
-                    )
-                    stats["compact_round"] += 1
-                    digest = digests.get(end) or prefix_ids(turn, {end})[end]
-                    cut = Cut(end, digest, stats["compact_round"], tuple(ranges.items()))
-                    return planned(smaller, cut)
-                stats = prior
-                msgs = before
+            if advance:
+                shrink(old.end if old else 0, end)
+            smaller = encode(msgs) if stats["excerpts"] > prior["excerpts"] else ids
+            if target > trim_end and min(len(ids), len(smaller)) > ceiling:
+                saved_stats, saved_messages = stats.copy(), msgs.copy()
+                trim(trim_end, target)
+                count = stats.get("trimmed_excerpts", 0)
+                if count > saved_stats.get("trimmed_excerpts", 0):
+                    reduced = encode(msgs)
+                    if len(reduced) < min(len(ids), len(smaller)):
+                        stats["trim_saved"] = min(len(ids), len(smaller)) - len(reduced)
+                        smaller, trim_end = reduced, target
+                    else:
+                        stats, msgs = saved_stats, saved_messages
+            if len(smaller) < len(ids):
+                prefix = common(ids, smaller)
+                saved = len(ids) - len(smaller)
+                suffix = len(smaller) - prefix
+                if not self.eager and len(ids) <= ceiling and saved < max(ceiling - trigger, suffix):
+                    # Avoid rebuilding a suffix larger than the space saved.
+                    stats, msgs = prior, before
+                    stats["cut_deferred"] = 1
+                    return planned(ids, old)
+                stats.update(compacted=1, saved_tokens=saved, cut_prefix=prefix, cut_suffix=suffix)
+                stats["compact_round"] += 1
+                digest = digests.get(end) or prefix_ids(turn, {end})[end]
+                cut = Cut(end, digest, stats["compact_round"], tuple(ranges.items()), trim_end)
+                return planned(smaller, cut)
+            stats, msgs = prior, before
         return planned(ids, old)
 
     def commit(self, scope, cut):

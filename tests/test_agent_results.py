@@ -11,6 +11,32 @@ from scripts.measure_tools import verify_pair
 
 
 class AgentResultsTests(TestCase):
+    def test_coverage_is_independent_of_final_response_and_error_count(self):
+        from scripts.check_native_compact import Coverage
+
+        c = Coverage(1, 3)
+        last = "Batch 0 entry 00002 ends in a stable record."
+        c.observe(last + last)
+        self.assertEqual(c.totals()["tails_received"], 1)
+        self.assertEqual(c.totals()["full_files"], 0)
+        c.observe("Batch 0 entry 00000 ends in a stable record.")
+        c.observe("Batch 0 entry 00001 ends in a stable record.")
+        self.assertEqual(c.totals()["full_files"], 1)
+
+        controls = memory()["enforced_windows"]
+        for group in controls.values():
+            self.assertTrue(group["trim"]["passed"])
+            self.assertEqual(group["trim"]["errors"], 0)
+        self.assertEqual(controls["64x380"]["default"]["errors"], 21)
+        self.assertTrue(controls["64x380"]["default"]["passed"])
+        self.assertEqual(controls["24x720"]["early"]["summary_errors"], 4)
+        group = controls["64x720"]
+        self.assertFalse(group["both"]["passed"])
+        self.assertEqual(group["both"]["errors"], 0)
+        self.assertEqual(group["symbols"]["errors"], 2)
+        self.assertEqual(group["trim"]["rows"], 46080)
+        self.assertEqual(group["trim"]["trim_saved"], 3518)
+
     def test_memory_controls_and_failed_alternatives(self):
         a = memory()
         self.assertEqual(a["cold_cuts"]["16/64/0"]["disk"], [1434, 1810])
@@ -28,6 +54,8 @@ class AgentResultsTests(TestCase):
         self.assertEqual(a["wake"]["reuse"]["completed"], 12)
         self.assertEqual(a["wake"]["fresh"]["wait_ms"], 489.5)
         self.assertEqual(a["wake"]["reuse"]["wait_ms"], 165.6)
+        self.assertEqual(a["trim_wakes"]["ssd"]["append_s"], [1.4027, 1.4348])
+        self.assertEqual(a["trim_wakes"]["fresh"]["retry_s"], [3.6129, 2.7598])
         self.assertEqual(a["branch_encoding"]["qwen27/620/retry"], [9.701, 0.159])
         self.assertEqual(a["client_windows"]["claude"]["peaks"], [64340, 26078])
         self.assertEqual(a["client_windows"]["codex"]["peaks"], [20083, 10876])

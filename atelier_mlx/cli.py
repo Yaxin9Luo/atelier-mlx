@@ -153,6 +153,11 @@ def parser():
         help="allow lossy excerpts of older, completed text tool results near the context limit",
     )
     launch.add_argument(
+        "--trim-excerpts",
+        action="store_true",
+        help="with --compact-tools, shorten older excerpts again only if the full reply reserve still does not fit",
+    )
+    launch.add_argument(
         "--keep-symbols",
         action="store_true",
         help="with --compact-tools, try to keep two short fragments matching names in the opening user turn",
@@ -362,6 +367,11 @@ def format_count(payload):
         lines.append(
             f"{tool['excerpts']:,} excerpts · {tool['saved_tokens']:,} positions saved by the new cut"
         )
+        if tool.get("trimmed_excerpts"):
+            lines.append(
+                f"{tool['trimmed_excerpts']:,} older excerpts shortened · "
+                f"{tool['trim_saved']:,} of the new savings from shortening"
+            )
     if wake := data.get("wake"):
         estimate = "room estimated" if wake["estimated_room"] else "insufficient or unknown headroom"
         lines.append(f"Standby · {wake['minimum_mib']:,} MiB estimated wake floor · {estimate}")
@@ -684,8 +694,13 @@ def execute(a):
                 if not spec.vision:
                     raise ValueError("--cache-edits requires a hybrid model. Text KV can already rewind")
                 plan = replace(plan, cache_edits=True)
-            if a.compact_tools or a.keep_symbols:
-                plan = replace(plan, compact_tools=a.compact_tools, keep_symbols=a.keep_symbols)
+            if a.compact_tools or a.keep_symbols or a.trim_excerpts:
+                plan = replace(
+                    plan,
+                    compact_tools=a.compact_tools,
+                    keep_symbols=a.keep_symbols,
+                    trim_excerpts=a.trim_excerpts,
+                )
                 print(
                     "Opt-in tool compaction: older tool outputs may be excerpted. Keep the full history in your client.",
                     flush=True,

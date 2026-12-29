@@ -145,9 +145,15 @@ class Text:
             if self.disk and (not used or self.disk.interval) and done == total - 1:
                 # A changed message often replaces the template's trailing
                 # assistant opener. Keep that tail out of a durable parent.
-                end = parent_end(
-                    len(ids), used + done, self.disk.interval, chunk if policy.aligned_prefill else None
-                )
+                alignment = chunk if policy.aligned_prefill else None
+                end = parent_end(len(ids), used + done, self.disk.interval, alignment)
+                # The next excerpt changes the beginning of the last tool
+                # result, often thousands of rows before the volatile tail.
+                # All layers here support taking a prefix of a later cache.
+                tool = stats.get("tool_anchor")
+                if tool and self.disk.interval and not used:
+                    pos = parent_end(len(ids), tool, self.disk.interval, alignment)
+                    self.disk.write_root(scope, ids, pos, end, self.state, stats)
                 self.disk.write(scope, ids, [], end, self.state, stats)
 
         sampler = make_sampler(temp=turn.temp, top_p=turn.top_p)

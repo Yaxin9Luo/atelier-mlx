@@ -93,6 +93,28 @@ class WindowRestartTests(HomeTest):
         Snapshots("fixture", 1)
         self.assertFalse(self.marker.exists())
 
+    def test_two_boundaries_round_trip_with_the_same_verified_input(self):
+        self.turn = case(8)
+        self.plan = replace(PLAN, context=3800, compact_tools=True, trim_excerpts=True)
+        ids, stats, self.cut = ToolWindows().plan(self.turn, self.plan, tokens)
+        self.assertEqual(stats["trimmed_excerpts"], 5)
+        self.remember()
+        self.plan = replace(self.plan, context=32768)
+        recovered, again, cut = self.attempt(disk=Snapshots("fixture", 1))
+        self.assertEqual(ids, recovered)
+        self.assertEqual(cut, self.cut)
+        self.assertEqual(again["trimmed_excerpts"], 5)
+        self.assertEqual(again["disk_cut_restored"], 1)
+        self.assertNotIn("trim_saved", again)
+        end, rounds, digest, boundary = json.loads(self.marker.read_bytes())
+        self.assertEqual(boundary, self.cut.trim_end)
+        self.assertLess(self.marker.stat().st_size, cursors.MAX_SIZE)
+        # A valid digest for the original pair can't authorize a different
+        # group, an arbitrary offset, a downgrade or a boolean boundary.
+        for suffix in ([], [0], [True], [boundary - 4], [boundary + 1], [end], [2**30], ["3"]):
+            self.marker.write_text(json.dumps([end, rounds, digest, *suffix]))
+            self.assertIsNone(self.attempt()[2])
+
     def test_observes_quota_and_cache_clear(self):
         self.disk.remember_cut(self.turn.scope, self.cut, {})
         self.assertFalse(self.marker.exists())

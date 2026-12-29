@@ -57,6 +57,27 @@ python -m scripts.check_native_compact qwen27 --compare-tools --parts 8
 python -m scripts.check_native_compact qwen27 --compare-tools --parts 24
 ```
 
+### What happens when the server actually refuses a large request?
+
+In this [20-run replay](agent/enforced_windows.csv) the local gateway returns HTTP 400 whenever the tokenized input plus 4,096 output positions exceeds 32,768. Each cell shows **files fully admitted / refusals**. A file counts only if every generated row reached at least one accepted input, including the row with the port and the row with the decision. The harness also checks CLI completion and the last input for both facts. A refusal can be recovered by the client.
+
+| Files × rows | Client defaults | Earlier summary | Named excerpts | Earlier + named | Named + second trim |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 24 × 380 | 24 / 7 | 24 / 0 | 24 / 0 | 24 / 0 | 24 / 0 |
+| 64 × 380 | 64 / 21 | 64 / 0 | 64 / 0 | 64 / 0 | 64 / 0 |
+| 24 × 720 | 4 / 4 | 6 / 4 | 24 / 0 | 6 / 0 | 24 / 0 |
+| 64 × 720 | 4 / 4 | 6 / 4 | 64 / 2 | 6 / 0 | 64 / 0 |
+
+The earlier trigger uses the local `--agent-context` hint. Named excerpts use `--compact-tools --keep-symbols`. The last column adds `--trim-excerpts` with the default client trigger. On the longer files the earlier trigger alone led to four refusals of summary requests. The combined earlier + named arm stopped after six files with exit code 1 despite zero refusals. Counting only HTTP errors would miss these failures.
+
+The second trim fired once on the largest trace, shortening 49 old excerpts by 3,518 positions in total. The peak admitted input was 28,559 of 28,672. All 46,080 rows were seen across 65 accepted requests. Retention of individual rows in the last prompt is neither required nor expected. Compared with named excerpts alone, cumulative changed suffixes went from 1,034,851 to 1,025,014 positions. Much of the work is still reading new logs. The other three workloads never triggered the additional shortening.
+
+These are real Claude Code 2.1.358 file reads and Qwen3.8-27B token counts with a scripted responder. The script requests the next file and carries visible facts into summaries. It cannot measure model recall, autonomous tool choices or speed. Temporary paths and client versions can affect the counts.
+
+```sh
+python -m scripts.check_native_compact qwen27 --enforce --parts 64 --rows 720
+```
+
 ### Can the model read a retained value?
 
 Eight constructed histories ask for the last value of a setting from the first tool result. Six have unmarked assignments or calls, one uses prose only, and one has a labeled decision. Each contains an earlier value or a similar name. The final request is decoded once per arm in a fresh Qwen3-4B cache. Scores require the exact digits, with no tool calls. The [final inputs and answer flags](agent/symbol_answers.csv) record both tokenizers and the actual 4B generations.
@@ -146,6 +167,26 @@ One earlier aligned-parent trial missed the disk cache even after recovering its
 ```
 
 Swap steps 4 and 6 to reproduce the other cuts. For the unaligned 4-bit group 64 control omit `--aligned`. Observation mode keeps the input, disk and session checks and reports model errors without hiding the unsuccessful rows.
+
+### Returning to a changed tool result
+
+With large logs, the last 128 tokens can lie far beyond the point where the next excerpt changes the prompt. A first SSD trial missed that fork. For a segmented cold write the service can now save the parent before the tool changes. Full attention allows a shorter view of an existing KV stack. The hybrid backend must visit that position during prefill to save its recurrent state too. If a template checkpoint already has priority it keeps its slot.
+
+In [four 4B sessions](agent/trim_wakes4.csv) we supplied 14 logs, appended a fifteenth and retried that request. The model was unloaded after each turn. The first request shortened 11 old excerpts by 693 positions in total. All 12 answers matched the requested value and all 36 CPU counts matched. Every observed idle interval reported zero active MLX bytes. These times include queue and weight loading.
+
+| Request | Input | SSD reuse | No SSD, first token (s) | SSD, first token (s) |
+| --- | ---: | ---: | ---: | ---: |
+| Cold | 2,903 | 0 | 2.596, 2.874 | 2.810, 2.832 |
+| Append | 3,091 | 1,951 | 2.776, 2.774 | 1.403, 1.435 |
+| Retry | 3,091 | 2,963 | 3.613, 2.760 | 0.477, 0.486 |
+
+Session order was SSD, memory only, memory only, SSD. Two observations per arm on a shared machine give a functional check and a latency range. Initial cache creation costs time and writes sensitive activations to disk. The separate `check_layers` diagnostic compared the tool fork on the first four real 27B layers against a partition-matched cold reference. All 9 native, 13 eight-bit and 13 four-bit tensor and hidden-state comparisons matched. No 27B wake timing is inferred from that check.
+
+```sh
+python -m scripts.check_standby qwen4 --start-standby --keep-symbols --trim-excerpts
+python -m scripts.check_standby qwen4 --start-standby --keep-symbols --trim-excerpts --ssd
+python -m scripts.check_layers qwen27
+```
 
 ### Releasing weights without losing the endpoint
 

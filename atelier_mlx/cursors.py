@@ -41,7 +41,11 @@ def remove(page):
 
 
 def tag(identity, scope, uid, cut):
-    header = json.dumps(["window-v1", identity, scope, uid, cut.end, cut.rounds], separators=(",", ":"))
+    fields = ["window-v1", identity, scope, uid, cut.end, cut.rounds]
+    if cut.trim_end:
+        fields[0] = "window-v2"
+        fields.append(cut.trim_end)
+    header = json.dumps(fields, separators=(",", ":"))
     return hashlib.sha256(header.encode() + b"\0" + cut.digest).hexdigest()
 
 
@@ -49,9 +53,12 @@ def write(page, identity, scope, cut):
     p = path(page)
     if p.is_symlink() or p.exists() or not page.path.is_file() or page.path.is_symlink():
         return False
-    if not 1 <= cut.rounds <= cut.end <= 10_000_000:
+    if not 1 <= cut.rounds <= cut.end <= 10_000_000 or not 0 <= cut.trim_end < cut.end:
         return False
-    save(p, [cut.end, cut.rounds, tag(identity, scope, page.uid, cut)])
+    marker = [cut.end, cut.rounds, tag(identity, scope, page.uid, cut)]
+    if cut.trim_end:
+        marker.append(cut.trim_end)
+    save(p, marker)
     return True
 
 
@@ -68,23 +75,26 @@ def restore(pages, identity, turn, ends):
             if len(raw) > MAX_SIZE:
                 continue
             parsed = json.loads(raw)
-            if not isinstance(parsed, list) or len(parsed) != 3:
+            if not isinstance(parsed, list) or len(parsed) not in (3, 4):
                 continue
-            end, rounds, digest = parsed
+            end, rounds, digest = parsed[:3]
+            trim = parsed[3] if len(parsed) == 4 else 0
             if (
                 type(end) is int
                 and end in ends
+                and type(trim) is int
+                and (len(parsed) == 3 or 0 < trim < end and trim in ends)
                 and type(rounds) is int
                 and 1 <= rounds <= end
                 and isinstance(digest, str)
                 and len(digest) == 64
             ):
-                hints.append((end, rounds, page.uid, digest))
+                hints.append((end, rounds, trim, page.uid, digest))
         except (OSError, ValueError, RecursionError):
             continue
     digests = prefix_ids(turn, {e for e, *_ in hints})
-    for end, rounds, uid, digest in sorted(hints, reverse=True):
-        cut = Cut(end, digests[end], rounds)
+    for end, rounds, trim, uid, digest in sorted(hints, reverse=True):
+        cut = Cut(end, digests[end], rounds, trim_end=trim)
         if tag(identity, turn.scope, uid, cut) == digest:
             return cut
     return None

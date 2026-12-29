@@ -314,6 +314,7 @@
       if (q.indexed_excerpts && !q.compacted) notes.push("沿用摘录 " + number(q.indexed_excerpts));
       if (q.disk_cut_restored) notes.push("恢复摘录边界");
       if (q.cut_deferred) notes.push("暂缓摘录");
+      if (q.trim_saved) notes.push("旧摘录再省 " + number(q.trim_saved));
       if (q.hot_hit) notes.push("热命中");
       if (q.disk_hits) notes.push("SSD");
       if (q.disk_base) notes.push("增量写入");
@@ -458,6 +459,7 @@
       if (r.park_anchor) stats.push(["切换时可保留边界", number(r.park_anchor) + " token"]);
       if (r.visual_mib) stats.push(["图像特征及网格", fmt(r.visual_mib, " MiB", 2)]);
       if (r.excerpts) stats.push(["摘录条数 · 本次新省", number(r.excerpts) + " · " + number(r.saved_tokens || 0) + " token"]);
+      if (r.trimmed_excerpts) stats.push(["二次缩短 · 计入上项", number(r.trimmed_excerpts) + " 条 · " + number(r.trim_saved || 0) + " token"]);
       if (r.symbol_lines) stats.push(["摘录匹配代码标识符", number(r.symbol_lines) + " 处"]);
       if (r.indexed_excerpts) stats.push(["沿用摘录位置", number(r.indexed_excerpts) + " 条 · 跳过重新筛选"]);
       if (r.disk_cut_saved || r.disk_cut_restored) stats.push(["SSD 摘录边界", [r.disk_cut_restored && "已核验并恢复", r.disk_cut_saved && "已保存"].filter(Boolean).join(" · ")]);

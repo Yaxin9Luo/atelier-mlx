@@ -45,7 +45,12 @@ def _inputs(turn, policy, windows, backend, encode, *, vision, count):
     if policy.compact_tools:
         disk = getattr(backend, "disk", None)
         source = {"resume": disk.resume_cut} if isinstance(disk, Snapshots) else {}
-        ids, measured, cut = windows.plan(turn, policy, encode, anchor=vision and not count, **source)
+        # Full-attention text can roll back in RAM. A segmented disk
+        # snapshot still needs a durable parent before the next tool edit.
+        segmented = isinstance(disk, Snapshots) and disk.interval > 0
+        ids, measured, cut = windows.plan(
+            turn, policy, encode, anchor=(vision or segmented) and not count, **source
+        )
     else:
         ids = encode(turn.messages)
     preview = count and turn.preflight

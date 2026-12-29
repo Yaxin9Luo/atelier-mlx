@@ -20,6 +20,67 @@ def tokens(messages):
 
 
 class MemoryTests(HomeTest):
+    def test_second_stage_respects_the_reply_budget_and_never_touches_recent_groups(self):
+        with self.assertRaisesRegex(ValueError, "compact-tools"):
+            replace(PLAN, trim_excerpts=True)
+        self.assertNotIn("trim_excerpts", PLAN.public())
+        p = replace(PLAN, compact_tools=True, trim_excerpts=True, context=3800)
+        turn = case(8)
+        before = copy.deepcopy(turn)
+        ordinary, _, _ = ToolWindows().plan(turn, replace(p, trim_excerpts=False), tokens)
+        self.assertGreater(len(ordinary), p.context - p.output)
+        w = ToolWindows()
+        ids, stats, cut = w.plan(turn, p, tokens)
+        self.assertLessEqual(len(ids), p.context - p.output)
+        self.assertEqual(len(ordinary) - len(ids), stats["trim_saved"])
+        self.assertEqual(stats["trimmed_excerpts"], 5)
+        self.assertEqual(sanitize(stats), stats)
+        self.assertEqual(cut.trim_end, exchanges(turn.messages)[-4].stop)
+        self.assertIn("DECISION: selected target = COBALT.", ids)
+        self.assertIn(turn.messages[-2]["content"], ids)
+        self.assertEqual(turn, before)
+        self.assertFalse(w.cuts, "Plans are advisory until the request is admitted")
+        tool = preview_budget(turn, len(ids), p, TEXT, stats=stats)["tool_window"]
+        self.assertEqual(tool["trim_saved"], stats["trim_saved"])
+        self.assertEqual(tool["trimmed_excerpts"], 5)
+        # Ordinary excerpts fit exactly. No earlier rewrite is justified.
+        room = replace(p, context=len(ordinary) + p.output)
+        result, _, initial = w.plan(turn, room, tokens)
+        self.assertEqual(result, ordinary)
+        self.assertEqual(initial.trim_end, 0)
+        w.commit(turn.scope, initial)
+        # An appended question can exhaust the budget without a new tool.
+        after = copy.deepcopy(turn)
+        after.messages[-1]["content"] += "x"
+        result, extra, second = w.plan(after, room, tokens)
+        self.assertEqual(result, ids + "x")
+        self.assertEqual(extra["trim_saved"], stats["trim_saved"])
+        self.assertEqual(second.end, initial.end)
+        w.commit(turn.scope, second)
+        repeated, again, _ = w.plan(after, room, tokens)
+        self.assertEqual(repeated, result)
+        self.assertEqual(again["compacted"], 0)
+        self.assertNotIn("trim_saved", again)
+        self.assertEqual(again["trimmed_excerpts"], 5)
+        self.assertEqual(repeated.count("[Atelier tool excerpt"), 7)
+
+    def test_second_stage_keeps_errors_edge_evidence_and_middle_bindings(self):
+        turn = case(8)
+        turn.messages[0]["content"] += " Check `cachePort`."
+        first, second, third, fourth, fifth, *_ = exchanges(turn.messages)
+        turn.messages[first.start]["content"] = "[tool_result is_error=true]\n" + "a" * 800
+        turn.messages[second.start]["content"] = "b" * 760 + "\nTests passed: 72\n" + "b" * 62
+        turn.messages[third.start]["content"] = "c" * 67 + "\ncachePort = 998\n" + "c" * 800
+        turn.messages[fourth.start]["content"] = "d" * 380 + "\ncachePort = 123\n" + "d" * 400
+        turn.messages[fifth.start]["content"] = "e" * 77 + "\n决策：保留接口\n" + "e" * 747
+        p = replace(PLAN, compact_tools=True, keep_symbols=True, trim_excerpts=True)
+        ids, stats, _ = ToolWindows().plan(turn, p, tokens)
+        for group in (first, second, third, fifth):
+            pos = group.start
+            self.assertIn(receipt(turn.messages[pos]["content"], pos), ids)
+        self.assertEqual(stats["trimmed_excerpts"], 1)
+        self.assertIn("cachePort = 123", ids)
+
     def test_excerpt_keeps_latest_decision_and_outcome_under_distractors(self):
         from scripts.measure_receipts import CASES, original
 
