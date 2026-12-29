@@ -39,6 +39,17 @@
 <article id="windowUse"></article>
 <article id="residentUse"></article>
 </div>
+<article id="projectedUse" hidden>
+<div class="row"><h2>窗口与缓存估算</h2><span class="fine" id="budgetHint"></span></div>
+<div class="plan-controls">
+<label for="planRows">上下文 <output id="planValue" for="planRows"></output></label>
+<input id="planRows" type="range" min="1" step="1" aria-describedby="budgetNote">
+<label id="copyLabel">GDN 快照 <select id="planCopies"><option value="1">1 份</option><option value="2">2 份</option><option value="3" selected>3 份</option><option value="4">4 份</option><option value="5">5 份</option></select></label>
+</div>
+<div id="projectedBars"></div>
+<div class="mem-key"><span>注意力 KV</span><span id="stateCost"></span></div>
+<p class="note" id="budgetNote"></p>
+</article>
 <article id="timeline">
 <div class="row"><h2>每次请求的上下文</h2><span class="fine" id="memoryRange"></span></div>
 <div class="mem-key"><span>精确复用</span><span>新计算</span><span>预留输出</span><span>空余</span></div>

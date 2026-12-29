@@ -7,6 +7,7 @@ from tempfile import TemporaryDirectory
 from playwright.sync_api import sync_playwright
 
 from atelier_mlx.bench import summarize
+from atelier_mlx.capacity import layouts_for
 from atelier_mlx.report import demo, export
 
 
@@ -15,6 +16,7 @@ def run():
         fixture = demo()
         fixture["info"]["startup"] = dict(load_s=3.72, warmup_s=1.12, ready_s=4.91)
         fixture["info"]["policy"].update(compact_tools=True, hot_mib=768, kv_bits=8)
+        fixture["info"]["budget"] = layouts_for(65536, 153944064, 32768, 4096, 768)
         fixture["rows"][-2].update(output_limit=1, tool_rejected=1)
         last = fixture["rows"][-1]
         last.update(
@@ -44,6 +46,7 @@ def run():
             cache_resets=1,
         )
         expired = export(fixture, Path(temp) / "expired.html")
+        fixture["info"].pop("budget")  # Old schema-1 archive.
         fixture["rows"] = fixture["rows"][:4]
         for row, case in zip(fixture["rows"], ("cold", "repeat", "suffix", "control"), strict=True):
             row.update(scenario=case, input=4096, output=96, exact=1)
@@ -102,7 +105,18 @@ def run():
             assert "输出用尽" in page.locator(".mem-flow").nth(1).inner_text()
             assert "工具未解析" in page.locator(".mem-flow").nth(1).inner_text()
             assert "8 位 · 有损" in page.locator("#residentUse").inner_text()
+            assert "22,937" in page.locator("#budgetHint").inner_text()
+            assert "1,528.4 MiB" in page.locator(".plan-band.chosen").inner_text()
+            assert "当前" in page.locator(".plan-band.chosen").inner_text()
+            page.locator("#planCopies").select_option("1")
+            page.locator("#planRows").press("Home")
+            assert "256 token" in page.locator("#planValue").inner_text()
+            assert "155.3 MiB" in page.locator(".plan-band.chosen").inner_text()
+            page.locator("#planRows").press("End")
+            page.locator("#planCopies").select_option("3")
             fits()
+            page.locator("#projectedUse").screenshot(path=files / f"capacity-{w}.png")
+            page.evaluate("window.scrollTo(0,0)")
             page.screenshot(path=files / f"memory-{w}.png")
             page.locator(".mem-flow").first.click()
             assert "工具快照目标" in page.locator("#detail").inner_text()
@@ -112,6 +126,7 @@ def run():
                 assert page.locator("#table tr[data-id]").count() == 1
             page.locator("[data-screen=tuning]").click()
             assert "MTP" in page.locator("#config").inner_text()
+            assert "34.0 KiB" in page.locator("#config").inner_text()
             assert "4.91 s" in page.locator("#config").inner_text()
             fits()
             page.locator("[data-screen=overview]").click()
@@ -127,6 +142,8 @@ def run():
             assert "不报告加速比" in page.locator("#warning").inner_text()
             assert page.locator("#benchmark").inner_text().count("不报告加速比") == 2
             assert "采样峰值压力" in page.locator("#system").inner_text()
+            page.locator("[data-screen=memory]").click()
+            assert page.locator("#projectedUse").is_hidden()
             fits()
             assert not problems, problems
             page.close()

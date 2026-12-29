@@ -14,20 +14,24 @@ def compact_at(context, cap):
 
 
 def estimate(spec, plan):
-    rows = ((plan.context + PAGE_ROWS - 1) // PAGE_ROWS) * PAGE_ROWS
     fixed = spec.snapshot_bytes if spec.vision else 0
+    return layouts_for(spec.kv_bytes, fixed, plan.context, plan.output, plan.hot_mib)
+
+
+def layouts_for(native, fixed, context, output, hot_mib):
+    rows = ((context + PAGE_ROWS - 1) // PAGE_ROWS) * PAGE_ROWS
     layouts = []
     for bits in (16, 8, 4):
-        stride = attention_stride(spec.kv_bytes, bits)
+        stride = attention_stride(native, bits)
         # Budget for a single parked entry with just one exact GDN copy.
         # Valid boundaries and other entries can only reduce usable positions.
         parked = 0
-        if plan.hot_mib:
+        if hot_mib:
             parked = None
             if fixed is not None:
-                room = max(0, plan.hot_mib * MIB - ENTRY_OVERHEAD - fixed)
+                room = max(0, hot_mib * MIB - ENTRY_OVERHEAD - fixed)
                 page = PAGE_ROWS * (stride + TOKEN_OVERHEAD)
-                parked = min(plan.context, room // page * PAGE_ROWS)
+                parked = min(context, room // page * PAGE_ROWS)
         layouts.append(
             dict(
                 bits=bits,
@@ -38,8 +42,8 @@ def estimate(spec, plan):
             )
         )
     return dict(
-        compact_hint=compact_at(plan.context, plan.output),
-        prompt_limit=plan.context - plan.output,
+        compact_hint=compact_at(context, output),
+        prompt_limit=context - output,
         page_rows=PAGE_ROWS,
         snapshot_bytes=fixed,
         layouts=layouts,

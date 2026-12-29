@@ -161,7 +161,49 @@
     });
     return '<span class="mem-meter" aria-hidden="true">' + fields.join("") + "</span>";
   }
+  function projectedUse() {
+    const { budget: b, policy: p } = data.info;
+    const enabled = b?.layouts?.length && b.page_rows > 0;
+    $("projectedUse").hidden = !enabled;
+    if (!enabled) return;  // Archives made before per-model capacity reporting.
+    const rows = $("planRows"), count = $("planCopies");
+    const key = [data.info.id, p.context, b.page_rows].join("/");
+    if (rows.dataset.run !== key) {
+      rows.dataset.run = key;
+      rows.max = String(Math.ceil(p.context / b.page_rows));
+      rows.value = rows.max;
+      count.value = "3";
+    }
+    const allocated = Number(rows.value) * b.page_rows, logical = Math.min(allocated, p.context);
+    const copies = b.snapshot_bytes ? Number(count.value) : 0, fixed = copies * (b.snapshot_bytes || 0);
+    const total = b.layouts[0].window_bytes + 5 * (b.snapshot_bytes || 0);
+    const sizes = (n) => fmt(n / 1048576, " MiB", 1);
+    const isHybrid = Boolean(b.snapshot_bytes);
+    $("copyLabel").hidden = !isHybrid;
+    $("stateCost").hidden = !isHybrid;
+    $("stateCost").textContent = isHybrid ? "循环状态 · 每份 " + sizes(b.snapshot_bytes) : "";
+    $("budgetHint").textContent = "预留最大输出时，建议在输入约 " + number(b.compact_hint) + " token 时交接";
+    $("planValue").textContent = number(logical) + " token";
+    rows.setAttribute("aria-valuetext", $("planValue").textContent);
+    const bits = p.kv_bits || 16;
+    html("projectedBars", b.layouts.map((v) => {
+      const selected = v.bits === bits, kv = allocated * v.bytes_per_token;
+      const label = number(v.bits) + " 位" + (selected ? " · 当前" : "");
+      return '<div class="plan-band' + (selected ? ' chosen' : '') + '">' +
+        '<strong>' + label + '</strong>' + meter(total, [kv, fixed]) +
+        '<b>' + sizes(kv + fixed) + '</b><span>' + fmt(v.bytes_per_token / 1024, " KiB / token", 1) + '</span></div>';
+    }).join(""));
+    const active = b.layouts.find(v => v.bits === bits);
+    const park = p.hot_mib && active?.one_parked_prefix != null ?
+      " 当前精度下，若闲置池只放一个分支，最多约 " + number(active.one_parked_prefix) + " 个位置，实际取决于可恢复边界。" : "";
+    const detail = b.snapshot_bytes == null ? "循环状态大小未知，仅计注意力。" : "";
+    $("budgetNote").textContent = "拖动只改变估算。按 " + number(b.page_rows) +
+      " 个位置对齐，不含权重、闲置分支与工作区。低于 16 位可能损失精度。" + detail + park;
+  }
+  $("planRows").addEventListener("input", projectedUse);
+  $("planCopies").addEventListener("change", projectedUse);
   function memoryView() {
+    projectedUse();
     const plan = data.info.policy, rows = runningRows(), ctx = plan.context;
     const completed = data.rows.filter((r) => r.status === 200);
     const r = rows.findLast((v) => Number.isFinite(v.input));
@@ -240,11 +282,12 @@
   }
   function profile() {
     const { model: m, policy: p, calibration: c } = data.info;
+    const bytes = data.info.budget?.layouts?.find(v => v.bits === (p.kv_bits || 16))?.bytes_per_token;
     const summary = [
       ["会话总窗口", number(p.context) + " token"],
       ["单轮最大输出", number(p.output) + " token"],
       ["预填充分块上限", number(p.prefill)],
-      ["每个位置的 KV 估算", fmt(m.kv_bytes / 1024, " KiB", 1)],
+      [bytes ? "当前精度每个位置的 KV" : "原生精度每个位置的 KV", fmt((bytes || m.kv_bytes) / 1024, " KiB", 1)],
       ["本地磁盘缓存", data.info.ssd_mib ? number(data.info.ssd_mib) + " MiB" : "关闭"],
       ["闲置分支预算", p.hot_mib ? number(p.hot_mib) + " MiB" : "关闭"],
       ["缓存闲置回收", data.info.cache_idle ? fmt(data.info.cache_idle, " s", 0) : "关闭"],

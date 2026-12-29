@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from .config import home, private_dir
+from .capacity import layouts_for
+from .config import MIB, home, private_dir
 from .protocol import CHAT, MESSAGE, RESPONSES, compact
 from .server import ASSETS
 from .telemetry import run_id
@@ -91,6 +92,7 @@ def demo():
                 draft=True,
             ),
             hardware=dict(chip="Apple Silicon", memory_gib=36),
+            budget=layouts_for(65536, int(146.8125 * MIB), 32768, 4096, 0),
             policy=dict(context=32768, output=4096, prefill=768, block=3, long_block=2, threshold=65536),
         ),
         state="demo",
