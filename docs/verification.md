@@ -42,6 +42,16 @@
 
 前两条使用本地分词器和图片预处理规则，禁止加载权重。覆盖独立 CPU 计数、卸载后的计数、HTTP 预检、生成时的预算检查及超窗拒绝。后两条实际加载模型，在同一个临时端口连续唤醒，校验答案、摘录、输入计数和卸载后 MLX 活跃内存。测试数据为合成工具历史，临时目录自动清理。默认不写 SSD。加 `--ssd` 才会为该测试写入临时激活快照。
 
+## 在隔离的仓库副本里验证修复
+
+`python3 -m scripts.check_native_repair --check-only` 使用标准库，先验证三项原版测试会分别发现预设错误，再验证可信原件能通过。`parent` 复现旧版磁盘父段错误。`budget` 与 `fork` 是人工引入的内存预算和前缀边界错误。
+
+```sh
+.venv/bin/python -m scripts.check_native_repair qwen4 --cases parent --standby
+```
+
+这一条会加载本地权重，需要 macOS 已安装 Claude Code。每题使用独立临时目录、回环端口与空白配置，只允许 Read 和 Edit。给出故障描述、测试名和文件路径。每题最多 18 次模型请求。`reads` 和 `edits` 统计发出的动作，`read_source`、`read_test` 和 `edited_source` 需要后续请求携带对应的非错误工具回执。脚本单独核对测试文件和目录完整性，拒绝符号链接，解析源码后比较整份抽象语法树。不会运行模型写入的程序。`reference` 可能低估语义相同但写法不同的修复。`complete` 还要求上述三个回执、请求和客户端正常退出、最后一轮没有被输出上限截断。这个小实验无法估计开放仓库任务的解决率。
+
 ## 混合架构
 
 已按 [固定清单](../atelier_mlx/catalog.py) 核对本地 4B、27B、MTP 共 5 个权重文件的 SHA-256。用实际分词器检查两种模型的中途 system 消息，以及 27B 的 off、low、medium、xhigh 模板。这些步骤没有加载完整 27B 推理权重。
