@@ -277,7 +277,7 @@
         ...(data.info.unloads ? [
           ["最近卸载释放 · 剩余 MLX", MiB(data.info.standby_freed_mib) + " · " + MiB(data.info.standby_active_mib)],
           ...(data.info.last_park ? [
-            ["上次卸载原因 · 压力待机总数", ({idle: "闲置", warning: "持续告警", swap: "换出增长"})[data.info.last_park] + " · " + number(data.info.pressure_parks || 0) + " 次"],
+            ["上次卸载原因 · 压力待机总数", ({idle: "闲置", warning: "持续告警", swap: "换出增长", reserve: "让出预留内存"})[data.info.last_park] + " · " + number(data.info.pressure_parks || 0) + " 次"],
           ] : []),
         ] : []),
         ...(data.info.start_standby || data.info.standby_after ? [

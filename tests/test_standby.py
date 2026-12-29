@@ -217,6 +217,32 @@ class StandbyTests(HomeTest):
         self.assertEqual(mon.info["last_park"], "warning")
         self.assertEqual(mon.state, "unloading")
 
+    def test_idle_reserve_requires_a_sustained_shortage_and_opt_in(self):
+        app, _, _, vm = self.fixture()
+        app.standby_after = 60
+        app.monitor.state = "ready"
+        app.monitor.system.update(pressure=1)
+        vm.return_value = Reading(1, 0, 511)
+        with patch("atelier_mlx.server.time.monotonic", return_value=10) as clock:
+            self.assertFalse(app._park_due(10))
+            vm.assert_not_called()
+            app.reserve_mib = 512
+            self.assertFalse(app._park_due(10))
+            clock.return_value = 10.95
+            self.assertFalse(app._park_due(10))
+            vm.return_value = Reading(1, 0, 512)
+            self.assertFalse(app._park_due(10))
+            vm.return_value = Reading(1, 0, 511)
+            clock.return_value = 12
+            self.assertFalse(app._park_due(10))
+            clock.return_value = 13
+            app.standby_after = 0
+            self.assertFalse(app._park_due(10))
+            app.standby_after = 60
+            self.assertTrue(app._park_due(10))
+            self.assertEqual(app.monitor.info["last_park"], "reserve")
+            self.assertEqual(app.monitor.state, "unloading")
+
     def test_swap_burst_parks_idle_worker_and_requires_safe_recovery(self):
         app, make, machines, _ = self.fixture()
         app.standby_after = 3600

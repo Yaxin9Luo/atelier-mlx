@@ -98,6 +98,10 @@ class AgentResultsTests(TestCase):
         self.assertEqual(a["admission"]["qwen4"], dict(preserved=1561, credit_mib=216))
         self.assertEqual(a["admission"]["qwen27"], dict(preserved=1733, credit_mib=96))
         self.assertEqual(a["parked_admission"], a["admission"])
+        self.assertEqual(
+            a["yield_idle"]["qwen4"],
+            dict(idle_release_s=1.302, freed_mib=2663.78, live_mib=0, correct=7),
+        )
         self.assertEqual(a["wake"]["fresh"]["completed"], 12)
         self.assertEqual(a["wake"]["reuse"]["completed"], 12)
         self.assertEqual(a["wake"]["fresh"]["wait_ms"], 489.5)

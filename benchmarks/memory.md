@@ -292,6 +292,12 @@ python -m scripts.check_standby qwen4 --start-standby --keep-symbols --ssd
 python -m scripts.check_standby qwen27 --start-standby --keep-symbols --ssd
 ```
 
+### Giving an idle Mac its reserve back
+
+`python -m scripts.check_reserve qwen4 --parked --yield-idle` runs the model and a loopback client. The probe lowers only the admission reader’s estimate to 1,023 MiB for a 1,024 MiB reserve. It allocates no pressure buffers. The real system watchdog remains enabled. In this trial the idle worker released 2,663.78 MiB of live MLX buffers in 1.302 seconds, ahead of its 60 s timeout. Live allocations fell to zero. This is an allocator reading, not process RSS.
+
+The CPU counter stayed available. A generation failed admission without a load. On restored headroom, one new load produced the seventh correct answer from scratch. The three returns before unload all reused 1,561 of 1,562 input positions. The first request after unload reused zero. [Measurements](agent/yield_idle.csv)
+
 ### Reusing CPU objects on wake
 
 In a separate [4B comparison](agent/wake4.csv), the endpoint started without weights in all eight sessions. Session order was reuse, reuse, fresh, fresh, fresh, fresh, reuse, reuse. Sessions 2, 3, 6 and 7 enabled the same SSD policy. Each session used the same three turns as above. All 24 answers and 72 preflight counts matched. Every unload checked before the next turn ended at zero MLX active bytes.

@@ -124,6 +124,7 @@ class Gateway:
         if reserve_mib and wake_floor * MIB > hw.memory:
             raise ValueError("The reserve and minimum model wake exceed physical memory")
         self.reserve_mib = reserve_mib
+        self._short_since = None
         self.spec = spec
         self.policy = policy
         self.mode = mode
@@ -444,7 +445,7 @@ class Gateway:
                 after = accelerator_bytes(reclaim=True)
                 with mon.lock:
                     mon.info["unloads"] = mon.info.get("unloads", 0) + 1
-                    if mon.info.get("last_park") in {"swap", "warning"}:
+                    if mon.info.get("last_park") in {"swap", "warning", "reserve"}:
                         mon.info["pressure_parks"] = mon.info.get("pressure_parks", 0) + 1
                     mon.info["standby_freed_mib"] = round(max(0, before - after) / 1048576, 2)
                     mon.info["standby_active_mib"] = round(after / 1048576, 2)
@@ -456,6 +457,7 @@ class Gateway:
 
     def _mark_standby(self):
         mon = self.monitor
+        self._short_since = None
         self.last_inference = None
         # The most recent periodic reading can still charge this worker for
         # the entire model. Refresh the VM before /ready can see standby.
@@ -601,6 +603,24 @@ class Gateway:
             mon.info[key] = round(mon.info.get(key, 0) + released / 1048576, 2)
             mon.persist()
 
+    def _reserve_due(self):
+        """Yield idle weights if other apps took the explicit reserve.
+
+        The machine can still show normal pressure. Require fresh, consecutive
+        VM readings over a second to ignore transient peaks. A new wake will
+        have to clear the full model floor as well as this reserve.
+        """
+        if not self.reserve_mib:
+            return False
+        vm = read_vm()
+        if not vm or vm.pressure != 1 or vm.reclaimable >= self.reserve_mib:
+            self._short_since = None
+            return False
+        now = time.monotonic()
+        if self._short_since is None:
+            self._short_since = now
+        return now - self._short_since >= 1
+
     def _park_due(self, last_active):
         """Surrender an idle model early only when standby was requested.
 
@@ -624,6 +644,8 @@ class Gateway:
                 reason = "swap"
             elif mon.system.get("pressure") == 2 and mon.bad >= 2:
                 reason = "warning"
+            elif self._reserve_due():
+                reason = "reserve"
             elif time.monotonic() - last_active >= self.standby_after:
                 reason = "idle"
             else:
@@ -671,6 +693,7 @@ class Gateway:
                     self.pending.wait(0.2)
                     continue
                 try:
+                    self._short_since = None
                     self.execute(engine, job)
                 except ConnectionAbortedError:
                     pass

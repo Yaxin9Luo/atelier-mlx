@@ -30,7 +30,7 @@ else:
     from check_context import EXPECTED, INSPECT, trace
 
 
-def observe(alias, reserve=1024, *, parked=False):
+def observe(alias, reserve=1024, *, parked=False, yield_idle=False):
     spec = resolve(alias)
     hw = Hardware.detect()
     require_runtime(spec, hw)
@@ -77,7 +77,16 @@ def observe(alias, reserve=1024, *, parked=False):
         ThreadPoolExecutor(max_workers=1) as pool,
         timing_window() as system,
     ):
-        app = Gateway(spec, plan, hw, start_standby=True, reserve_mib=reserve, record=False, idle=90)
+        app = Gateway(
+            spec,
+            plan,
+            hw,
+            start_standby=True,
+            reserve_mib=reserve,
+            standby_after=60 if yield_idle else 0,
+            record=False,
+            idle=90,
+        )
         ports = []
         worker = pool.submit(serve, app, 0, announce=ports.append)
         try:
@@ -151,6 +160,38 @@ def observe(alias, reserve=1024, *, parked=False):
                 report.update(
                     hot_mib=plan.hot_mib, returns=restored, hot_hits=2, resident_rejections=3, correct=6
                 )
+            if yield_idle:
+                # Model real contention by lowering only the service's view
+                # of available memory. Never allocate dummy pressure buffers.
+                limit = reserve - 1
+                started = time.monotonic()
+                while app.monitor.state != "standby":
+                    if worker.done():
+                        worker.result()
+                        raise RuntimeError("Worker quit before yielding its reserve")
+                    if time.monotonic() > started + 20:
+                        raise TimeoutError("Idle weights did not leave memory")
+                    app.stopping.wait(0.05)
+                delay = time.monotonic() - started
+                info = client.status()["info"]
+                assert info["last_park"] == "reserve" and info["pressure_parks"] == 1
+                assert info["standby_active_mib"] < 64
+                assert not client.call(COUNT, preview, "primary")["atelier"]["wake"]["estimated_room"]
+                denied("primary")
+                assert client.status()["info"]["reloads"] == 1
+                limit = None
+                final = answer()
+                assert final["info"]["reloads"] == 2 and final["info"]["wake_refusals"] == 2
+                assert final["rows"][-1]["reused"] == 0
+                report.update(
+                    reloads=2,
+                    correct=report["correct"] + 1,
+                    cold_rejections=2,
+                    idle_release_s=round(delay, 3),
+                    freed_mib=info["standby_freed_mib"],
+                    live_mib=info["standby_active_mib"],
+                    after_wake_reused=0,
+                )
         finally:
             app.stopping.set()
             app.pending.set()
@@ -166,5 +207,10 @@ if __name__ == "__main__":
     parser.add_argument(
         "--parked", action="store_true", help="Return to two projects at the credited memory floor"
     )
+    parser.add_argument(
+        "--yield-idle",
+        action="store_true",
+        help="Exercise the idle reserve, a refused cold turn, then a second load at normal headroom.",
+    )
     args = parser.parse_args()
-    observe(args.model, parked=args.parked)
+    observe(args.model, parked=args.parked, yield_idle=args.yield_idle)

@@ -385,6 +385,25 @@ def cold_cuts(root):
     return result
 
 
+def yield_idle(root):
+    data = table("yield_idle", "model", root)
+    require(("qwen4",) in data, "Missing idle release")
+    result = {}
+    for (name,), r in data.items():
+        require(r["reloads"] == r["cold_rejections"] == r["hot_hits"] == 2, "Unexpected loads")
+        require(r["resident_rejections"] == 3 and r["correct"] == 7, "Missing return")
+        require(r["reserve_mib"] == r["hot_mib"] == 1024, "Wrong memory limit")
+        require(
+            r["input"] - 1 == r["reused"] == r["return1"] == r["active"] == r["return2"],
+            "Unloaded too soon",
+        )
+        require(r["after_wake_reused"] == 0 and r["live_mib"] < 64, "State survived release")
+        require(r["idle_release_s"] < 20 and r["freed_mib"] > 1024, "Idle release failed")
+        require(r["timing_unstable"] or (not r["swap_mib"] and r["peak_pressure"] == 1), "Pressure")
+        result[name] = {k: r[k] for k in ("idle_release_s", "freed_mib", "live_mib", "correct")}
+    return result
+
+
 def admission(root, *, parked=False):
     rows = table("parked_admission" if parked else "admission", "model", root)
     require(set(rows) == {("qwen4",), ("qwen27",)}, "Missing admission control")
@@ -920,6 +939,7 @@ def analyze(root=EVIDENCE):
         standby=standby(root),
         admission=admission(root),
         parked_admission=admission(root, parked=True),
+        yield_idle=yield_idle(root),
         wake=wake(root),
         trim_wakes=trim_wakes(root),
         branch_encoding=branch_encoding(root),
