@@ -79,6 +79,28 @@ def physical(model, root):
     return result
 
 
+def standby_counts(root):
+    rows = table("standby_count", "series model mode", root)
+    require(len(rows) == 8, "Incomplete standby counts")
+    result = {}
+    for model in ("qwen4", "qwen27"):
+        ref = rows["A", model, "full"]
+        for series in ("A", "B"):
+            group = [rows[series, model, mode] for mode in ("full", "split")]
+            for row in group:
+                require(row["before"] == ref["before"] > 32768, "Invalid cold history")
+                require(row["input"] == ref["input"] <= 28672, "Changed input")
+                require(row["excerpts"] == 47 and row["tokens_equal"], "Count window mismatch")
+                require(row["peak_mib"] >= row["initial_mib"] > 0, "Invalid process high water")
+                require(row["laps"] == 5 and row["median_ms"] > 0, "Invalid count timing")
+            result[model + "/" + series] = dict(
+                input=ref["input"],
+                peak=[r["peak_mib"] for r in group],
+                median_ms=[r["median_ms"] for r in group],
+            )
+    return result
+
+
 def lookup(model, root):
     data = table("lookup" + model, "temperature case lap width", root)
     result = {}
@@ -421,6 +443,7 @@ def repairs(model, root, trials):
 
 def analyze(root=EVIDENCE):
     return dict(
+        standby_counts=standby_counts(root),
         windows=cost_windows(root),
         physical4=physical("4", root),
         growth4=growth(root),

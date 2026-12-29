@@ -218,6 +218,11 @@ class AgentResultsTests(TestCase):
 
     def test_serving_replay(self):
         a = serving()
+        counts = a["standby_counts"]
+        self.assertEqual(counts["qwen27/A"]["input"], 13672)
+        self.assertEqual(counts["qwen4/B"]["input"], 12737)
+        self.assertTrue(all(x["peak"][0] > x["peak"][1] for x in counts.values()))
+        self.assertEqual(counts["qwen27/B"]["median_ms"], [182.629, 261.704])
         self.assertEqual(a["rounds"], dict(generations=34, finished=4, refused=6))
         self.assertEqual(
             a["evidence"]["qwen4"], dict(trials=7, observed=5, both=1, interrupted=0, complete=0)

@@ -37,6 +37,21 @@ On a separate **real 4B forward pass** (`python -m scripts.measure_compaction qw
 - **Disconnect.** A late retry with `--resume-input` reused 1,594 of 1,595 input positions, reaching the first token in 0.028 s vs 2.378 s with the default discard. Changing the last instruction reused 2,409 of 2,423. Early cancellation only captured 256 or 512 positions and one packed trial was slower than cold. All eight [checks](agent/interrupt4.csv) preserved the reply in the retry control and kept scopes separate. Run `python -m scripts.check_interrupt` against a local instance and repeat with `--edit` or `--early`. Enable input retention only for trusted single-user sessions.
 - **Growth.** Reserving large known appends layer by layer lowered the 8,723-position append peak from 3,891 MiB in both laps to 3,794 and 3,823 MiB. Timings varied. All 16 outputs matched. [Growth](agent/growth4.csv) · `python -m scripts.measure_growth qwen4`.
 
+## Count a large history before loading weights
+
+In CPU standby the server can receive a complete tool history before deciding which results fit. For supported text-only requests with at least 65,536 message characters, the counter now uses the same tokenizer boundaries as admission. Its temporary index dies with the request. No token IDs move from a count into a generation. Small probes keep the single-call path.
+
+Each [process](agent/standby_count.csv) used one arm, warmed on a small request, then counted a 48-log history five times. We reversed the order in series B. The process high water mark includes imports and tokenizer startup. The later cross-check found identical rendered IDs, counters and cuts. Both retained the most recent log and shortened 47. For 27B that took the count from 175,270 positions to 13,672. For 4B it took 174,383 to 12,737. No full history went into a model.
+
+| Tokenizer | Series | Single call peak RSS | Split peak RSS | Single / split median |
+|---|---|---:|---:|---:|
+| 27B | A | 474.53 MiB | 419.89 MiB | 462 / 429 ms |
+| 27B | B | 457.20 MiB | 422.03 MiB | 183 / 262 ms |
+| 4B | A | 389.36 MiB | 342.44 MiB | 346 / 345 ms |
+| 4B | B | 383.66 MiB | 338.84 MiB | 407 / 365 ms |
+
+The smaller peak repeated. The latency difference reversed for 27B as machine load changed. Reproduce each cell in a new process using `python -m scripts.measure_preflight qwen27 full` and `python -m scripts.measure_preflight qwen27 split`. Use `qwen4` for the smaller control.
+
 ## Native file repairs with independent checks
 
 Claude Code 2.1.358 used Read and Edit on fresh, isolated copies of two files per task. The model saw the issue description, test name and paths. It could read the tests. The external check compared the whole module's parsed structure against a trusted reference and checked the test file, tool receipts and transport. No generated program was executed. This strict check can miss equivalent fixes. One fixture recreates the old SSD endpoint error. The other two are controlled defects.

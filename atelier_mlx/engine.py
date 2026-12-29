@@ -150,19 +150,29 @@ class Counter:
         except Exception as e:
             raise Invalid("Invalid template, media or input + output context budget") from e
 
+    def _encoding(self, turn, *, counting=False):
+        if turn.images:
+            return None
+        # Standby probes can receive the entire history of a project. Bound
+        # temporary tokenizer buffers before the first cut. A small count is
+        # cheaper as one call. Never commit IDs from a probe across requests.
+        if counting and sum(len(m.get("content") or "") for m in turn.messages) < 65536:
+            return None
+        if supports(self.tok):
+            return TextSpans(self.tok, self.policy.context).prepare(turn.scope)
+        return None
+
     def prepare(self, turn, count=False, *, stats=None):
         if not count:
             raise Invalid("Standby only accepts token counts")
-        _, n, measured, _ = self._render(turn, True)
+        _, n, measured, _ = self._render(turn, True, self._encoding(turn, counting=True))
         if stats is not None:
             stats.update(measured)
         return n
 
     def admit(self, turn):
         """Refuse a bad generation before creating a model or any GPU arrays."""
-        encoding = None
-        if not turn.images and supports(self.tok):
-            encoding = TextSpans(self.tok, self.policy.context).prepare(turn.scope)
+        encoding = self._encoding(turn)
         payload = self._render(turn, False, encoding)
         if encoding is not None:
             encoding.retain(payload[0])

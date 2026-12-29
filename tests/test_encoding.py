@@ -1,11 +1,16 @@
 import unittest
 from array import array
+from dataclasses import replace
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from atelier_mlx.encoding import MAX_SPANS, START, TextSpans, line_safe, pieces, supports
-from atelier_mlx.protocol import qwen_tokens
+from atelier_mlx.engine import Counter
+from atelier_mlx.protocol import ContextFull, qwen_tokens
 from atelier_mlx.resident import Branches, Prompt
 from atelier_mlx.telemetry import sanitize
+
+from .support import PLAN, TEXT, request
 
 
 class Fake:
@@ -23,6 +28,23 @@ class Fake:
 
 
 class EncodingTests(unittest.TestCase):
+    def test_large_standby_counts_split_but_never_retain_the_input(self):
+        counter = Counter(TEXT, PLAN, self.tok, None, None)
+        short = request()
+        large = request(messages=[dict(role="user", content="abc " * 20000)])
+        wide = replace(large, preflight=True)
+        with patch("atelier_mlx.engine.supports", return_value=True):
+            self.assertIsNone(counter._encoding(short, counting=True))
+            self.assertIsNone(counter._encoding(replace(wide, images=[object()]), counting=True))
+            probe = counter._encoding(wide, counting=True)
+            self.assertIsNotNone(probe)
+            self.assertEqual(counter.prepare(wide, count=True), len(START) + 80000)
+            with self.assertRaises(ContextFull):
+                counter.prepare(large, count=True)
+            self.assertIsNot(probe.owner, counter._encoding(wide, counting=True).owner)
+        self.assertIsNone(counter._encoding(wide, counting=True))
+        self.assertFalse(counter.windows.cuts)
+
     def setUp(self):
         self.tok = Fake()
         self.cache = TextSpans(self.tok, 8000)
