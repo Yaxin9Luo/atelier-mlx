@@ -339,6 +339,84 @@ def mixed(root):
     return result
 
 
+def cold_cuts(root):
+    rows = table("coldcuts4", "bits group aligned step mode", root)
+    configs = ((16, 64, 0), (8, 64, 0), (4, 64, 0), (4, 64, 1), (4, 32, 0))
+    result = {}
+    require(len(rows) == 8 * len(configs), "Wrong number of SSD excerpt trials")
+    for bits, group, aligned in configs:
+        outputs, exact, restored, pairs = [], [], [], []
+        for step in (4, 6):
+            a, cold, b, other = [
+                rows[bits, group, aligned, step, mode]
+                for mode in ("uninterrupted", "control", "restored", "other")
+            ]
+            require(
+                all(x["ttft_s"] >= x["disk_s"] >= 0 and x["output"] > 0 for x in (a, cold, b, other)),
+                "Invalid cold restore measurements",
+            )
+            require(a["same_input"] == a["same_output"] == 1, "Missing reference")
+            require(
+                b["same_input"] == b["restored"] == 1
+                and b["input"] == a["input"]
+                and b["excerpts"] == a["excerpts"],
+                "Lost excerpt positions",
+            )
+            require(b["disk"] == b["reused"] > 0 and not a["disk"], "Not a disk restore")
+            require(not aligned or b["reused"] % 512 == 0, "Wrong page boundary")
+            for x in (cold, other):
+                require(
+                    not any(x[k] for k in ("same_input", "restored", "disk", "reused")),
+                    "Unexpected cross-session hit",
+                )
+            if b["same_output"]:
+                require((b["exact"], b["output"]) == (a["exact"], a["output"]), "Output mismatch")
+            outputs.append(b["same_output"])
+            exact.append(b["exact"])
+            restored.append(b["reused"])
+            pairs.append([round(x["ttft_s"], 3) for x in (cold, b)])
+        result[f"{bits}/{group}/{aligned}"] = dict(
+            equal=sum(outputs), correct=sum(exact), disk=restored, worker_s=pairs
+        )
+    return result
+
+
+def standby(root):
+    rows = table("standby4", "order index", root)
+    require(len(rows) == 18, "Missing standby requests")
+    arrivals = {s: [[], []] for s in (0, 1)}
+    freed, remaining, counts = [], [], 0
+    for order, disk in enumerate((1, 0, 0, 1, 1, 0), 1):
+        for index in range(3):
+            r = rows[order, index]
+            wakes = index + int(order > 4)
+            require(r["ssd"] == disk and r["start_cold"] == (order > 4), "Changed arm")
+            require(r["exact"] and r["bits"] == 16 and r["reloads"] == wakes, "Failed to wake")
+            require(r["preflights"] == 3 * int(wakes > 0), "Unexpected CPU probes")
+            require(r["queue_s"] >= 0 and 0 < r["ttft_s"] <= r["wall_s"], "Bad service timer")
+            require(not r["preflights"] or r["count_s"] > 0, "Missing CPU probe timing")
+            counts += r["preflights"]
+            if not index:
+                require(not r["reused"] and r["freed_mib"] is None, "Unexpected first load hit")
+                continue
+            require(r["reused"] == (1434, 2401)[index - 1] * disk, "Invalid disk position")
+            require(r["freed_mib"] > 0 and 0 <= r["idle_mib"] < 64, "Live buffers after close")
+            freed.append(r["freed_mib"])
+            remaining.append(r["idle_mib"])
+            delay = r["queue_s"] + r["ttft_s"]
+            require(delay <= r["wall_s"] + 0.001, "First token later than client completion")
+            if order <= 4:
+                arrivals[disk][index - 1].append(round(delay, 3))
+    return dict(
+        completed=len(rows),
+        unloads=len(freed),
+        probes=counts,
+        freed_mib=[min(freed), max(freed)],
+        idle_mib=max(remaining),
+        generation_s=arrivals,
+    )
+
+
 def analyze(root=EVIDENCE):
     return dict(
         branches=branches(root),
@@ -352,6 +430,8 @@ def analyze(root=EVIDENCE):
         turnback=turnback(root),
         mixed=mixed(root),
         bridges=bridges(root),
+        cold_cuts=cold_cuts(root),
+        standby=standby(root),
     )
 
 

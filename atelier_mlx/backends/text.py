@@ -8,6 +8,12 @@ from ..resident import Prompt, aligned_boundary, grow_text, seal, shrink
 from .lookup import enabled
 
 
+def parent_end(prompt, cursor, interval, alignment):
+    """An aligned page must also stop before a changing assistant opener."""
+    end = min(cursor, max(0, prompt - 128)) if interval else cursor
+    return end - end % alignment if alignment else end
+
+
 class Text:
     disk = None
 
@@ -133,9 +139,9 @@ class Text:
             if self.disk and (not used or self.disk.interval) and done == total - 1:
                 # A changed message often replaces the template's trailing
                 # assistant opener. Keep that tail out of a durable parent.
-                end = len(ids) - 128 if self.disk.interval else used + done
-                if policy.aligned_prefill:
-                    end = (used + done) // chunk * chunk
+                end = parent_end(
+                    len(ids), used + done, self.disk.interval, chunk if policy.aligned_prefill else None
+                )
                 self.disk.write(scope, ids, [], end, self.state, stats)
 
         sampler = make_sampler(temp=turn.temp, top_p=turn.top_p)

@@ -13,6 +13,15 @@ from scripts.measure_tools import verify_pair
 class AgentResultsTests(TestCase):
     def test_memory_controls_and_failed_alternatives(self):
         a = memory()
+        self.assertEqual(a["cold_cuts"]["16/64/0"]["disk"], [1434, 1810])
+        self.assertEqual(a["cold_cuts"]["4/64/0"]["equal"], 0)
+        self.assertEqual(a["cold_cuts"]["4/64/1"]["equal"], 2)
+        self.assertEqual(a["cold_cuts"]["4/64/1"]["correct"], 1)
+        self.assertEqual(a["cold_cuts"]["4/32/0"]["correct"], 2)
+        self.assertEqual(a["standby"]["completed"], 18)
+        self.assertEqual(a["standby"]["unloads"], 12)
+        self.assertEqual(a["standby"]["probes"], 42)
+        self.assertEqual(a["standby"]["idle_mib"], 0)
         self.assertEqual(a["precision"]["16g64"]["edits"], 8)
         self.assertEqual(a["precision"]["4g64"]["edits"], 0)
         self.assertEqual(a["precision"]["4g32"]["edits"], 7)

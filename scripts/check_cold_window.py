@@ -55,11 +55,13 @@ def fingerprint(items):
     return hashlib.sha256(json.dumps(items, separators=(",", ":")).encode()).hexdigest()
 
 
-def measure(model, mode, bits, step, aligned):
+def measure(model, mode, bits, step, aligned, group):
     hw = Hardware.detect()
     require_runtime(model, hw)
     plan = replace(
-        policy(model, hw, 4096, 512, kv_bits=bits), compact_tools=True, aligned_prefill=aligned
+        policy(model, hw, 4096, 512, kv_bits=bits, kv_group=group),
+        compact_tools=True,
+        aligned_prefill=aligned,
     )
     disk = Snapshots(namespace(model, hw, plan), 768, interval=512)
     target = fixture(model, plan, step, "isolated" if mode == "other" else "retention")
@@ -112,6 +114,7 @@ def measure(model, mode, bits, step, aligned):
             aligned=aligned,
             mode=mode,
             bits=bits,
+            group=group,
             step=step,
             input=count,
             excerpts=stats["excerpts"],
@@ -125,7 +128,7 @@ def measure(model, mode, bits, step, aligned):
         )
 
 
-def test(alias, bits, step, aligned, observe):
+def test(alias, bits, step, aligned, observe, group=64):
     model = resolve(alias)
     with device_lock(), TemporaryDirectory() as folder, timing_window() as system:
         seed = sample()
@@ -142,6 +145,8 @@ def test(alias, bits, step, aligned, observe):
                     mode,
                     "--kv-bits",
                     str(bits),
+                    "--kv-group",
+                    str(group),
                     "--step",
                     str(step),
                     *(["--aligned"] if aligned else []),
@@ -173,6 +178,7 @@ if __name__ == "__main__":
     parser.add_argument("model")
     parser.add_argument("--step", type=int, choices=(4, 6), default=4)
     parser.add_argument("--kv-bits", type=int, choices=(16, 8, 4), default=16)
+    parser.add_argument("--kv-group", type=int, choices=(32, 64), default=64)
     parser.add_argument("--aligned", action="store_true", help="Use aligned text prefill")
     parser.add_argument(
         "--observe",
@@ -191,7 +197,8 @@ if __name__ == "__main__":
             args.kv_bits,
             args.step,
             args.aligned,
+            args.kv_group,
         )
         print(json.dumps(result))
     else:
-        test(args.model, args.kv_bits, args.step, args.aligned, args.observe)
+        test(args.model, args.kv_bits, args.step, args.aligned, args.observe, args.kv_group)

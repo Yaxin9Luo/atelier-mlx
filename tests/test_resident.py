@@ -3,6 +3,7 @@ from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from atelier_mlx.backends.text import parent_end
 from atelier_mlx.cache import Checkpoints
 from atelier_mlx.config import MIB, policy
 from atelier_mlx.resident import Branches, Prompt, aligned_boundary, parking_limit
@@ -30,6 +31,15 @@ def entry(tag, num=320, kib=384, marks=None):
 
 
 class BranchTests(unittest.TestCase):
+    def test_durable_parent_preserves_both_a_tail_margin_and_chunk_alignment(self):
+        # Next tool result shares 1523 positions. Position 1536 would miss.
+        self.assertEqual(parent_end(1562, 1561, 512, 512), 1024)
+        self.assertEqual(parent_end(1562, 1561, 512, None), 1434)
+        self.assertEqual(parent_end(1562, 1561, 0, 512), 1536)
+        self.assertEqual(parent_end(1562, 1561, 0, None), 1561)
+        self.assertEqual(parent_end(1562, 900, 512, 512), 512)
+        self.assertEqual(parent_end(110, 109, 512, 512), 0)
+
     def test_aligned_reuse_only_counts_cold_prefill_rows(self):
         # An edit inside a chunk cannot reuse its leading rows. The old
         # assistant output must never be mistaken for prefill on an append.

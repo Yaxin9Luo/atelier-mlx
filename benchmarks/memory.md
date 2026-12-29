@@ -71,6 +71,44 @@ for bits in 16 8 4; do
 done
 ```
 
+### Can a restarted worker recover the same tool excerpts?
+
+The [cold-start test](agent/coldcuts4.csv) compares uninterrupted Qwen3-4B inference with three fresh workers per cell. All start with the same SSD files. One ignores the saved excerpt boundary, one restores it, and one uses a different session. Steps four and six are two points in the **same** synthetic build history. All ten same-session restores recovered the uninterrupted input IDs. No other-session worker got a token or boundary hit. Restoring the same input does not ensure the model produces the same answer.
+
+| KV format | Positions read at 4 / 6 | Same output IDs as uninterrupted | Restored answer correct |
+|---|---:|---:|---:|
+| Native | 1,434 / 1,810 | 2/2 | 2/2 |
+| 8-bit, group 64 | 1,434 / 1,810 | 2/2 | 2/2 |
+| 4-bit, group 64 | 1,434 / 1,810 | 0/2 | 1/2 |
+| 4-bit, group 64, aligned prefill | 1,024 / 1,536 | 2/2 | 1/2 |
+| 4-bit, group 32 | 1,434 / 1,810 | 2/2 | 2/2 |
+
+With native KV, ignoring the saved boundary changed the rendered inputs to 1,750 and 2,125 tokens. Restoring the original 2,529 and 2,905 tokens needed only 1,095 fresh positions each. Worker time to first token changed from 1.427 to 1.080 seconds and from 1.718 to 1.306 seconds. Model load is excluded. Input changes make this an operational comparison, not a controlled speedup on identical sequences.
+
+One earlier aligned-parent trial missed the disk cache even after recovering its excerpt. Rounding a 1,561-position cursor to 1,536 overshot a 1,523-token shared prefix. The durable parent now excludes a 128-token volatile tail **before** snapping to the chunk boundary. At step four, the corrected path reuses 1,024 positions and reproduces the same **wrong** 15-token response. The unaligned restore hit the 32-token cap. This is why the replay checks input identity, generated IDs and task correctness separately. The initial failed cache probe is excluded from the post-fix table.
+
+```sh
+.venv/bin/python -m scripts.check_cold_window qwen4 --step 4
+.venv/bin/python -m scripts.check_cold_window qwen4 --step 6 --kv-bits 8
+.venv/bin/python -m scripts.check_cold_window qwen4 --step 4 --kv-bits 4 --kv-group 32
+.venv/bin/python -m scripts.check_cold_window qwen4 --step 4 --kv-bits 4 --aligned --observe
+```
+
+Swap steps 4 and 6 to reproduce the other cuts. For the unaligned 4-bit group 64 control omit `--aligned`. Observation mode keeps the input, disk and session checks and reports model errors without hiding the unsuccessful rows.
+
+### Releasing weights without losing the endpoint
+
+Six [native-KV 4B sessions](agent/standby4.csv) each made three local generations through an authenticated HTTP endpoint. The test configuration uses a one-second idle timer to force two unloads per session. The last two sessions also start with a CPU-only counter. All 18 replies matched the expected two project names. All 42 counts while idle agreed with generation. At the 12 unloads, the MLX active allocator dropped by 2,411.78–2,555.78 MiB, ending at zero. This measures MLX buffers, not system RAM or the Python process footprint.
+
+The first four sessions alternate SSD on, off, off, on. Here are the two observations per condition, in seconds from queue entry to the first token. They include wake and service time, excluding the initial service launch and SSD namespace validation.
+
+| First action after unloading | No SSD | SSD enabled | Positions restored |
+|---|---:|---:|---:|
+| Advance from step 3 to 4 | 2.442, 2.466 | 2.566, 1.675 | 1,434 / 2,529 |
+| Repeat step 4 | 2.433, 2.435 | 1.136, 0.939 | 2,401 / 2,529 |
+
+The exact retry was faster both times. The advancing request was slower once. This short series measures two operations on one synthetic log, with possible filesystem warming and other activity on the same Mac. The final cold-launch sessions exercise the CPU pre-check and on-demand model loading separately. They are excluded from the timing comparison. For commands see [verification](../docs/verification.md#cpu-计数与按需加载). Use `python -m benchmarks.memory_replay` to check all recorded rows without a model.
+
 ## Precision under repeated compaction
 
 [Full Qwen3-4B observations](agent/precision4.csv), greedy decoding, 4,096 total positions with 512 reserved for replies, three excerpt advances in one growing build history. The eight recalls ask about the **same target**. The eight separate edit inputs vary names, distractors, constants and log lengths in one synthetic task family. Each requires a single valid tool call that changes only the requested condition, preserving an audit function. Five of these edit inputs cause an excerpt. No patches are executed.
