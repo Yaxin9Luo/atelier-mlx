@@ -123,9 +123,41 @@ class WarmTests(TestCase):
                 )
                 with self.subTest(bindings=bindings, path=p, n=n):
                     held = w.plan(later, WARM, encode)
+                    if n == 79 and len(bindings) == 1:
+                        self.assertIn("source line 079", held[0])
+                        self.assertIn("value_37 = 737", held[0])
+                        self.assertEqual(held[1]["warmed_lines"], 1)
+                        self.assertNotIn("recalled_lines", held[1])
+                        self.assertEqual(held[2], cut)
+                        continue
                     self.assertEqual(held, w.plan(later, FOLLOW, encode))
                     self.assertNotIn("warmed_lines", held[1])
                     self.assertEqual(held[2], cut)
+
+    def test_head_or_tail_already_visible_preserves_one_binding_under_the_same_budget(self):
+        first = session()
+        w = ToolWindows()
+        prefix, _, cut = w.plan(first, WARM, encode)
+        w.commit(first.scope, cut)
+        for n in (2, 79):
+            later = deepcopy(first)
+            later.messages.extend(
+                [dict(role="assistant", content="OK"), dict(role="user", content=f"pkg/model.py:{n}")]
+            )
+            ids, stats, saved = w.plan(later, WARM, encode)
+            self.assertTrue(ids.startswith(prefix))
+            self.assertIn(f"source line {n:03}", ids)
+            self.assertEqual(stats["warmed_lines"], 1)
+            self.assertEqual(cut, saved)
+            replay = ToolWindows().plan(later, WARM, encode, resume=lambda *_: replace(cut, ranges=()))
+            self.assertEqual(replay[0], ids)
+            plain = w.plan(later, FOLLOW, encode)[0]
+            tight = replace(WARM, context=len(plain) + WARM.output)
+            bounded, info, _ = w.plan(later, tight, encode)
+            self.assertEqual(bounded, plain)
+            self.assertEqual(info["warm_deferred"], 1)
+            later.messages[-1]["content"] += " and missing/file.py:37"
+            self.assertEqual(w.plan(later, WARM, encode), w.plan(later, FOLLOW, encode))
 
     def test_no_reserved_space_lost_or_new_state_on_disk(self):
         self.assertNotIn("warm_lines", PLAN.public())

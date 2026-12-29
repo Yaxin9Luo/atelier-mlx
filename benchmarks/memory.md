@@ -170,7 +170,7 @@ Append `--render-only` to inspect exposure and the changed suffix without loadin
 In these deliberately sparse fixtures, the file includes one short assignment among comments and another value near the end. We tried two ways to avoid invalidating most of the prefix when a user asks about a line later.
 
 1. [Keep the whole 60-line file](agent/pin.csv). This sped up the question but reduced exact answers. It is a negative control available only in the benchmark.
-2. [Keep one or two likely source lines](agent/warm.csv) when the earlier file has few such lines. A later explicit citation uses ordinary line selection again. All four fixtures have one predictable middle line. This is a favorable condition for the heuristic.
+2. [Keep one or two likely source lines](agent/warm.csv) when the earlier file has few such lines. A later citation in the middle uses ordinary line selection again. All four fixtures have one predictable middle line. This is a favorable condition for the heuristic.
 
 The baseline in **each pair** uses `--compact-tools --keep-symbols --follow-lines`. The first request warms a fixed history. The second replaces its last question with a file-and-line citation. A third identical request checks repeatability and is excluded from the timings. These are new runs on the same four 4B questions. Compare timings within a row because background load varied.
 
@@ -197,9 +197,19 @@ The [mixed set](agent/line_mix.csv) changes the question after the same initial 
 
 With four records on 4B, both policies got 8/8 questions right. The original warm policy at `bb6eb13` **increased** fresh positions from 21,202 to 21,465 and worker time from 24.605 to 24.849 s. A hit saved 1,405 positions. Asking about an already visible line cost 1,418 extra because dropping the earlier guess changed the beginning of the excerpt. These eight selected cases do not estimate how often any outcome occurs in real traffic.
 
+When the one cited location fits completely inside a visible edge and the same read has exactly one predictable middle line, the worker now retains that line if there is room. The cited text is unchanged. This kept the prior input prefix intact and reduced the extra work on that case to 13 positions.
+
+| 4B, separate paired runs | Exact follow-ups | Fresh positions for both requests, summed | Worker time, summed |
+| --- | ---: | ---: | ---: |
+| [Mixed, revised](agent/line_final.csv) | 8/8 → 8/8 | 21,202 → 20,060 | 20.002 → 19.284 s |
+| [Only visible edges](agent/line_edges.csv) | 5/8 → 6/8 | 14,330 → 14,434 | 13.666 → 13.854 s |
+
+Read each row within its own run. Background load varied between runs. The second row asks about the head or tail of each of four numbered fixtures. The script verified the complete target line in all 32 rendered tool receipts. Both arms still made errors. With no interior hits, warming always added 13 positions per pair. Leave this option off unless the workload justifies it. Neither row measures 27B.
+
 ```sh
 python -m scripts.check_line_mix qwen4             # inspect token counts without loading weights
 python -m scripts.check_line_mix qwen4 --generate  # requires enough room for the worker
+python -m scripts.check_line_mix qwen4 --generate --edges
 ```
 
 #### Does a real recurrent state survive this edit?

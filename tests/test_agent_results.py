@@ -41,6 +41,13 @@ class AgentResultsTests(TestCase):
         self.assertEqual((baseline["seconds"], guessed["seconds"]), (24.605, 24.849))
         self.assertLess(guessed["by_case"]["hit"], baseline["by_case"]["hit"])
         self.assertEqual(guessed["by_case"]["edge"] - baseline["by_case"]["edge"], 1418)
+        control, stable = memory()["stable_lines"]
+        self.assertEqual(control["by_case"], baseline["by_case"])
+        self.assertEqual(stable["by_case"], dict(guessed["by_case"], edge=1800))
+        self.assertEqual((control["exact"], stable["exact"], stable["fresh"]), (8, 8, 20060))
+        a, b = memory()["visible_edges"]
+        self.assertEqual((a["exact"], b["exact"]), (5, 6))
+        self.assertEqual((a["fresh"], b["fresh"]), (14330, 14434))
 
     def test_prefill_intervals_and_interrupted_sessions_have_separate_denominators(self):
         data = serving()

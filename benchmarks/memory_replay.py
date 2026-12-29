@@ -1039,7 +1039,12 @@ def follow(root):
 
 def mixed_lines(root, name="line_mix"):
     data = table(name, "case warm ask", root)
-    cases = ("hit", "wrong", "other", "dense", "revision", "none", "two", "edge")
+    edges = name == "line_edges"
+    cases = (
+        tuple(f"{lang}-{side}" for lang in ("python", "js", "env", "yaml") for side in ("tail", "head"))
+        if edges
+        else ("hit", "wrong", "other", "dense", "revision", "none", "two", "edge")
+    )
     require(len(data) == len(cases) * 4, "Unpaired mixed citations")
     variants = []
     for flag in (0, 1):
@@ -1066,7 +1071,14 @@ def mixed_lines(root, name="line_mix"):
                     and row["ttft_s"] > 0,
                     "Invalid citation result",
                 )
-            if flag and case not in ("none", "edge"):
+            if edges or case == "edge" and name == "line_final":
+                require(
+                    question["prior_input_prefix"] == initial["input"]
+                    and question["kept"] == initial["kept"] == flag
+                    and not question["followed"],
+                    "Rewrote a visible edge",
+                )
+            elif flag and case not in ("none", "edge"):
                 require(question["input"] == data[case, 0, 1]["input"], "Explicit query changed")
             if case in ("revision", "dense"):
                 require(not initial["kept"] and not question["kept"], "Invalid guess")
@@ -1190,6 +1202,8 @@ def analyze(root=EVIDENCE):
     return dict(
         anticipated_lines=anticipated_lines(root),
         mixed_lines=mixed_lines(root),
+        stable_lines=mixed_lines(root, "line_final"),
+        visible_edges=mixed_lines(root, "line_edges"),
         line_forks=line_forks(root),
         follow=follow(root),
         location_answers=location_answers(root),

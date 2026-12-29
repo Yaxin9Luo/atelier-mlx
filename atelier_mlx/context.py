@@ -339,11 +339,13 @@ class ToolWindows:
             count = added = 0
             selected = later_lines(turn.messages, groups)
             warming = False
-            if policy.warm_lines and not selected:
+            requests = ()
+            if policy.warm_lines:
                 # A missing, stale or ambiguous path must never be replaced
-                # with a guess. A real citation gets the usual view exactly.
+                # with a guess. A real citation always has first claim.
                 last = next((m for m in reversed(turn.messages) if m["role"] == "user"), None)
-                if last and not requested_lines([last]):
+                requests = requested_lines([last]) if last else ()
+                if last and not requests:
                     selected = early_lines(turn.messages, groups, cut.end)
                     warming = True
             for i, spans in selected.items():
@@ -353,6 +355,16 @@ class ToolWindows:
                 index = ranges.get(i) or locate(i, raw)
                 trim_view = i < cut.trim_end and index.can_trim(raw)
                 head, tail = (48, 48) if trim_view else (144, 128)
+                if len(requests) == len(selected) == 1 and all(
+                    b <= head or a >= len(raw) - tail for a, b in spans
+                ):
+                    # The full requested span is already in the normal edges.
+                    # Keep a single sparse binding in this same receipt so
+                    # asking about an edge need not rewrite its prefix.
+                    keep = early_lines(turn.messages, groups, cut.end).get(i, ())
+                    if len(keep) == 1:
+                        spans = keep
+                        warming = True
                 visible = _merge((*index.spans, (0, head), (len(raw) - tail, len(raw))))
                 new = [(a, b) for a, b in spans if not any(s <= a and b <= e for s, e in visible)]
                 if not new:
