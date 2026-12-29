@@ -252,6 +252,8 @@ flowchart TD
 
 写代码和等测试通常比发送请求的间隔长。可以让本地端口继续工作，同时把统一内存交还给其他程序。
 
+启用待机和 `--reserve-mib` 后，服务在唤醒期间分组检查内存。加载解码层时收到系统警告、可回收量低于预留量加请求估算，或触发换出退让时，服务释放尚未用来执行用户请求的权重，向原请求返回 HTTP 429。全部层加载完毕后的短暂预热警告仍有机会消退。若发起唤醒的连接已断开，即使未设置预留量，服务也会在下次加载检查时放弃这次唤醒。其他排队请求会各自重新检查。看板记录「加载中退回待机」。严重内存压力仍会关闭服务。内存恢复后由客户端决定是否重试。
+
 内存余量按 `vm_stat` 的空闲页加文件页近似。Mach 的 [`free_count`](https://github.com/apple-oss-distributions/xnu/blob/main/osfmk/kern/host.c#L757-L766) 包含预读页，而[预读入队](https://github.com/apple-oss-distributions/xnu/blob/main/osfmk/vm/vm_resident.c#L5545-L5546)时也会增加文件页计数。这里先从 `free_count` 减去 `speculative_count`，再加 `external_page_count`。这仍是估算，部分文件页不能立刻回收。实际使用时还要留出其他应用和临时张量的空间。
 
 ```sh

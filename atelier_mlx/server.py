@@ -38,7 +38,7 @@ from .protocol import (
     parse,
     strict_json,
 )
-from .startup import loaded_engine
+from .startup import WakeDeferred, loaded_engine
 from .telemetry import Monitor
 from .wire import Wire, error_body
 
@@ -409,16 +409,25 @@ class Gateway:
                 mon.info["counter_ready_s"] = round(self.last - start, 3)
                 self._mark_standby()
                 print("Standby. CPU token count available. First generation loads weights.", flush=True)
-                if not self.await_generation(counter):
-                    return
             while not self.stopping.is_set():
-                if counter is not None and self._model_stamp() != stamp:
-                    raise RuntimeError("Local model files changed during standby. Restart the service.")
+                trigger = None
+                margin = 0
+                if counter is not None:
+                    trigger = self.await_generation(counter)
+                    if not trigger:
+                        break
+                    if self._model_stamp() != stamp:
+                        raise RuntimeError(
+                            "Local model files changed during standby. Restart the service."
+                        )
+                    if self.reserve_mib:
+                        positions = trigger.wake.payload[1] + trigger.turn.cap
+                        margin = self.reserve_mib + request_budget(self.spec, self.policy, positions)
                 baseline = mon.system.get("swap_mib", 0) if counter is not None else 0
                 resources = None
                 if counter is not None and getattr(make_engine, "__init__", None) is Engine.__init__:
                     resources = counter.resources(self.spec, self.policy)
-                with loaded_engine(
+                startup = loaded_engine(
                     self.spec,
                     self.policy,
                     make_engine,
@@ -426,8 +435,24 @@ class Gateway:
                     self.stopping,
                     swap_baseline=baseline,
                     resources=resources,
-                ) as engine:
-                    del resources
+                    wake_margin=margin,
+                    wake_cancel=trigger.cancel if trigger is not None else None,
+                )
+                with contextlib.ExitStack() as stack:
+                    try:
+                        engine = stack.enter_context(startup)
+                    except WakeDeferred:
+                        if trigger is None:
+                            raise
+                        engine = None
+                    # Leave the exception handler first so traceback frames
+                    # cannot own a partially constructed MLX model at reclaim.
+                    del resources, startup
+                    if engine is None:
+                        self._defer_wake(trigger)
+                        del trigger
+                        continue
+                    del trigger
                     if stamp is not None and self._model_stamp() != stamp:
                         raise RuntimeError(
                             "Local model files changed during loading. Restart the service."
@@ -453,10 +478,27 @@ class Gateway:
                     mon.info["standby_freed_mib"] = round(max(0, before - after) / 1048576, 2)
                     mon.info["standby_active_mib"] = round(after / 1048576, 2)
                 self._mark_standby()
-                if not self.await_generation(counter):
-                    break
         finally:
             self.stopping.set()
+
+    def _defer_wake(self, job):
+        """Refuse only the exact wake request, even after a disconnect."""
+        active = accelerator_bytes(reclaim=True)
+        mon = self.monitor
+        with mon.lock:
+            job.wake = None
+            queued = job in self.queue.jobs
+            if queued:
+                del self.queue.jobs[job]
+                self._waiting()
+                mon.info["wake_refusals"] = mon.info.get("wake_refusals", 0) + 1
+            mon.info["deferred_loads"] = mon.info.get("deferred_loads", 0) + 1
+            mon.info["standby_active_mib"] = round(active / MIB, 2)
+        self.last = time.monotonic()
+        self._mark_standby()
+        if queued:
+            with contextlib.suppress(ConnectionAbortedError):
+                job.send("error", 429)
 
     def _mark_standby(self):
         mon = self.monitor
@@ -550,7 +592,7 @@ class Gateway:
                         and memory.reclaimable >= floor
                     ):
                         mon.state = "reloading"
-                        return True
+                        return front
                     mon.info["wake_refusals"] = mon.info.get("wake_refusals", 0) + 1
                     error = "error", 429
                 job = self.take(self.queue)

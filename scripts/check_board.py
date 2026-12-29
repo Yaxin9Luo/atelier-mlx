@@ -32,6 +32,7 @@ def run():
             last_park="swap",
             reserve_mib=1024,
             room_refusals=1,
+            deferred_loads=1,
             max_identical_rounds=4,
             repeat_refusals=2,
         )
@@ -224,6 +225,7 @@ def run():
             assert "34.0 KiB" in page.locator("#config").inner_text()
             assert "4.91 s" in page.locator("#config").inner_text()
             assert "闲置卸载权重" in page.locator("#config").inner_text()
+            assert "加载中退回待机" in page.locator("#config").inner_text()
             fits()
             page.locator("[data-screen=overview]").click()
             page.screenshot(path=files / f"dark-{w}.png")

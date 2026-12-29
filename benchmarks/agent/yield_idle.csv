@@ -1,2 +1,3 @@
 model,reserve_mib,wake_mib,fresh_mib,applied_mib,credited_mib,input,reused,reloads,cold_rejections,resident_rejections,correct,hot_mib,hot_hits,idle_release_s,freed_mib,live_mib,after_wake_reused,pressure,peak_pressure,swap_mib,timing_unstable,return1,active,return2
 qwen4,1024,4495,1312,1096,216,1562,1561,2,2,3,7,1024,2,1.302,2663.78,0.0,0,1,1,0,0,1561,1561,1561
+qwen27,1024,18886,1299,1203,96,1734,1733,2,2,3,7,1024,2,1.494,16073.94,0.0,0,1,2,0,1,1733,1733,1733

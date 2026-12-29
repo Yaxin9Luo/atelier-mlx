@@ -387,7 +387,7 @@ def cold_cuts(root):
 
 def yield_idle(root):
     data = table("yield_idle", "model", root)
-    require(("qwen4",) in data, "Missing idle release")
+    require(set(data) == {("qwen4",), ("qwen27",)}, "Missing idle release")
     result = {}
     for (name,), r in data.items():
         require(r["reloads"] == r["cold_rejections"] == r["hot_hits"] == 2, "Unexpected loads")
@@ -400,8 +400,18 @@ def yield_idle(root):
         require(r["after_wake_reused"] == 0 and r["live_mib"] < 64, "State survived release")
         require(r["idle_release_s"] < 20 and r["freed_mib"] > 1024, "Idle release failed")
         require(r["timing_unstable"] or (not r["swap_mib"] and r["peak_pressure"] == 1), "Pressure")
+        require(r["timing_unstable"] == (name == "qwen27") and r["swap_mib"] == 0, "Missing warning")
         result[name] = {k: r[k] for k in ("idle_release_s", "freed_mib", "live_mib", "correct")}
     return result
+
+
+def wake_warning(root):
+    row = table("wake_warning", "model", root)["qwen27",]
+    require(0 < row["evaluated"] < row["layers"] == 64, "Load did not stop early")
+    require(row["status"] == 429 and row["counts"] == 2 and not row["jobs"], "Lost CPU endpoint")
+    require(row["input"] > 0 and row["added_mib"] > 1024 and row["remaining_mib"] < 64, "Live model")
+    require(row["peak_pressure"] == 1 and row["swap_mib"] == 0 and not row["timing_unstable"], "VM")
+    return {k: row[k] for k in ("evaluated", "status", "added_mib", "remaining_mib")}
 
 
 def admission(root, *, parked=False):
@@ -1001,6 +1011,7 @@ def analyze(root=EVIDENCE):
         admission=admission(root),
         parked_admission=admission(root, parked=True),
         yield_idle=yield_idle(root),
+        wake_warning=wake_warning(root),
         wake=wake(root),
         trim_wakes=trim_wakes(root),
         branch_encoding=branch_encoding(root),

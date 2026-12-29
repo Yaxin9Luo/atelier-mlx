@@ -9,7 +9,7 @@ from unittest.mock import Mock, patch
 from atelier_mlx.backends.vision import materialize_text
 from atelier_mlx.memory import Reading
 from atelier_mlx.server import Gateway
-from atelier_mlx.startup import loaded_engine
+from atelier_mlx.startup import WakeDeferred, loaded_engine
 from atelier_mlx.telemetry import Monitor, sample
 from atelier_mlx.tune import calibrate
 
@@ -21,6 +21,41 @@ def memory(level, swap=100):
 
 
 class StartupTests(HomeTest):
+    def test_reserved_wake_pauses_before_loading_further_decoder_groups(self):
+        model = Mock(layers=[Mock() for _ in range(64)])
+        for sensor in (Reading(2, 0, 6400), Reading(1, 129, 8200), Reading(1, 0, 1199)):
+            evaluate = Mock()
+
+            class Factory:
+                def __init__(self, spec, plan, *, resources, load_check, evaluate=evaluate):
+                    materialize_text(model, evaluate, load_check)
+
+            mon = Monitor({}, record=False)
+            self.vm.side_effect = [Reading(1, 0, 23000), Reading(1, 0, 22000), sensor]
+            with patch("atelier_mlx.startup.Engine", Factory), self.assertRaises(WakeDeferred):
+                with loaded_engine(HYBRID, PLAN, Factory, mon, wake_margin=1200):
+                    self.fail("Unexpected admission")
+            evaluate.assert_called_once()
+            self.assertFalse(mon.abort)
+            self.assertNotIn("loading", mon.info)
+        model.layers[8].parameters.assert_not_called()
+
+    def test_disconnected_cold_request_closes_primer_only(self):
+        cancel = threading.Event()
+        self.vm.return_value = Reading(1, 0, 12000)
+
+        def run(turn, update):
+            cancel.set()
+            update()
+
+        self.worker.run.side_effect = run
+        with self.assertRaises(WakeDeferred):
+            with loaded_engine(HYBRID, PLAN, self.make, self.monitor, wake_cancel=cancel):
+                self.fail("Disconnected user reached generation")
+        self.worker.reset.assert_called_once()
+        self.worker.close.assert_called_once()
+        self.assertFalse(self.monitor.abort)
+
     def test_decoder_load_checks_each_group_before_requesting_more_weights(self):
         model = Mock(layers=[Mock() for _ in range(19)])
         for i, layer in enumerate(model.layers):

@@ -350,6 +350,7 @@
         ["已加载时暂缓生成", number(data.info.room_refusals || 0) + " 次"],
       ] : []),
       ...(data.info.wake_refusals ? [["内存不足暂缓唤醒", number(data.info.wake_refusals) + " 次"]] : []),
+      ...(data.info.deferred_loads ? [["加载中退回待机", number(data.info.deferred_loads) + " 次"]] : []),
       ...(data.info.max_identical_rounds ? [
         ["相同工具往返上限", "连续 " + number(data.info.max_identical_rounds) + " 轮"],
         ["重复往返拦截", number(data.info.repeat_refusals || 0) + " 次"],

@@ -324,6 +324,17 @@ python -m scripts.check_standby qwen27 --start-standby --keep-symbols --ssd
 
 The CPU counter stayed available. A generation failed admission without a load. On restored headroom, one new load produced the seventh correct answer from scratch. The three returns before unload all reused 1,561 of 1,562 input positions. The first request after unload reused zero. [Measurements](agent/yield_idle.csv)
 
+The same check on **Qwen3.8-27B** returned 1,733/1,734 positions on each of three returns, then released 16,073.94 MiB of live buffers. The allocator reported 0 MiB after unload. All seven responses passed, including the last one from a cold start. The Mac reached pressure level 2 with zero new swap-out, so the recorded release interval is a functional observation only.
+
+This came after two unsuccessful attempts. On the first, a test-only guard stopped the second load after a system-wide 348 MiB of swap-out. The first revision of the server guard then refused a wake with a transient warning after paging in the decoder. With a reserve, warnings during layer loading now return the worker to standby, while an isolated primer can still settle after all groups have loaded. A shortfall against the reserve plus request, a swap pause or a disconnected trigger can also end the wake. A fatal watchdog event still stops the service.
+
+In a separate [loopback check](agent/wake_warning.csv) we injected a warning into the load callback after eight of 64 real decoder layers. The server returned 429 to the triggering request, cleared the 1,633.56 MiB of partial allocations and served matching CPU counts before and after. No model forward ran. Real VM pressure remained normal. No automatic retry.
+
+```sh
+python -m scripts.check_load qwen27 --wake-warning
+python -m scripts.check_reserve qwen27 --parked --yield-idle
+```
+
 ### Reusing CPU objects on wake
 
 In a separate [4B comparison](agent/wake4.csv), the endpoint started without weights in all eight sessions. Session order was reuse, reuse, fresh, fresh, fresh, fresh, reuse, reuse. Sessions 2, 3, 6 and 7 enabled the same SSD policy. Each session used the same three turns as above. All 24 answers and 72 preflight counts matched. Every unload checked before the next turn ended at zero MLX active bytes.

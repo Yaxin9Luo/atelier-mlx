@@ -43,6 +43,68 @@ class Offline(Synthetic):
 
 
 class StandbyTests(HomeTest):
+    def test_reserved_wake_preserves_counter_and_accepts_the_next_request(self):
+        app, make, machines, vm = self.fixture()
+        app.start_standby = True
+        app.reserve_mib = 1024
+        cold = Counter.detach(Offline(TEXT, PLAN))
+        sensor = Reading(1, 0, 8192)
+
+        def first(*args):
+            worker = make(*args)
+            if len(machines) == 1:
+                # Admission passed. Another process then took the spare room.
+                reading.return_value = Reading(1, 0, 512)
+            return worker
+
+        with (
+            patch("atelier_mlx.telemetry.read_vm", return_value=sensor) as reading,
+            patch.object(Counter, "start", return_value=cold) as start,
+            ThreadPoolExecutor(max_workers=1) as executor,
+        ):
+            future = executor.submit(app.work, first)
+            try:
+                eventually(lambda: app.monitor.state == "standby")
+                trigger = Job(request(), CHAT)
+                self.assertEqual(app.submit(trigger), 200)
+                self.assertEqual(trigger.events.get(timeout=2), ("error", 429))
+                self.assertIsNone(trigger.wake)
+                self.assertEqual(app.monitor.info["deferred_loads"], 1)
+                self.assertEqual(app.monitor.info["wake_refusals"], 1)
+                self.assertFalse(app.monitor.info.get("reloads"))
+                self.assertEqual(app.monitor.total, 0)
+                self.assertEqual(app.monitor.state, "standby")
+                self.assertFalse(app.stopping.is_set())
+                reading.return_value = sensor
+                app.monitor.pulse()
+                count = Job(request(), COUNT)
+                self.assertEqual(app.submit(count), 200)
+                self.assertEqual(count.events.get(timeout=2)[0], "count")
+                self.assertEqual(app.submit(Job(request(), CHAT)), 200)
+                eventually(lambda: app.monitor.info.get("unloads") == 1)
+                self.assertEqual(app.monitor.total, 1)
+                self.assertEqual(app.monitor.info["reloads"], 1)
+                self.assertEqual(len(machines), 2)
+                start.assert_called_once()
+            finally:
+                app.stopping.set()
+                app.pending.set()
+            future.result(timeout=2)
+
+    def test_cancelled_load_does_not_remove_an_equal_queued_request(self):
+        app, _, _, _ = self.fixture()
+        app.monitor.state = "reloading"
+        app.monitor.system.update(pressure=1, swap_mib=0)
+        first, other = Job(request(), CHAT), Job(request(), CHAT)
+        self.assertEqual(app.submit(first), 200)
+        self.assertEqual(app.submit(other), 200)
+        app.disconnect(first)
+        app._defer_wake(first)
+        self.assertEqual(app.monitor.waiting, 1)
+        self.assertIs(app.take(app.queue), other)
+        self.assertTrue(first.events.empty() and other.events.empty())
+        self.assertFalse(app.monitor.info.get("wake_refusals"))
+
     def test_standby_readiness_samples_memory_after_unloading(self):
         app = Gateway(HYBRID, PLAN, MAC, standby_after=1, record=False)
         mon = app.monitor

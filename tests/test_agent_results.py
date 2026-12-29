@@ -118,6 +118,13 @@ class AgentResultsTests(TestCase):
             a["yield_idle"]["qwen4"],
             dict(idle_release_s=1.302, freed_mib=2663.78, live_mib=0, correct=7),
         )
+        self.assertEqual(
+            a["yield_idle"]["qwen27"],
+            dict(idle_release_s=1.494, freed_mib=16073.94, live_mib=0, correct=7),
+        )
+        self.assertEqual(
+            a["wake_warning"], dict(evaluated=8, status=429, added_mib=1633.56, remaining_mib=0)
+        )
         self.assertEqual(a["wake"]["fresh"]["completed"], 12)
         self.assertEqual(a["wake"]["reuse"]["completed"], 12)
         self.assertEqual(a["wake"]["fresh"]["wait_ms"], 489.5)
