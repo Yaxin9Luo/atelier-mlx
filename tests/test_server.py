@@ -234,6 +234,21 @@ class HTTPTests(HomeTest):
             else:
                 self.assertNotIn(self.app.token, out.getvalue())
 
+    def test_native_exports_include_scoped_local_limits(self):
+        for client in ("claude", "codex", "openai"):
+            out = io.StringIO()
+            with redirect_stdout(out):
+                self.assertEqual(
+                    cli.main(["env", client, "--port", str(self.port), "--session", "review-a"]), 0
+                )
+            text = out.getvalue()
+            self.assertIn("ATELIER_SESSION=review-a", text)
+            self.assertIn("ATELIER_CONTEXT=" + str(PLAN.context), text)
+            self.assertIn("ATELIER_COMPACT_AT=" + str((PLAN.context - PLAN.output) * 4 // 5), text)
+            if client == "claude":
+                self.assertIn("X-Atelier-Session: review-a", text)
+                self.assertIn("CLAUDE_CODE_MAX_OUTPUT_TOKENS=" + str(PLAN.output), text)
+
 
 class GuardTests(HomeTest):
     def test_busy_stopping_and_pressure(self):

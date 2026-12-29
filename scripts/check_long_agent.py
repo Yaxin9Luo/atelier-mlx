@@ -1,0 +1,309 @@
+"""Live local coding across short contexts, with optional client restarts.
+
+A client-driven integration test, not a benchmark of general coding ability.
+Atelier receives plain Messages requests. The model must inspect the release
+policy, read and edit each target and call tests. Only validated comparison
+changes run in an isolated Python interpreter. No external services or files.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import tempfile
+import time
+from pathlib import Path
+
+from atelier_mlx.handoff import Handoff, WindowBudget
+
+if __package__:
+    from .check_coding import TASKS, Local, Task, check, tool
+else:
+    from check_coding import TASKS, Local, Task, check, tool
+
+RULES = """service   | approved contract
+shipping  | Fee waived starting at 5000 cents inclusive. Express add-on unchanged.
+booking   | Two non-empty intervals that touch do not overlap. Strictly positive overlap only.
+quota     | A batch may fill the last free slot exactly. Keep invalid inputs rejected.
+renewal   | The old agreement remains valid on the final day itself. Expire it the next day.
+"""
+CASES = {
+    **TASKS,
+    "quota": Task(
+        "Fix the batch size limit.",
+        """def allowed(free, size):
+    if free < 0 or size < 1:
+        raise ValueError("bad inputs")
+    return size < free
+""",
+        "assert allowed(2, 2)\nassert not allowed(1, 2)\n",
+        """for f in range(12):
+    for n in range(1, 15):
+        assert allowed(f,n) == (n <= f)
+for pair in ((-1,2), (4,0)):
+    try:
+        allowed(*pair)
+    except ValueError:
+        continue
+    raise AssertionError("invalid input accepted")
+""",
+    ),
+    "renewal": Task(
+        "Fix expiration at the date boundary.",
+        """def expired(today, end_day):
+    if today < 0 or end_day < 0:
+        raise ValueError("invalid date")
+    return today >= end_day
+""",
+        "assert not expired(2, 2)\nassert expired(3, 2)\n",
+        """for n in range(23):
+    for end in range(23):
+        assert expired(n, end) == (n > end)
+for pair in ((-1,2), (0,-1)):
+    try:
+        expired(*pair)
+    except ValueError:
+        continue
+    raise AssertionError("invalid input accepted")
+""",
+    ),
+}
+GOAL = (
+    "Update this release one Python file at a time. The only source of truth is release.txt. "
+    "Read it and the current file before changing anything in each phase. "
+    "Edit only comparison operators in the requested file. Do not touch the release contract "
+    "or other files. Keep input validation. Run tests after editing. "
+    "When tests pass reply briefly and wait."
+)
+SYSTEM = "You are a coding agent. Use the available tools. Do not guess the policy."
+TOOLS = [
+    tool("read_file", "Read one project file.", path="Filename, including extension"),
+    tool(
+        "edit_file",
+        "Replace one unique substring of the current Python file.",
+        path="Filename",
+        old="Exact existing text",
+        new="Replacement",
+    ),
+    tool("run_tests", "Run regression tests on the current file."),
+]
+
+
+class Release:
+    def __init__(self, root):
+        self.root = root
+        self.scope = "release"
+        self.events = []
+        self.targets = {name + ".py": task for name, task in CASES.items()}
+        self.paths = {"release.txt", *self.targets}
+        self.memory = Handoff(self.scope, GOAL)
+        (root / "release.txt").write_text(RULES)
+        for path, task in self.targets.items():
+            (root / path).write_text(task.source)
+        self.reconcile()
+
+    def reconcile(self):
+        # Only re-open the client's fixed path allowlist, never persisted paths.
+        for name in self.paths:
+            self.memory.observe(name, (self.root / name).read_bytes())
+
+    def restart(self):
+        store = self.root / ".checkpoints"
+        self.memory.write(store)
+        self.memory = Handoff.restore(store, self.scope, GOAL)
+        self.reconcile()
+
+    def start(self, target):
+        self.focus = target
+        self.events = []
+        return f"Apply the approved {target[:-3]} rule to {target} now."
+
+    def test(self, path, *, final=False):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "rules.py").write_bytes((self.root / path).read_bytes())
+            return check(Path(tmp), self.targets[path], final=final)
+
+    def perform(self, name, args):
+        path = args.get("path")
+        if name == "read_file" and isinstance(path, str) and path in self.paths:
+            self.events.append(
+                "policy" if path == "release.txt" else ("source" if path == self.focus else "other")
+            )
+            return (self.root / path).read_text()
+        if name == "edit_file" and path == self.focus:
+            old, new = args.get("old"), args.get("new")
+            source = (self.root / path).read_text()
+            if (
+                isinstance(old, str)
+                and isinstance(new, str)
+                and old
+                and source.count(old) == 1
+                and len(new) < 1024
+            ):
+                data = source.replace(old, new, 1).encode()
+                if len(data) <= 2048:
+                    (self.root / path).write_bytes(data)
+                    self.memory.observe(path, data, edited=True)
+                    self.events.append("edit")
+                    return "File updated."
+        if name == "run_tests":
+            result = self.test(self.focus)
+            self.events.append("pass" if result == "PASS" else "fail")
+            self.memory.tested(self.focus, result == "PASS")
+            return result
+        self.events.append("invalid")
+        return "Invalid request. Check filename and exact source."
+
+    def passed(self):
+        before = self.events[: self.events.index("edit")] if "edit" in self.events else []
+        return (
+            "policy" in before
+            and "source" in before
+            and "pass" in self.events
+            and self.memory.verified(self.focus)
+            and self.test(self.focus, final=True) == "PASS"
+        )
+
+
+def trial(client, *, phases=4, restart=True, cut=True, adaptive=False, emit=None, max_turns=8, cap=384):
+    """Explicit task boundaries, no automatic insertion of text by the server."""
+    if not 1 <= phases <= len(CASES):
+        raise ValueError("Invalid phase count")
+    with tempfile.TemporaryDirectory() as tmp:
+        project = Release(Path(tmp))
+        status = client.status()
+        policy = status["info"]["policy"]
+        window = WindowBudget(policy["context"], cap)
+        limit = window.input_limit
+        if cap > policy["output"]:
+            raise ValueError("Use a larger context or output cap")
+        total = status["total"]
+        history = [dict(role="user", content=GOAL)]
+        reports = []
+        scope = "release-0"
+        for i, target in enumerate(list(project.targets)[:phases]):
+            start = time.monotonic()
+            task = project.start(target)
+            start_over = bool(i and cut and restart and i == phases // 2)
+            if start_over:
+                project.restart()
+                scope = "release-1"
+            options = dict(
+                model=client.model, system=SYSTEM, tools=TOOLS, max_tokens=cap, temperature=0, top_p=1
+            )
+
+            def size(messages, scope=scope, options=options):
+                return client.call(
+                    "/v1/messages/count_tokens",
+                    dict(options, messages=messages, atelier_preflight=True),
+                    scope,
+                )["input_tokens"]
+
+            candidate = history + [dict(role="user", content=task)]
+            forecast = window.reserve
+            # Never send forgotten history after a cold restoration.
+            if cut and i and (start_over or not adaptive or window.rotate(size(candidate))):
+                history = project.memory.begin(task, count=size, budget=limit)
+            else:
+                history = candidate
+            del candidate
+            rows = []
+            stop = "turn_limit"
+            rescues = 0
+            for _ in range(max_turns):
+                n = size(history)
+                if n > limit and cut and adaptive and rows and rescues < 2:
+                    try:
+                        history = project.memory.begin(
+                            task, count=size, budget=limit, last_exchange=history[-2:]
+                        )
+                    except ValueError:
+                        stop = "protected_group_too_large"
+                        break
+                    rescues += 1
+                    n = size(history)
+                if n > limit:
+                    stop = "window"
+                    break
+                reply = client.call("/v1/messages", dict(options, messages=history), scope)
+                status = client.status()
+                row = status["rows"][-1]
+                total += 1
+                if row["input"] != n or status["total"] != total or row["id"] != total:
+                    raise RuntimeError("Count mismatch or another client used the dedicated port")
+                rows.append(row)
+                if reply["stop_reason"] == "max_tokens":
+                    stop = "output_limit"
+                    break
+                parts = reply["content"]
+                history.append(dict(role="assistant", content=parts))
+                calls = [p for p in parts if p["type"] == "tool_use"]
+                if not calls:
+                    stop = "done" if any(p.get("text", "").strip() for p in parts) else "empty"
+                    break
+                if len(calls) > 6:
+                    stop = "call_limit"
+                    break
+                results = [
+                    dict(
+                        type="tool_result",
+                        tool_use_id=p["id"],
+                        content=project.perform(p["name"], p["input"]),
+                    )
+                    for p in calls
+                ]
+                history.append(dict(role="user", content=results))
+            passed = bool(stop == "done" and project.passed())
+            if passed and rows:
+                window.observe(rows[0]["input"], max(r["input"] for r in rows))
+            info = dict(
+                phase=i + 1,
+                passed=passed,
+                cuts=project.memory.cuts,
+                restored=start_over,
+                forecast=forecast,
+                rescues=rescues,
+                events=project.events,
+                stop=stop,
+                elapsed=round(time.monotonic() - start, 4),
+                rows=rows,
+            )
+            reports.append(info)
+            if emit:
+                emit(info)
+            if not passed:
+                break
+        success = (
+            len(reports) == phases
+            and all(r["passed"] for r in reports)
+            and (project.root / "release.txt").read_text() == RULES
+            and all(project.test(path, final=True) == "PASS" for path in list(project.targets)[:phases])
+        )
+        return dict(success=success, phases=len(reports), cuts=project.memory.cuts)
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--port", type=int, default=8765)
+    p.add_argument("--phases", type=int, choices=range(1, 5), default=4)
+    group = p.add_mutually_exclusive_group()
+    group.add_argument("--no-handoff", action="store_true")
+    group.add_argument("--adaptive", action="store_true", help="use recent tool growth to choose cuts")
+    p.add_argument("--max-tokens", type=int, default=384)
+    p.add_argument("--no-restart", action="store_true")
+    a = p.parse_args()
+    result = trial(
+        Local(a.port),
+        phases=a.phases,
+        restart=not a.no_restart,
+        cut=not a.no_handoff,
+        adaptive=a.adaptive,
+        cap=a.max_tokens,
+        emit=lambda r: print(json.dumps(r), flush=True),
+    )
+    print(json.dumps(result))
+    return int(not result["success"])
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

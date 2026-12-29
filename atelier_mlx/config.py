@@ -148,6 +148,13 @@ class Model:
     limit: int
     kv_bytes: int
     identity: str
+    draft_kind: str = "mtp"
+
+    @property
+    def widths(self):
+        if not self.draft:
+            return (1,)
+        return (1, 3, 5, 8) if self.draft_kind == "dflash" else (1, 2, 3)
 
     @property
     def vision(self):
@@ -163,6 +170,7 @@ class Model:
             kv_bytes=self.kv_bytes,
             vision=self.vision,
             draft=bool(self.draft),
+            **({"draft_kind": "dflash"} if self.draft and self.draft_kind == "dflash" else {}),
         )
 
     @classmethod
@@ -201,10 +209,30 @@ class Model:
             raise ValueError("Invalid KV configuration")
         bits = int((cfg.get("quantization") or {}).get("bits", 16))
         identity = fingerprint(path)
+        kind = "mtp"
         if draft:
             draft = Path(draft).expanduser().resolve()
             dc, ds = weights(draft)
-            if (
+            if dc.get("architectures") == ["DFlash2DraftModel"]:
+                kind = "dflash"
+                df = dc.get("dflash_config") or {}
+                if (
+                    family != "qwen3_5"
+                    or text.get("hidden_size") != 5120
+                    or text.get("vocab_size") != 248320
+                    or text.get("num_attention_heads") != 24
+                    or text.get("num_hidden_layers") != 64
+                    or dc.get("model_type") != "qwen3"
+                    or dc.get("num_hidden_layers") != 5
+                    or any(dc.get(k) != text.get(k) for k in ("hidden_size", "vocab_size"))
+                    or dc.get("num_target_layers") != 64
+                    or df.get("target_layer_ids") != [5, 19, 33, 47, 61]
+                    or df.get("block_size") != 8
+                    or df.get("mask_token_id") != 248070
+                    or (dc.get("quantization") or {}).get("bits") != 4
+                ):
+                    raise ValueError("Expected a matching locally quantized 4-bit 27B DFlash 2 drafter")
+            elif (
                 family != "qwen3_5"
                 or dc.get("model_type") != "qwen3_5_mtp"
                 or any(
@@ -225,6 +253,7 @@ class Model:
             int(text["max_position_embeddings"]),
             kv_bytes,
             identity,
+            kind,
         )
 
 
@@ -273,6 +302,8 @@ class Policy:
     long_block: int
     threshold: int = 65536
     cache_edits: bool = False
+    compact_tools: bool = False
+    hot_mib: int = 0
 
     def width(self, n):
         return self.long_block if n >= self.threshold else self.block
@@ -292,13 +323,21 @@ class Policy:
         # The default plan participates in the existing SSD namespace.
         if not self.cache_edits:
             data.pop("cache_edits")
+        if not self.compact_tools:
+            data.pop("compact_tools")
+        if not self.hot_mib:
+            data.pop("hot_mib")
         return data
 
 
-def policy(spec, hw, context=None, output=None, block=None, prefill=None):
+def policy(spec, hw, context=None, output=None, block=None, prefill=None, *, hot_mib=0):
     # Reserve space for the OS, MLX temporaries, vision and fixed recurrent states.
     # Only full-attention layers contribute to the per-token slope.
-    available = int(hw.memory * 0.76) - spec.size - int((3.8 if spec.vision else 1.6) * GIB)
+    if type(hot_mib) is not int or not 0 <= hot_mib <= 4096:
+        raise ValueError("Idle branch budget must be between 0 and 4096 MiB")
+    available = (
+        int(hw.memory * 0.76) - spec.size - int((3.8 if spec.vision else 1.6) * GIB) - hot_mib * MIB
+    )
     limit = min(spec.limit, (available // spec.kv_bytes // 256) * 256, 114688 if spec.vision else 65536)
     if limit < 1024:
         raise ValueError("Insufficient estimated unified memory for this model")
@@ -308,14 +347,15 @@ def policy(spec, hw, context=None, output=None, block=None, prefill=None):
     output = min(4096, context // 4) if output is None else output
     if not 1 <= output < context:
         raise ValueError("Output limit must fit inside the context")
-    if block is not None and block not in ((1, 2, 3) if spec.draft else (1,)):
-        raise ValueError("MTP 2/3 require a matching drafter")
+    if block is not None and block not in spec.widths:
+        raise ValueError(f"Expected a block width from {spec.widths} for this model/drafter")
     if prefill is not None and not 32 <= prefill <= 2048:
         raise ValueError("Prefill chunk must be 32–2048")
     return Policy(
         context,
         output,
         prefill or (768 if spec.vision else 512),
-        block or (3 if spec.draft else 1),
-        block or (2 if spec.draft else 1),
+        block or (5 if spec.draft_kind == "dflash" else spec.widths[-1]),
+        block or (spec.widths[1] if spec.draft else 1),
+        hot_mib=hot_mib,
     )

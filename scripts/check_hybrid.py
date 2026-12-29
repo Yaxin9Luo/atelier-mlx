@@ -121,13 +121,13 @@ def exercise(path):
 
     backend = construct(path)
 
-    def window(ids, width, images=(), *, cap=8, step=128, edits=False):
+    def window(ids, width, images=(), *, cap=8, step=128, edits=False, anchor=0):
         turn = SimpleNamespace(images=list(images), temp=0, seed=77, top_p=1.0, cap=cap, scope="fixture")
         policy = Policy(2048, cap, step, width, width, cache_edits=edits)
         estimated = backend.estimate(ids, turn.images)
         full, anchors = backend.expand(ids, turn.images)
         assert estimated == len(full)
-        row = {}
+        row = {"tool_anchor": anchor} if anchor else {}
         tokens = [v[0] for v in backend.generate(full, anchors, turn, policy, row, lambda **k: None)]
         assert len(tokens) == turn.cap
         return tokens, row
@@ -157,6 +157,37 @@ def exercise(path):
             if hasattr(c, "offset"):
                 assert c.keys.shape[2] <= length + 8 + 3 + c.step, c.keys.shape
     print("short prompts and KV growth across page boundaries: passed")
+    for width in (1, 3):
+        backend.reset()
+        long_ids = seq * 2
+        window(long_ids, width, anchor=213)
+        assert 213 in backend.bank.marks
+        previous_capacity = sum(c.nbytes for c in backend.bank.state if hasattr(c, "offset"))
+        short_ids = seq[:213] + [87] * 110
+        after, stats = window(short_ids, width, anchor=260)
+        assert stats["reused"] == 213 and "reclaimed_mib" in stats, stats
+        assert sum(c.nbytes for c in backend.bank.state if hasattr(c, "offset")) < previous_capacity
+        assert 260 in backend.bank.marks and len(backend.bank.marks) <= 4
+        edited = short_ids[:260] + long_ids[260:]
+        grown, stats = window(edited, width)
+        assert stats["reused"] == 260
+        backend.reset()
+        assert after == window(short_ids, width)[0]
+        backend.reset()
+        assert grown == window(edited, width)[0]
+    print("planned tool boundaries, physical KV shrink, GDN rewind and regrowth: exact tokens")
+    backend.reset()
+    raw, _ = window(seq, 3)
+    entry = backend.prompt()
+    old = entry.layout()
+    assert old["checkpoints"] > 1
+    reduced = entry.fit(entry.charge - 1)
+    assert reduced and reduced.charge < entry.charge
+    assert reduced.marks == (len(seq) - 1,) and len(reduced.ids) == len(seq) - 1
+    backend.activate(reduced)
+    again, stats = window(seq, 3)
+    assert again == raw and stats["reused"] == len(seq) - 1
+    print("shrunk idle branch retains the exact retry boundary")
     # A 300-token change misses the 128-token tail. Its next sibling can
     # resume from the natural 384-token boundary just before the edit.
     backend.reset()

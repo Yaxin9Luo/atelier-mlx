@@ -68,7 +68,7 @@ def parser():
     bench.add_argument("name")
     bench.add_argument("--repeat", type=number(2, 6), default=2)
     bench.add_argument("--no-profile", action="store_true")
-    bench.add_argument("--block", type=int, choices=(1, 2, 3))
+    bench.add_argument("--block", type=int, choices=(1, 2, 3, 5, 8))
     bench.add_argument("--open", action="store_true", help="open the offline report after unloading")
     tune = command("tune", "Compare short cold prompts on this Mac and save a local profile")
     tune.add_argument("name")
@@ -81,9 +81,20 @@ def parser():
     launch.add_argument("--context", type=int, help="total input + output positions")
     launch.add_argument("--max-output", type=int)
     launch.add_argument("--prefill", type=int)
-    launch.add_argument("--block", type=int, choices=(1, 2, 3))
+    launch.add_argument("--block", type=int, choices=(1, 2, 3, 5, 8))
     launch.add_argument("--mode", choices=("off", "low", "medium", "xhigh"), default="off")
     launch.add_argument("--no-profile", action="store_true")
+    launch.add_argument(
+        "--hot-mib",
+        type=number(0, 4096),
+        default=0,
+        help="reserve a RAM budget in MiB for idle text sessions and branches (0 disables)",
+    )
+    launch.add_argument(
+        "--compact-tools",
+        action="store_true",
+        help="allow lossy excerpts of older, completed text tool results near the context limit",
+    )
     launch.add_argument(
         "--cache-edits",
         action="store_true",
@@ -96,6 +107,12 @@ def parser():
         help="opt in to caching sensitive KV and recurrent tensors locally (0 disables)",
     )
     launch.add_argument("--no-record", action="store_true", help="only keep metrics in memory")
+    launch.add_argument(
+        "--cache-idle",
+        type=number(0, 86400),
+        default=0,
+        help="release all RAM prefix caches after N idle seconds, retaining the model (0 disables)",
+    )
     launch.add_argument(
         "--queue", type=number(1, 12), default=3, help="FIFO wait slots, not parallel GPUs"
     )
@@ -111,6 +128,14 @@ def parser():
     ask.add_argument("--session", default="local")
     env = command("env", "Print ephemeral shell exports for a local client. Treat stdout as secret")
     env.add_argument("client", choices=("claude", "openai", "codex"))
+    env.add_argument(
+        "--agent-context",
+        action="store_true",
+        help="opt in to Claude Code's early native auto-compaction for this local window",
+    )
+    env.add_argument(
+        "--session", default="local", help="use a distinct cache namespace for each project"
+    )
     state = command("status", "Show counters for the running service")
     for cmd in (launch, ask, env, state):
         cmd.add_argument("--port", type=number(1024, 65535), default=8765)
@@ -164,6 +189,18 @@ def doctor(as_json):
         print("No weights linked. Try './atelier demo' or './atelier link NAME LOCAL_DIR'.")
 
 
+def claude_limits(context, cap):
+    """Translate a local budget to the client's 100k reference window.
+
+    This is a trigger hint, never a guarantee about a large incoming tool
+    result. Claude Code owns compaction and may reserve additional positions.
+    """
+    percent = (context - cap) * 4 // 5 // 1000
+    if not 1 <= percent <= 100:
+        raise ValueError("The local budget cannot be expressed as a percentage of 100000")
+    return dict(CLAUDE_CODE_AUTO_COMPACT_WINDOW="100000", CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=str(percent))
+
+
 def client(a):
     path = session_path(a.port)
     if not path.exists():
@@ -194,9 +231,17 @@ def client(a):
             # Refuse to activate an expired session or an unrelated listener.
             conn.request("GET", "/v1/models", headers=headers)
             r = conn.getresponse()
-            if r.status != 200 or json.loads(r.read())["data"][0]["id"] != name:
+            advertised = json.loads(r.read())["data"][0] if r.status == 200 else {}
+            if advertised.get("id") != name:
                 raise ValueError("Session expired")
+            scope = safe_name(a.session)
+            context, cap = advertised["context_window"], advertised["max_output_tokens"]
+            if type(cap) is not int or type(context) is not int or not 0 < cap < context:
+                raise ValueError("Invalid local limits")
+            if a.agent_context and a.client != "claude":
+                raise ValueError("--agent-context is for Claude Code. Use ATELIER_COMPACT_AT with Codex")
             if a.client == "claude":
+                early = claude_limits(context, cap) if a.agent_context else {}
                 print("unset ANTHROPIC_API_KEY")
                 values = dict(
                     ANTHROPIC_AUTH_TOKEN=token,
@@ -205,7 +250,11 @@ def client(a):
                     ANTHROPIC_DEFAULT_SONNET_MODEL=name,
                     ANTHROPIC_DEFAULT_HAIKU_MODEL=name,
                     ANTHROPIC_DEFAULT_OPUS_MODEL=name,
+                    ANTHROPIC_CUSTOM_HEADERS=f"X-Atelier-Session: {scope}",
+                    CLAUDE_CODE_ATTRIBUTION_HEADER="0",
+                    CLAUDE_CODE_MAX_OUTPUT_TOKENS=str(cap),
                     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1",
+                    **early,
                 )
             elif a.client == "codex":
                 values = dict(
@@ -213,6 +262,12 @@ def client(a):
                 )
             else:
                 values = dict(OPENAI_API_KEY=token, OPENAI_BASE_URL=url + "/v1", ATELIER_MODEL=name)
+            values.update(
+                ATELIER_SESSION=scope,
+                ATELIER_CONTEXT=str(context),
+                ATELIER_OUTPUT=str(cap),
+                ATELIER_COMPACT_AT=str((context - cap) * 4 // 5 or 1),
+            )
             for k, v in values.items():
                 print("export " + k + "=" + shlex.quote(v))
             return
@@ -369,12 +424,25 @@ def execute(a):
             if not spec.vision and a.mode != "off":
                 raise ValueError("Only non-thinking mode is supported for this text path")
             plan, profile = choose_plan(
-                spec, hw, a.context, a.max_output, a.prefill, a.block, not a.no_profile
+                spec,
+                hw,
+                a.context,
+                a.max_output,
+                a.prefill,
+                a.block,
+                not a.no_profile,
+                hot_mib=a.hot_mib,
             )
             if a.cache_edits:
                 if not spec.vision:
                     raise ValueError("--cache-edits requires a hybrid model. Text KV can already rewind")
                 plan = replace(plan, cache_edits=True)
+            if a.compact_tools:
+                plan = replace(plan, compact_tools=True)
+                print(
+                    "Opt-in tool compaction: older tool outputs may be excerpted. Keep the full history in your client.",
+                    flush=True,
+                )
             gateway = Gateway(
                 spec,
                 plan,
@@ -383,6 +451,7 @@ def execute(a):
                 capacity=a.queue,
                 record=not a.no_record,
                 idle=a.idle,
+                cache_idle=a.cache_idle,
                 tuned=bool(profile),
             )
             if a.ssd_mib:

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from ..cache import common, state_position
+from ..config import MIB
+from ..resident import Prompt, shrink
 
 
 class Text:
@@ -20,6 +22,17 @@ class Text:
         self.history = []
 
     close = reset
+
+    def prompt(self):
+        if not self.state or not self.history:
+            return None
+        return Prompt(self.history, self.state, sum(c.nbytes for c in self.state))
+
+    def activate(self, entry):
+        if entry is None:
+            self.reset()
+        else:
+            self.state, self.history = entry.payload, entry.ids
 
     def expand(self, ids, images):
         if images:
@@ -51,6 +64,9 @@ class Text:
                 if not layer.is_trimmable():
                     raise ValueError("Only exact full-attention caches are supported")
                 layer.trim(len(self.history) - used)
+            freed = shrink(self.state, len(ids) + min(256, turn.cap))
+            if freed:
+                stats["reclaimed_mib"] = round(freed / MIB, 2)
         chunk = policy.chunk(len(ids))
         stats.update(
             input=len(ids),

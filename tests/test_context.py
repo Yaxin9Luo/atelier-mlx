@@ -1,0 +1,148 @@
+import copy
+from dataclasses import replace
+from unittest.mock import Mock
+
+from atelier_mlx.context import ToolWindows, exchanges, receipt
+from atelier_mlx.engine import Engine
+from atelier_mlx.protocol import COUNT, MESSAGE, ContextFull, Invalid, parse
+from atelier_mlx.telemetry import sanitize
+from scripts.check_context import trace
+
+from .support import PLAN, TEXT, HomeTest
+
+
+def case(n=3):
+    return parse(MESSAGE, dict(messages=trace(n, 25), max_tokens=64), TEXT, PLAN)
+
+
+def tokens(messages):
+    return "\n".join(m["content"] for m in messages)
+
+
+class MemoryTests(HomeTest):
+    def test_anchor_precedes_first_future_change_and_moves_on_cut(self):
+        from atelier_mlx.cache import common
+
+        w = ToolWindows()
+        first = case(1)
+        ids, stats, cut = w.plan(first, PLAN, tokens, anchor=True)
+        self.assertIsNone(cut)
+        self.assertEqual(ids, tokens(first.messages))
+        after, later, cut = w.plan(case(3), PLAN, tokens, anchor=True)
+        self.assertEqual(common(ids, after), stats["tool_anchor"])
+        self.assertGreater(later["tool_anchor"], stats["tool_anchor"])
+        self.assertIsNotNone(cut)
+        self.assertEqual(sanitize(later), later)
+        self.assertNotIn("tool_anchor", w.plan(first, PLAN, tokens)[1])
+
+    def test_preserves_roles_and_does_not_mutate_the_request(self):
+        w = ToolWindows()
+        turn = case()
+        original = copy.deepcopy(turn.messages)
+        outputs = []
+
+        def encode(messages):
+            outputs.append(copy.deepcopy(messages))
+            return tokens(messages)
+
+        ids, stats, cut = w.plan(turn, PLAN, encode)
+        self.assertEqual(turn.messages, original)
+        self.assertEqual(len(outputs), 2)
+        self.assertEqual(stats["excerpts"], 2)
+        self.assertEqual(stats["compact_round"], 1)
+        self.assertIn("COBALT", ids)
+        self.assertEqual(len(w.cuts), 0)
+        groups = exchanges(original)
+        changed = {i for i, (a, b) in enumerate(zip(outputs[0], outputs[-1], strict=True)) if a != b}
+        self.assertEqual(changed, {groups[0].start, groups[1].start})
+        for i in changed:
+            self.assertEqual(outputs[-1][i]["role"], "tool")
+            self.assertIn("partial", outputs[-1][i]["content"])
+        self.assertNotIn("COBALT", str(cut))
+        self.assertEqual(stats["saved_tokens"], len(tokens(original)) - len(ids))
+        self.assertEqual(sanitize(stats), stats)
+
+    def test_stable_cut_invalidation_and_bounded_metadata(self):
+        turn = case()
+        w = ToolWindows()
+        ids, _, cut = w.plan(turn, PLAN, tokens)
+        w.commit("local", cut)
+        big = replace(PLAN, context=64000)
+        self.assertEqual(w.plan(turn, big, tokens)[0], ids)
+        self.assertEqual(w.plan(turn, big, tokens)[1]["compacted"], 0)
+        other = replace(turn, scope="other-project")
+        self.assertEqual(w.plan(other, big, tokens)[0], tokens(turn.messages))
+        for variant in (
+            replace(turn, mode="low"),
+            replace(turn, tools=[{}]),
+            replace(turn, images=[{}]),
+        ):
+            self.assertIsNone(w.plan(variant, big, tokens)[2])
+        turn.messages[0]["content"] = "Changed contract"
+        self.assertIsNone(w.plan(turn, big, tokens)[2])
+        for i in range(35):
+            w.commit(str(i), cut)
+        self.assertEqual(len(w.cuts), 32)
+        self.assertNotIn("local", w.cuts)
+
+    def test_parallel_and_incomplete_groups(self):
+        one = dict(role="assistant", content="", tool_calls=[{}, {}])
+        result = dict(role="tool", content="R" * 900)
+        self.assertFalse(exchanges([one, result]))
+        self.assertFalse(exchanges([one, result, result, result]))
+        turns = [one, result, result, one, result, result]
+        self.assertEqual(exchanges(turns), [range(1, 3), range(4, 6)])
+        last = []
+
+        def encode(msgs):
+            last[:] = msgs
+            return tokens(msgs)
+
+        w = ToolWindows()
+        w.plan(replace(case(), messages=turns), PLAN, encode)
+        self.assertEqual(last[3:], turns[3:])
+        self.assertEqual(last[0], turns[0])
+        self.assertNotEqual(last[1], result)
+        self.assertNotEqual(last[2], result)
+
+    def test_small_and_unhelpful_excerpts_leave_original(self):
+        self.assertEqual(receipt("short", 0), "short")
+        w = ToolWindows()
+        ids, stats, cut = w.plan(case(), PLAN, lambda msgs: [1] * 2000)
+        self.assertEqual(len(ids), 2000)
+        self.assertEqual(stats["excerpts"], 0)
+        self.assertIsNone(cut)
+
+    def test_count_is_read_only_and_overflow_does_not_evict_hot_state(self):
+        engine = Engine.__new__(Engine)
+        engine.scope = "warm"
+        engine.spec = TEXT
+        engine.policy = replace(PLAN, compact_tools=True, context=2400)
+        engine.backend = Mock()
+        engine.backend.tok.apply_chat_template.side_effect = lambda msgs, **_: list(tokens(msgs))
+        engine.windows = ToolWindows()
+        turn = case()
+        n = engine.prepare(turn, count=True)
+        self.assertLessEqual(n + turn.cap, engine.policy.context)
+        self.assertFalse(engine.windows.cuts)
+        engine.backend.expand.side_effect = lambda ids, images: (ids, [])
+        stats = {}
+        actual, _ = engine.prepare(turn, stats=stats)
+        self.assertEqual(n, len(actual))
+        self.assertTrue(engine.windows.cuts)
+        current = engine.windows.cuts.copy()
+        engine.backend.reset.reset_mock()
+        turn.messages[0]["content"] += "x" * 5000
+        self.assertGreater(
+            engine.prepare(replace(turn, preflight=True), count=True), engine.policy.context
+        )
+        with self.assertRaises(ContextFull):
+            engine.prepare(turn, count=True)
+        payload = dict(messages=trace(1), atelier_preflight=True)
+        self.assertTrue(parse(COUNT, payload, TEXT, PLAN).preflight)
+        with self.assertRaises(Invalid):
+            parse(MESSAGE, payload, TEXT, PLAN)
+        with self.assertRaises(ContextFull):
+            engine.prepare(turn)
+        engine.backend.reset.assert_not_called()
+        self.assertEqual(engine.windows.cuts, current)

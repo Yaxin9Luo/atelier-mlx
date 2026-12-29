@@ -32,6 +32,10 @@ class Invalid(ValueError):
     pass
 
 
+class ContextFull(Invalid):
+    """A caller may recover by reducing the history or output budget."""
+
+
 def check(ok, message):
     if not ok:
         raise Invalid(message)
@@ -239,6 +243,7 @@ class Turn:
     scope: str
     stream: bool = False
     usage: bool = False
+    preflight: bool = False
 
 
 def parse(route, body, spec, plan, default="off", scope="local"):
@@ -250,6 +255,11 @@ def parse(route, body, spec, plan, default="off", scope="local"):
             "Send the full history",
         )
         check(not body.get("store"), "Response storage is disabled")
+        preflight = body.get("atelier_preflight", False)
+        check(
+            type(preflight) is bool and (not preflight or route == COUNT),
+            "Preflight is only for counting",
+        )
         check(
             not any(
                 body.get(k)
@@ -290,6 +300,7 @@ def parse(route, body, spec, plan, default="off", scope="local"):
             safe_name(scope),
             body.get("stream", False),
             bool((body.get("stream_options") or {}).get("include_usage")),
+            preflight,
         )
     except Invalid:
         raise
@@ -401,13 +412,21 @@ class Visible:
                 self.hidden = which == "<think>"
             self.pending = self.pending[len(which) :]
 
-    def finish(self):
+    def finish(self, *, limited=False):
         self.add("", True)
         out = []
         if self.text:
             out.append(dict(type="text", text="".join(self.text)))
         if self.tail is not None:
-            out.extend(extract("".join(self.tail), self.tools))
+            tail = "".join(self.tail)
+            # Never execute the first edit of an incomplete parallel batch.
+            # A length stop cannot certify that the last call was final.
+            proposed = [] if limited else extract(tail, self.tools)
+            count = sum(p["type"] == "tool_use" for p in proposed)
+            if count and count == tail.count("<tool_call>") == tail.count("</tool_call>"):
+                out.extend(proposed)
+            else:
+                out.append(dict(type="text", text=tail))
         return out
 
 

@@ -22,6 +22,9 @@ FIELDS = frozenset(
 id at seconds wait_s exact input reused common output prepare_s ttft_s visible_s decode_s decode_tps
 step block images image_hits image_runs calls tool_results accepted proposed
 peak_mib active_mib prefill_done status tools disk_hits disk_mib disk_saved disk_errors disk_s
+requested_output headroom context_full excerpts compacted compact_round saved_tokens elided_bytes
+cache_mib idle_mib idle_branches evictions hot_hit reclaimed_mib tool_anchor root_anchor
+kv_mib recurrent_mib kv_capacity checkpoints park_saved_mib parked_prefix
 """.split()
 )
 ENUMS = {
@@ -129,6 +132,7 @@ class Monitor:
         self.file = home() / "runs" / (self.info["id"] + ".json") if record else None
         self.fault = False
         self.swap = None
+        self.last_swap = None
         self.abort = False
         self.bad = 0
 
@@ -207,6 +211,10 @@ class Monitor:
                 if self.swap is None:
                     self.swap = data["swap_mib"]
                 data["swap_mib"] = max(0, data["swap_mib"] - self.swap)
+                if tick:
+                    if self.last_swap is not None:
+                        data["swap_tick_mib"] = max(0, data["swap_mib"] - self.last_swap)
+                    self.last_swap = data["swap_mib"]
             level = data.get("pressure", 0)
             with self.lock:
                 self.system = data

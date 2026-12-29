@@ -38,14 +38,14 @@ def read_profile(spec, hw):
     return data
 
 
-def choose_plan(spec, hw, context=None, output=None, prefill=None, block=None, auto=True):
-    plan = policy(spec, hw, context, output, block, prefill)
+def choose_plan(spec, hw, context=None, output=None, prefill=None, block=None, auto=True, *, hot_mib=0):
+    plan = policy(spec, hw, context, output, block, prefill, hot_mib=hot_mib)
     profile = read_profile(spec, hw) if auto else None
     if not profile:
         return plan, None
     kind = profile["axis"]
     pick = profile["pick"]
-    if spec.draft and kind == "block" and block is None and prefill is None and pick in (1, 2, 3):
+    if spec.draft and kind == "block" and block is None and prefill is None and pick in spec.widths:
         # Retain the independent long-context rule, never extrapolate width 3 there.
         return replace(plan, block=pick), profile
     if not spec.draft and kind == "prefill" and prefill is None and pick in (128, 512, 768, 1024):
@@ -106,7 +106,7 @@ def decide(rows, options):
 def calibrate(spec, hw, repeat=2, notify=noop, make_engine=Engine):
     axis = "block" if spec.draft else "prefill"
     ref = policy(spec, hw, 2048, 64, block=1)
-    options = [1, 2, 3] if spec.draft else [ref.prefill, 128, 1024]
+    options = list(spec.widths) if spec.draft else [ref.prefill, 128, 1024]
     rows = []
     pin = {}
     with loaded_engine(spec, ref, make_engine) as engine, timing_window() as system:

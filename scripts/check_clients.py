@@ -1,8 +1,9 @@
 """Optional macOS smoke check of already installed command-line clients.
 
-Use a fresh HOME, read-only project, temporary client state, a loopback-only
-socket policy and a one-word synthetic request. No user settings, accounts,
-external model API, or access to the repository is needed by the client.
+Use a fresh HOME, temporary project and client state, and a loopback-only
+socket policy. Default to a one-word synthetic request. With --coding, give
+Claude Code just Read and Edit in a disposable workspace. Check the change
+independently. No user accounts or external model API are needed.
 """
 
 from __future__ import annotations
@@ -23,6 +24,11 @@ from atelier_mlx.config import Hardware, Model, Policy, load_json
 from atelier_mlx.engine import Completion
 from atelier_mlx.protocol import MESSAGE, RESPONSES
 from atelier_mlx.server import Gateway, serve, session_path
+
+if __package__:
+    from .check_coding import TASKS, check, materialize
+else:
+    from check_coding import TASKS, check, materialize
 
 TEST = "Reply with exactly the lowercase word apricot. Do not use any tools. Do not add punctuation."
 SANDBOX = Path("/usr/bin/sandbox-exec")
@@ -45,7 +51,7 @@ def profile(port, root, read):
     """
 
 
-def run(client, port, session):
+def run(client, port, session, *, coding=None, full_system=False):
     exe = shutil.which(client)
     if not exe or not SANDBOX.exists():
         raise RuntimeError(f"Need installed {client} and sandbox-exec on macOS")
@@ -58,6 +64,12 @@ def run(client, port, session):
         top = Path(tmp).resolve()
         for sub in ("config", "tmp", "work"):
             (top / sub).mkdir(mode=0o700)
+        work = top / "work"
+        if coding:
+            if client != "claude":
+                raise ValueError("The edit check requires Claude Code")
+            task = TASKS[coding]
+            materialize(work, task)
         env = dict(
             PATH=f"{path.parent}:/usr/bin:/bin:/usr/sbin",
             HOME=str(top),
@@ -89,13 +101,27 @@ def run(client, port, session):
                 "--disable-slash-commands",
                 "--model",
                 alias,
-                "--tools",
-                "",
-                "--system-prompt",
-                "Answer briefly.",
-                "-p",
-                TEST,
             ]
+            if coding:
+                args.extend(["--tools", "Read,Edit", "--allowedTools", "Read", "Edit"])
+                if not full_system:
+                    args.extend(
+                        [
+                            "--system-prompt",
+                            "Use Read and Edit in the working directory. Answer briefly.",
+                        ]
+                    )
+                args.extend(
+                    [
+                        "-p",
+                        task.request
+                        + " Read and edit "
+                        + str(work / "rules.py")
+                        + " in place. Change only the comparison operators. I will run the tests independently.",
+                    ]
+                )
+            else:
+                args.extend(["--tools", "", "--system-prompt", "Answer briefly.", "-p", TEST])
         elif client == "codex":
             env.update(CODEX_HOME=str(top / "config"), ATELIER_LOCAL_TOKEN=session["token"])
             provider = (
@@ -138,13 +164,26 @@ def run(client, port, session):
             start_new_session=True,
         )
         try:
-            out, err = p.communicate(timeout=65)
+            out, err = p.communicate(timeout=360 if coding else 65)
         except subprocess.TimeoutExpired:
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(p.pid, signal.SIGKILL)
             p.communicate()
             raise RuntimeError(client + " exceeded test limit") from None
-        passed = p.returncode == 0 and out.strip().lower() == b"apricot"
+        if coding:
+            passed = (
+                p.returncode == 0
+                and not work.is_symlink()
+                and {path.name for path in work.iterdir()} == {"rules.py", "checks.py"}
+                and all(
+                    path.is_file() and not path.is_symlink() and path.stat().st_size <= 2048
+                    for path in work.iterdir()
+                )
+                and (work / "checks.py").read_text() == task.tests
+                and check(work, task, final=True) == "PASS"
+            )
+        else:
+            passed = p.returncode == 0 and out.strip().lower() == b"apricot"
         print(client, "OK" if passed else "failed", "exit", p.returncode)
         if not passed:
             # Classify problems without forwarding a CLI's prompt or diagnostic text.
@@ -221,13 +260,23 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--client", choices=["codex", "claude"])
     ap.add_argument(
+        "--coding", choices=list(TASKS), help="isolated Claude Code file edit with external checks"
+    )
+    ap.add_argument(
+        "--full-system", action="store_true", help="use the CLI's own system prompt for the edit"
+    )
+    ap.add_argument(
         "--port", type=int, help="Use an already-running local model instead of deterministic fixture"
     )
     a = ap.parse_args()
+    if a.coding and (not a.port or a.client != "claude"):
+        ap.error("--coding needs --port and --client claude")
     names = [a.client] if a.client else ["claude", "codex"]
     if a.port:
         for name in names:
-            if not run(name, a.port, load_json(session_path(a.port))):
+            if not run(
+                name, a.port, load_json(session_path(a.port)), coding=a.coding, full_system=a.full_system
+            ):
                 raise SystemExit(1)
     else:
         contract(names)

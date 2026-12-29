@@ -1,4 +1,4 @@
-"""One worker owns one model and one session-scoped prompt state."""
+"""One worker owns one model, one active state and optional idle branches."""
 
 from __future__ import annotations
 
@@ -6,8 +6,11 @@ import os
 import time
 from dataclasses import dataclass
 
+from .cache import common
 from .config import MIB
-from .protocol import Invalid, Visible, qwen_tokens
+from .context import ToolWindows
+from .protocol import ContextFull, Invalid, Visible, qwen_tokens
+from .resident import Branches
 
 
 @dataclass
@@ -44,34 +47,103 @@ class Engine:
         self.spec = spec
         self.policy = policy
         self.scope = None
+        self.windows = ToolWindows()
+        self.branches = Branches(policy.hot_mib)
 
     def reset(self):
         self.backend.reset()
         self.scope = None
+        self.windows.clear()
+        if self.policy.hot_mib:
+            self.branches.clear()
 
     def close(self):
         self.backend.close()
         self.scope = None
+        self.windows.clear()
+        self.branches.clear()
 
-    def prepare(self, turn, count=False):
+    def shed_idle(self):
+        freed = self.branches.clear()
+        if freed:
+            import mlx.core as mx
+
+            mx.clear_cache()
+        return freed
+
+    def release_prefixes(self):
+        """Release token state on the worker thread. Leave the model loaded.
+
+        Compaction cursors contain hashes only. Keep them so that expiry
+        does not change how an accepted client history is rendered.
+        """
+        import mlx.core as mx
+
+        before = mx.get_active_memory()
+        self.backend.reset()
+        self.scope = None
+        self.branches.clear()
+        mx.synchronize()
+        mx.clear_cache()
+        return max(0, before - mx.get_active_memory())
+
+    def prepare(self, turn, count=False, *, stats=None):
+        def encode(messages):
+            return qwen_tokens(self.backend.tok, messages, turn.tools, turn.mode)
+
         try:
-            ids = qwen_tokens(self.backend.tok, turn.messages, turn.tools, turn.mode)
-            if len(ids) > self.policy.context:
-                raise Invalid("Prompt exceeds the local context")
+            measured = {}
+            if self.policy.compact_tools:
+                ids, measured, cut = self.windows.plan(
+                    turn, self.policy, encode, anchor=self.spec.vision and not count
+                )
+            else:
+                ids = encode(turn.messages)
+            preview = count and turn.preflight
+            if not preview and len(ids) > self.policy.context:
+                raise ContextFull()
             # Counting must not evict a warm session or invoke the vision tower.
             n = self.backend.estimate(ids, turn.images) if self.spec.vision else len(ids)
-            if n > self.policy.context:
-                raise Invalid("Expanded input exceeds the local context")
+            if not preview and n + (0 if count else turn.cap) > self.policy.context:
+                raise ContextFull()
             if count:
+                # An explicit preflight may count drafts that do not fit.
+                # No KV allocation, model forward, eviction or cut is committed.
                 return n
             self.policy.check(n, turn.cap)
-            if self.scope != turn.scope:
-                self.reset()
-                self.scope = turn.scope
+            if (
+                self.policy.cache_edits
+                and self.spec.vision
+                and stats is not None
+                and not turn.images
+                and turn.tools
+                and not (self.policy.compact_tools and measured.get("tool_anchor"))
+            ):
+                # A client handoff can replace everything after the system
+                # and tool definitions. Compute a conservative, template-aware
+                # boundary rather than subtracting a guessed message length.
+                pos = next((i for i, m in enumerate(turn.messages) if m["role"] != "system"), 0)
+                probe = encode(turn.messages[:pos] + [dict(role="user", content="")])
+                fork = common(ids, probe)
+                if 128 <= fork < n - 1:
+                    stats["root_anchor"] = fork
+            if self.policy.hot_mib:
+                self.branches.switch(
+                    self.backend, self.scope, turn, ids, stats if stats is not None else {}
+                )
+            elif self.scope != turn.scope:
+                self.backend.reset()
+            self.scope = turn.scope
             ids, anchors = self.backend.expand(ids, turn.images)
             if len(ids) != n:
                 raise Invalid("Image token count changed during encoding")
-        except MemoryError:
+            if self.policy.compact_tools:
+                self.windows.commit(turn.scope, cut)
+                if stats is not None:
+                    stats.update(measured)
+            if stats is not None:
+                stats.update(requested_output=turn.cap, headroom=self.policy.context - n - turn.cap)
+        except (MemoryError, ContextFull):
             raise
         except Exception as e:
             if not count:
@@ -87,9 +159,10 @@ class Engine:
         mx.reset_peak_memory()
         start = time.monotonic()
         update(phase="prepare")
-        ids, anchors = self.prepare(turn)
+        stats = {}
+        ids, anchors = self.prepare(turn, stats=stats)
         prepared = time.monotonic()
-        stats = dict(phase="prefill", images=len(turn.images), prepare_s=round(prepared - start, 5))
+        stats.update(phase="prefill", images=len(turn.images), prepare_s=round(prepared - start, 5))
 
         def on_answer(segment):
             if "visible_s" not in stats:
@@ -120,8 +193,15 @@ class Engine:
                 )
             if first is None or not finish:
                 raise RuntimeError("No completion")
-            parts = visible.finish()
+            parts = visible.finish(limited=finish == "length")
+            stats["prefill_done"] = stats["input"] - stats["reused"]
             end = time.monotonic()
+            active = self.backend.prompt()
+            if active:
+                stats["cache_mib"] = round(active.size / MIB, 2)
+                stats.update(active.layout())
+            if self.policy.hot_mib:
+                stats.update(self.branches.metrics())
             stats.update(
                 phase="done",
                 output=len(tokens),

@@ -215,6 +215,16 @@ class OutputTests(unittest.TestCase):
             self.assertTrue(all(p["type"] == "text" for p in parts))
             self.assertEqual("".join(p["text"] for p in parts), raw)
 
+    def test_tool_batch_is_atomic_on_bad_or_truncated_completion(self):
+        for tail in (CALL[:-3], CALL.replace("measure", "unknown"), CALL.replace("7", "NaN")):
+            parts, _ = self.feed(CALL + tail)
+            self.assertTrue(all(p["type"] == "text" for p in parts))
+        parts, _ = self.feed(CALL + CALL)
+        self.assertEqual([p["type"] for p in parts], ["tool_use", "tool_use"])
+        v = Visible("off", request(tools=[TOOL]).tools, lambda s: None)
+        v.add(CALL)
+        self.assertEqual(v.finish(limited=True), [dict(type="text", text=CALL)])
+
     def test_streams_emit_one_message_and_distinct_call_indexes(self):
         rows = dict(input=20, output=12, reused=14)
         result = Completion([MESSAGE_TEXT, ARGS, dict(ARGS, id="call_two")], rows, "stop")

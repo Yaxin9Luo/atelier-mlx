@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from ..cache import Checkpoints, state_position
-from ..config import load_json
+from ..config import MIB, load_json
+from ..resident import Prompt, shrink
 from .pixels import Pixels, reserve
 
 MIN_EDIT_REUSE = 64
@@ -26,13 +27,14 @@ class Vision:
         self.model.eval()
         mx.eval(self.model.language_model.parameters())
         self.draft = None
+        self.draft_kind = getattr(spec, "draft_kind", "mtp")
         self.tok = load_tokenizer(
             spec.path, eos_token_ids=load_json(spec.path / "config.json")["eos_token_id"]
         )
         if spec.draft:
             self.draft, kind = load_drafter(str(spec.draft))
-            if kind != "mtp":
-                raise ValueError("Expected an MTP drafter")
+            if kind != self.draft_kind:
+                raise ValueError("The detected drafter does not match the model registration")
             self.draft.eval()
             validate_drafter_compatibility(self.model, self.draft, kind)
             mx.eval(self.draft.parameters())
@@ -49,6 +51,17 @@ class Vision:
     def reset(self):
         self.bank.clear()
         self.vision.clear()
+
+    def prompt(self):
+        if self.bank.images or not self.bank.state or not self.bank.ids:
+            return None
+        return Prompt(self.bank.ids, self.bank, self.bank.bytes(), tuple(self.bank.marks))
+
+    def activate(self, entry):
+        self.vision.clear()
+        self.bank = (
+            entry.payload if entry is not None else Checkpoints(self.model, extra=2, spacing=12288)
+        )
 
     def estimate(self, ids, images):
         if self.model.config.video_token_id in ids:
@@ -94,6 +107,8 @@ class Vision:
         reuse = self.bank.begin(m, ids, anchors, lm.make_cache)
         state = reuse.cache
         matched = reuse.n
+        anchor = stats.get("tool_anchor", stats.get("root_anchor", 0)) if self.bank.extra >= 2 else 0
+        self.bank.anchor = anchor or None
         n_in = len(ids)
         block = policy.width(n_in)
         tail = min(128, n_in - matched)
@@ -121,9 +136,15 @@ class Vision:
         # Avoid reserving a 1K decode window for short replies and retries.
         max_pos = n_in + turn.cap + block
         initial = min(max_pos, n_in + 1024)
+        if matched:
+            freed = shrink(state, initial)
+            if freed:
+                stats["reclaimed_mib"] = round(freed / MIB, 2)
         reserve(state, initial)
         while pos < n_in - tail:
             size = min(policy.chunk(pos), n_in - tail - pos)
+            if pos < anchor < pos + size:
+                size = anchor - pos
             right = pos + size
             x = mx.array([ids[pos:right]])
             features = self.vision.chunk(ids, pos, right) if imgs else None
@@ -144,7 +165,9 @@ class Vision:
             # chunk before that fork. A future sibling can then reuse it.
             # Never split a matmul or copy a snapshot from the old branch.
             next_end = min(pos + policy.chunk(pos), n_in - tail)
-            self.bank.progress(pos - matched, new, before_fork=pos <= reuse.common < next_end)
+            self.bank.progress(
+                pos - matched, new, before_fork=pos == anchor or pos <= reuse.common < next_end
+            )
             update(phase="prefill", prefill_done=pos - matched)
             if n_in > 32768:
                 mx.clear_cache()
@@ -164,6 +187,8 @@ class Vision:
         shared = reuse.common - pos
         if policy.cache_edits and MIN_EDIT_REUSE <= shared < tail - 1:
             lengths.append(shared)
+        if 0 < anchor - pos < tail - 1 and anchor - pos not in lengths:
+            lengths.append(anchor - pos)
 
         def checkpoint(done, cache):
             # MLX-VLM already evaluates the tail up to its last token. Capture
@@ -186,7 +211,7 @@ class Vision:
             prompt_cache_checkpoint=checkpoint,
             prompt_cache_checkpoint_lengths=lengths,
             draft_model=self.draft if block > 1 else None,
-            draft_kind="mtp",
+            draft_kind=self.draft_kind,
             draft_block_size=block,
             prefill_step_size=policy.prefill,
             # This function splits the tail again. MLX-VLM indexes the supplied
@@ -227,7 +252,7 @@ class Vision:
         finally:
             series.close()
         mx.synchronize()
-        self.bank.close(generated)
+        self.bank.close(generated, lookahead=block - 1)
         if block > 1:
             stats.update(
                 proposed=int(sum(self.draft.draft_lens)), accepted=int(sum(self.draft.accept_lens))

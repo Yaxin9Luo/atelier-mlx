@@ -85,6 +85,7 @@ class Checkpoints:
         self.images = []
         self.marks = {}
         self.boundary = None
+        self.anchor = None
         self.prompt_end = 0
         self.pin = None
 
@@ -100,6 +101,8 @@ class Checkpoints:
             protected = {self.boundary}
             if self.extra:
                 protected.add(self.prompt_end - 1)
+            if self.extra >= 2:
+                protected.add(self.anchor)
             del self.marks[min(k for k in self.marks if k not in protected)]
 
     def begin(self, owner, ids, images, make_empty):
@@ -165,10 +168,10 @@ class Checkpoints:
             self._mark(n)
             self.next_mark = n + self.spacing
 
-    def close(self, generated):
+    def close(self, generated, *, lookahead=2):
         pos = state_position(self.state)
         end = len(self.ids) + len(generated)
-        if not len(self.ids) <= pos <= end + 2:
+        if not len(self.ids) <= pos <= end + lookahead:
             self.clear()
             raise ValueError("Unexpected model cursor")
         if pos <= end:

@@ -60,6 +60,19 @@ class BoundaryTests(TestCase):
         self.assertIsNot(prev[1].cache, fork.cache[1].cache)
         self.assertEqual(self.bank.bytes(), 10)
 
+    def test_tool_mark_pinned_across_retries_and_long_decodes(self):
+        state = self.bank.begin(self.owner, self.ids, [], blank).cache
+        self.bank.anchor = 2
+        self.bank.boundary = 8
+        for n in (2, 4, 6, 8, 13, 14, 15, 19, 22):
+            advance(state, n)
+            self.bank._mark(n)
+        self.assertEqual(sorted(self.bank.marks), [2, 8, 13, 22])
+        self.bank.close([70] * 8)
+        new = self.bank.begin(self.owner, self.ids[:2] + [90], [], blank)
+        self.assertEqual(new.n, 2)
+        self.assertEqual(new.cache[1].cache[0].position, 2)
+
     def test_generated_token_not_consumed_by_target_is_not_reused(self):
         self.start()
         fork = self.bank.begin(self.owner, self.ids + [50, 51, 52], [], blank)

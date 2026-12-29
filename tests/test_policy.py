@@ -25,6 +25,46 @@ from .support import HYBRID, MAC, TEXT, HomeTest
 
 
 class PolicyTests(HomeTest):
+    def test_native_auto_compaction_is_opt_in(self):
+        self.assertFalse(cli.parser().parse_args(["env", "claude"]).agent_context)
+        limits = cli.claude_limits(32768, 4096)
+        self.assertEqual(limits["CLAUDE_CODE_AUTO_COMPACT_WINDOW"], "100000")
+        self.assertEqual(limits["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"], "22")
+        with self.assertRaises(ValueError):
+            cli.claude_limits(1024, 512)
+
+    def test_verified_native_draft_configuration(self):
+        p, d = self.model(True), self.model(draft=True)
+        c = json.loads((p / "config.json").read_text())
+        c["text_config"].update(
+            hidden_size=5120, vocab_size=248320, num_attention_heads=24, num_hidden_layers=64
+        )
+        (p / "config.json").write_text(json.dumps(c))
+        dc = dict(
+            architectures=["DFlash2DraftModel"],
+            model_type="qwen3",
+            hidden_size=5120,
+            vocab_size=248320,
+            num_hidden_layers=5,
+            num_target_layers=64,
+            quantization={"bits": 4},
+            dflash_config=dict(target_layer_ids=[5, 19, 33, 47, 61], block_size=8, mask_token_id=248070),
+        )
+        (d / "config.json").write_text(json.dumps(dc))
+        spec = Model.inspect("df", p, d)
+        self.assertEqual(spec.public()["draft_kind"], "dflash")
+        self.assertEqual(spec.widths, (1, 3, 5, 8))
+        for change in (
+            dict(num_target_layers=32),
+            dict(vocab_size=10),
+            dict(quantization={"bits": 8}),
+            dict(dflash_config={}),
+            dict(num_hidden_layers=6),
+        ):
+            (d / "config.json").write_text(json.dumps({**dc, **change}))
+            with self.assertRaises(ValueError):
+                Model.inspect("df", p, d)
+
     def test_hybrid_memory_slope_ignores_recurrent_layers(self):
         txt = Model.inspect("a", self.model())
         viz = Model.inspect("b", self.model(True), self.model(draft=True))

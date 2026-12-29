@@ -17,6 +17,46 @@ def memory(level, swap=100):
 
 
 class StartupTests(HomeTest):
+    def test_swap_and_warning_shed_idle_then_drop_prefixes_without_unloading(self):
+        app = Gateway(HYBRID, replace(PLAN, hot_mib=512), MAC, record=False)
+        app.last_inference = 1
+        m = app.monitor
+        self.read.side_effect = [memory(1), memory(1, 420), memory(2, 420), memory(2, 420)]
+        m.refresh(tick=True)
+        self.worker.shed_idle.return_value = 128 * 1024**2
+        self.worker.release_prefixes.return_value = 512 * 1024**2
+        app.maintain(self.worker)
+        self.worker.shed_idle.assert_not_called()
+        m.refresh(tick=True)
+        app.maintain(self.worker)
+        self.worker.shed_idle.assert_called_once()
+        self.worker.shed_idle.return_value = 0
+        m.refresh(tick=True)
+        app.maintain(self.worker)
+        self.worker.release_prefixes.assert_not_called()
+        m.refresh(tick=True)
+        app.maintain(self.worker)
+        app.maintain(self.worker)
+        self.worker.release_prefixes.assert_called_once()
+        self.assertEqual(m.info["pressure_evicted_mib"], 640)
+        self.assertFalse(m.abort)
+        self.assertFalse(app.stopping.is_set())
+
+    def test_expire_ram_once_keeps_the_model_and_clears_no_clock_on_count(self):
+        app = Gateway(HYBRID, PLAN, MAC, record=False, cache_idle=4)
+        self.worker.release_prefixes.return_value = 22 * 1024**2
+        with patch("atelier_mlx.server.time.monotonic", return_value=100):
+            app.maintain(self.worker)
+            app.last_inference = 97
+            app.maintain(self.worker)
+            self.worker.release_prefixes.assert_not_called()
+            app.last_inference = 96
+            app.maintain(self.worker)
+            app.maintain(self.worker)
+        self.worker.release_prefixes.assert_called_once()
+        self.assertEqual(app.monitor.info["expiry_evicted_mib"], 22)
+        self.assertFalse(app.stopping.is_set())
+
     def setUp(self):
         super().setUp()
         self.read = self.enterContext(patch("atelier_mlx.telemetry.sample"))

@@ -22,7 +22,18 @@ from pathlib import Path
 
 from .config import home, private_dir, save
 from .engine import Engine
-from .protocol import COUNT, MAX_BODY, PATHS, Invalid, Turn, compact, parse, strict_json
+from .protocol import (
+    COUNT,
+    MAX_BODY,
+    MESSAGE,
+    PATHS,
+    ContextFull,
+    Invalid,
+    Turn,
+    compact,
+    parse,
+    strict_json,
+)
 from .startup import loaded_engine
 from .telemetry import Monitor
 from .wire import Wire, error_body
@@ -59,13 +70,17 @@ class MemoryStop(RuntimeError):
 
 
 class Gateway:
-    def __init__(self, spec, policy, hw, *, mode="off", capacity=3, record=True, idle=0, tuned=False):
+    def __init__(
+        self, spec, policy, hw, *, mode="off", capacity=3, record=True, idle=0, tuned=False, cache_idle=0
+    ):
         self.spec = spec
         self.policy = policy
         self.mode = mode
         self.queue = queue.Queue(capacity)
         self.token = secrets.token_urlsafe(32)
         self.idle = idle
+        self.cache_idle = cache_idle
+        self.last_inference = None
         self.stopping = threading.Event()
         self.monitor = Monitor(
             dict(
@@ -75,6 +90,7 @@ class Gateway:
                 mode=mode,
                 capacity=capacity,
                 tuned=tuned,
+                cache_idle=cache_idle,
             ),
             record,
         )
@@ -110,6 +126,8 @@ class Gateway:
         if job.route == COUNT:
             try:
                 job.send("count", engine.prepare(job.turn, count=True))
+            except ContextFull:
+                job.send("overflow", 400)
             except Invalid:
                 job.send("error", 400)
             except MemoryError:
@@ -136,6 +154,10 @@ class Gateway:
 
         try:
             result = engine.run(job.turn, update=progress, emit=emit)
+        except ContextFull:
+            mon.finalize(400, context_full=1)
+            with contextlib.suppress(ConnectionAbortedError):
+                job.send("overflow", 400)
         except ConnectionAbortedError:
             engine.reset()
             mon.finalize(499)
@@ -164,6 +186,34 @@ class Gateway:
         finally:
             self.stopping.set()
 
+    def maintain(self, engine):
+        """Only the inference worker owns cache buffers, never the sampler."""
+        mon = self.monitor
+        current = mon.system
+        pressure = current.get("pressure") != 1
+        swapping = current.get("swap_tick_mib", 0) >= 256
+        expired = (
+            self.cache_idle
+            and self.last_inference is not None
+            and time.monotonic() - self.last_inference >= self.cache_idle
+        )
+        # During a transient spike evict speculative branches first. Retire
+        # active KV on sustained pressure, or after an explicit idle timeout.
+        if self.last_inference is not None and (expired or (pressure and mon.bad >= 2)):
+            released = engine.release_prefixes()
+            self.last_inference = None
+            reason = "expiry" if expired else "pressure"
+            mon.info["cache_resets"] = mon.info.get("cache_resets", 0) + 1
+        elif self.policy.hot_mib and (pressure or swapping):
+            released = engine.shed_idle()
+            reason = "pressure"
+        else:
+            return
+        if released:
+            key = reason + "_evicted_mib"
+            mon.info[key] = round(mon.info.get(key, 0) + released / 1048576, 2)
+            mon.persist()
+
     def dispatch(self, engine):
         mon = self.monitor
         if self.snapshots:
@@ -179,6 +229,7 @@ class Gateway:
                 if mon.abort:
                     print("Memory guard requested unload.", file=sys.stderr, flush=True)
                     break
+                self.maintain(engine)
                 try:
                     job = self.queue.get(timeout=0.2)
                 except queue.Empty:
@@ -192,6 +243,8 @@ class Gateway:
                     pass
                 finally:
                     self.last = time.monotonic()
+                    if job.route != COUNT:
+                        self.last_inference = self.last
                     self.queue.task_done()
         finally:
             self.stopping.set()
@@ -318,6 +371,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                             object="model",
                             created=int(self.app.monitor.info["since"]),
                             owned_by="local",
+                            context_window=self.app.policy.context,
+                            max_output_tokens=self.app.policy.output,
                         )
                     ],
                 ),
@@ -398,11 +453,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
                             self.wfile.write(b": keep-alive\n\n")
                             next_ping = time.monotonic() + 4
                         continue
-                if kind == "error":
+                if kind in ("error", "overflow"):
+                    body = error_body(self.route, data)
+                    if kind == "overflow":
+                        body["error"].update(
+                            message="Prompt is too long for the local input + output window. Compact the history or request fewer output tokens."
+                        )
+                        if self.route not in (MESSAGE, COUNT):
+                            body["error"]["code"] = "context_length_exceeded"
                     if started:
-                        events([("error", {"type": "error", **error_body(self.route, data)})])
+                        events([("error", {"type": "error", **body})])
                     else:
-                        self.failure(data)
+                        self.respond(data, body)
                     return
                 if kind == "count":
                     return self.respond(200, dict(input_tokens=data))

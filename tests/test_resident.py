@@ -1,0 +1,123 @@
+import unittest
+from dataclasses import replace
+from types import SimpleNamespace
+
+from atelier_mlx.config import MIB, policy
+from atelier_mlx.resident import Branches, Prompt
+
+from .support import HYBRID, MAC, TEXT
+
+
+class Backend:
+    def __init__(self):
+        self.active = None
+
+    def prompt(self):
+        return self.active
+
+    def activate(self, entry):
+        self.active = entry
+
+
+def turn(scope, images=()):
+    return SimpleNamespace(scope=scope, images=images)
+
+
+def entry(tag, num=320, kib=384, marks=None):
+    return Prompt([tag] * num, object(), kib * 1024, marks)
+
+
+class BranchTests(unittest.TestCase):
+    def test_select_uses_compatible_prefix_in_the_requested_scope_only(self):
+        pool = Branches(1)
+        backend = Backend()
+        a, b = entry(10), entry(10)
+        backend.active = a
+        stats = {}
+        pool.switch(backend, "a", turn("b"), b.ids, stats)
+        self.assertEqual(stats["hot_hit"], 0)
+        self.assertIsNone(backend.active)
+        self.assertEqual(pool.used, a.charge)
+        backend.active = b
+        pool.switch(backend, "b", turn("a"), a.ids, stats)
+        self.assertEqual(stats["hot_hit"], 1)
+        self.assertIs(backend.active, a)
+        self.assertIs(pool.idle[0][1], b)
+        self.assertEqual(pool.used, b.charge)
+        self.assertEqual(pool.evictions, 0)
+        self.assertEqual(pool.clear(), b.charge)
+        self.assertFalse(pool.idle)
+        self.assertEqual(pool.used, 0)
+
+    def test_best_recurrent_boundary_wins_not_largest_text_overlap(self):
+        pool = Branches(2)
+        first = entry(3, marks=(50, 319))
+        better = entry(3, marks=(182, 280))
+        weaker = entry(3, marks=(141, 300))
+        pool.park("a", better)
+        pool.park("a", weaker)
+        b = Backend()
+        b.active = first
+        stats = {}
+        pool.switch(b, "a", turn("a"), [3] * 200 + [4] * 99, stats)
+        self.assertIs(b.active, better)
+        self.assertEqual([x[1] for x in pool.idle], [weaker, first])
+        self.assertEqual(pool.used, first.charge + weaker.charge)
+        self.assertEqual(stats["hot_hit"], 1)
+        pool.switch(b, "a", turn("a"), [3] * 320, stats)
+        self.assertIs(b.active, first)
+        self.assertNotIn(first, [e for _, e in pool.idle])
+
+    def test_expensive_branch_survives_an_unrelated_short_turn(self):
+        pool = Branches(2)
+        b = Backend()
+        b.active = big = entry(27)
+        pool.switch(b, "a", turn("a"), [4, 5], {})
+        self.assertIsNone(b.active)
+        self.assertIs(pool.idle[0][1], big)
+        b.active = entry(4, num=10)
+        stats = {}
+        pool.switch(b, "a", turn("a"), [27] * 320, stats)
+        self.assertIs(b.active, big)
+        self.assertEqual(stats["hot_hit"], 1)
+
+    def test_no_text_slot_reused_on_image_transition(self):
+        pool = Branches(2)
+        b = Backend()
+        pool.park("a", entry(4))
+        pool.switch(b, None, turn("a", [{}]), [4] * 350, {})
+        self.assertIsNone(b.active)
+        self.assertEqual(len(pool.idle), 1)
+
+    def test_bytes_and_cardinality_are_both_bounded(self):
+        pool = Branches(1)
+        for i in range(20):
+            pool.park(str(i), entry(i))
+            self.assertLessEqual(pool.used, MIB)
+        self.assertEqual([x[0] for x in pool.idle], ["18", "19"])
+        pool.park("huge", entry(343, kib=1025))
+        self.assertEqual(len(pool.idle), 2)
+        self.assertEqual(pool.evictions, 19)
+        pool.clear()
+        for i in range(20):
+            pool.park(str(i), entry(i, kib=1))
+        self.assertEqual(len(pool.idle), 8)
+        self.assertEqual(pool.used, sum(x[1].charge for x in pool.idle))
+
+    def test_plan_reserves_hot_budget_without_changing_the_default(self):
+        self.assertNotIn("hot_mib", policy(TEXT, MAC).public())
+        with self.assertRaises(ValueError):
+            policy(HYBRID, MAC, hot_mib=-1)
+        hw = replace(MAC, memory=27 * 1024 * MIB)
+        self.assertGreater(policy(HYBRID, hw).context, 0)
+        with self.assertRaises(ValueError):
+            policy(HYBRID, hw, hot_mib=1024)
+
+    def test_only_native_dflash_can_use_the_wider_blocks(self):
+        df = replace(HYBRID, draft_kind="dflash")
+        self.assertEqual(policy(df, MAC).width(512), 5)
+        self.assertEqual(policy(df, MAC, block=8).width(512), 8)
+        self.assertEqual(policy(df, MAC).width(65536), 3)
+        for spec, width in ((df, 2), (HYBRID, 8), (TEXT, 5)):
+            with self.assertRaises(ValueError):
+                policy(spec, MAC, block=width)
