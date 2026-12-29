@@ -13,6 +13,7 @@ import re
 import secrets
 from dataclasses import dataclass
 
+from . import calls
 from .config import safe_name
 from .modes import mode_for
 
@@ -54,7 +55,13 @@ def strict_json(raw):
     def invalid_number(_):
         raise Invalid("Invalid JSON number")
 
-    data = json.loads(raw, parse_constant=invalid_number)
+    def unique(pairs):
+        data = dict(pairs)
+        if len(data) != len(pairs):
+            raise Invalid("Duplicate key in JSON object")
+        return data
+
+    data = json.loads(raw, parse_constant=invalid_number, object_pairs_hook=unique)
     if "\\ud" in raw.lower():
         compact(data).encode("utf-8")
     return data
@@ -383,6 +390,7 @@ def parse(route, body, spec, plan, default="off", scope="local"):
 def extract(text, tools):
     """Convert only complete, declared calls. Unrecognized syntax stays text."""
     names = {t["function"]["name"]: t.get("binding") for t in tools}
+    schemas = {t["function"]["name"]: t["function"].get("parameters", {}) for t in tools}
     cursor = 0
     parts = []
     for match in CALL.finditer(text) if names else ():
@@ -390,13 +398,13 @@ def extract(text, tools):
         try:
             if raw.startswith("{"):
                 obj = strict_json(raw)
+                check(not ("input" in obj and "arguments" in obj), "Ambiguous arguments")
             else:
-                from mlx_lm.tool_parsers.qwen3_coder import parse_tool_call
-
-                obj = parse_tool_call(raw, tools)
+                obj = calls.parse_tags(raw, schemas, strict_json)
             fn = function(obj)["function"]
             if fn["name"] not in names:
                 continue
+            calls.validate(fn["arguments"], schemas[fn["name"]])
             compact(fn["arguments"]).encode("utf-8")
         except (
             ValueError,
@@ -437,6 +445,7 @@ class Visible:
         self.text = []
         self.hidden = mode != "off"
         self.tail = None
+        self.interrupted = False
         self.tools = tools
 
     def add(self, s, final=False):
@@ -473,6 +482,11 @@ class Visible:
             if which == "<tool_call>":
                 self.tail = [which]
             else:
+                if self.tail is not None and which == "<think>" and not self.interrupted:
+                    # Filtering inside arguments must never concatenate two
+                    # halves of a string and turn it into a different edit.
+                    seen = "".join(self.tail)
+                    self.interrupted = seen.rfind("<tool_call>") > seen.rfind("</tool_call>")
                 self.hidden = which == "<think>"
             self.pending = self.pending[len(which) :]
 
@@ -485,7 +499,7 @@ class Visible:
             tail = "".join(self.tail)
             # Never execute the first edit of an incomplete parallel batch.
             # A length stop cannot certify that the last call was final.
-            proposed = [] if limited else extract(tail, self.tools)
+            proposed = [] if limited or self.interrupted else extract(tail, self.tools)
             count = sum(p["type"] == "tool_use" for p in proposed)
             if count and count == tail.count("<tool_call>") == tail.count("</tool_call>"):
                 out.extend(proposed)
