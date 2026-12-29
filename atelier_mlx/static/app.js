@@ -350,6 +350,7 @@
       if (r.tokenizer_reused) stats.push(["CPU 跳过分词", number(r.tokenizer_reused) + " token"]);
       if (r.tokenizer_local) stats.push(["同次试算复用分词", number(r.tokenizer_local) + " token"]);
       if (r.grouped_calls) stats.push(["分组读取 K · 各层调用", number(r.grouped_calls)]);
+      if (r.stop_trim) stats.push(["停止符后丢弃的草稿位置", number(r.stop_trim)]);
       if (r.park_anchor) stats.push(["切换时可保留边界", number(r.park_anchor) + " token"]);
       if (r.visual_mib) stats.push(["图像特征及网格", fmt(r.visual_mib, " MiB", 2)]);
       if (r.excerpts) stats.push(["摘录条数 · 本次新省", number(r.excerpts) + " · " + number(r.saved_tokens || 0) + " token"]);

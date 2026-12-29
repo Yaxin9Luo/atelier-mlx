@@ -300,6 +300,12 @@ class Vision:
             rope_deltas=d,
         )
 
+        if block > 2 and self.draft_kind == "mtp" and policy.cache_edits:
+            from mlx_vlm.speculative import mtp
+
+            from .terminal import bounded
+
+            series = bounded(series, mtp, self.tok.eos_token_ids, stats)
         if block > 1 and self.draft_kind == "mtp" and enabled(turn, policy):
             from .lookup_hybrid import stream
 
