@@ -70,3 +70,25 @@ python -m scripts.check_layers qwen27 --grouped --kv-group 32
 python -m scripts.check_layers qwen27 --grouped --kv-group 64
 python -m scripts.check_terminal
 ```
+
+### Shared value loads and paired verification
+
+The next revision of `--grouped-kv` also shares each read of eight value channels across the four or six queries that use it. The kernel keeps MLX's split boundaries, summation order and intermediate precision. It leaves softmax with MLX. Two-row verification keeps the multi-row dot product. Splitting it into two single queries changed rounding. Other shapes and mask types keep the installed backend. These choices assume the [pinned MLX 0.33 dispatcher](https://github.com/ml-explore/mlx/blob/v0.33.0/mlx/backend/metal/quantized.cpp).
+
+[560 comparisons](agent/valuereads.csv) cover 512 through 131,072 positions, including both sides of 1,024 and 8,192. Key scores, independent signed value contractions and complete attention outputs matched exactly. For each row count and geometry, the median of the 12 paired ratios uses two group sizes, two precisions and three timed lengths. The timed subset uses bfloat16 queries, nine timed laps per path and alternating order.
+
+| Decode geometry | One query row | Two rows with a causal mask |
+|---|---:|---:|
+| 24 heads × 256 channels | 2.10× | 1.63× |
+| 32 heads × 128 channels | 1.18× | 1.10× |
+
+Those ratios cover the attention call. On [one 4B file edit](agent/valueedit4.csv) with 8-bit KV, aggregate decode rose from 98.70 to 103.96 tokens/s. Two alternating pairs each included a cold prompt and two exact retries. All 12 tool calls matched and passed the file check. Other applications shared the machine. This is a smoke test, with no claim about other tasks or 27B throughput. The option is disabled by default.
+
+```sh
+for group in 32 64; do
+  for rows in 1 2; do
+    python -m scripts.check_packed --kv-group "$group" --rows "$rows" --laps 9
+  done
+done
+python -m scripts.measure_packed qwen4 --case small --bits 8 --lines 158 --rounds 2 --retry 2
+```

@@ -7,6 +7,7 @@ weights, model outputs or handoff contents are required for this replay.
 from __future__ import annotations
 
 import json
+from statistics import median
 
 from .agent_replay import EVIDENCE, require, table
 
@@ -70,6 +71,34 @@ def kernels(root):
         wrong_online_edits=sum(1 - edits["online", "small", 1, i, 1]["strict"] for i in (0, 1)),
         retained_edits=sum(r["strict"] for r in edits.values() if r["path"] == "keys"),
     )
+
+
+def values(root):
+    grid = table("valuereads", "rows group heads bits dtype positions", root)
+    edits = table("valueedit4", "case round retry grouped", root)
+    require(len(grid) == 560 and len(edits) == 12, "Incomplete AV checks")
+    ratios = {}
+    for (length, group, h, bits, dt, n), r in grid.items():
+        require((h, r["dim"]) in ((24, 256), (32, 128)), "Unsupported AV geometry")
+        require(r["scores_equal"] and r["attention_equal"] and r["values_equal"], "AV mismatch")
+        require(n <= 131072 and dt in ("float16", "bfloat16") and bits in (4, 8), "Unknown inputs")
+        if r["laps"]:
+            require(dt == "bfloat16" and r["laps"] == 9 and group in (32, 64), "Invalid timing")
+            ratios.setdefault(f"{h}/{length}", []).append(r["mlx_ms"] / r["grouped_ms"])
+    require(len(ratios) == 4 and all(len(r) == 12 for r in ratios.values()), "Missing time pairs")
+    tps = []
+    for opt in (0, 1):
+        tokens = seconds = 0
+        for lap in (1, 2):
+            for retry in range(3):
+                row = edits["small", lap, retry, opt]
+                require(row["strict"] and row["same"] and row["payload_same"], "Changed tool call")
+                require(row["stable"] and row["cache_ok"] and row["kernel_ok"], "AV path missed")
+                require(row["reused"] == (row["input"] - 1 if retry else 0), "Unexpected cache hit")
+                tokens += row["output"] - 1
+                seconds += row["decode_s"]
+        tps.append(round(tokens / seconds, 2))
+    return dict(checks=len(grid), median={k: round(median(v), 2) for k, v in ratios.items()}, decode=tps)
 
 
 def terminal(root):
@@ -144,6 +173,7 @@ def analyze(root=EVIDENCE):
     return dict(
         branches=branches(root),
         kernels=kernels(root),
+        values=values(root),
         terminal=terminal(root),
         precision=precision(root),
         streamed=streamed(root),

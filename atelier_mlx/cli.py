@@ -128,7 +128,7 @@ def parser():
     launch.add_argument(
         "--grouped-kv",
         action="store_true",
-        help="Experimental grouped QK decode for supported 4/8-bit affine KV",
+        help="Experimental shared key and value reads for supported 4/8-bit affine KV",
     )
     launch.add_argument("--block", type=int, choices=(1, 2, 3, 5, 8))
     launch.add_argument("--mode", choices=("off", "low", "medium", "xhigh"), default="off")
