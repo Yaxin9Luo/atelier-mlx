@@ -24,13 +24,23 @@ class Synthetic:
         self.seen = []
         self.closed = False
         self.resets = 0
+        self.counter_thread = None
+        self.run_thread = None
 
     def prepare(self, turn, count=False):
+        self.counter_thread = threading.get_ident()
         return 5
 
     def run(self, turn, update, emit):
         text = turn.messages[0]["content"]
         self.seen.append(text)
+        self.run_thread = threading.get_ident()
+        if text == "yield":
+            self.opened.set()
+            for i in range(280):
+                update(phase="decode", output=i + 1, input=5)
+                if self.release.wait(0.015):
+                    break
         if text == "hold":
             self.opened.set()
             if not self.release.wait(5):
@@ -181,6 +191,30 @@ class HTTPTests(HomeTest):
         self.assertEqual(self.worker.seen, ["hold", BODY["messages"][0]["content"]])
         self.assertEqual(self.app.monitor.total, 2)
 
+    def test_small_text_probe_runs_inside_long_decode_even_with_a_full_fifo(self):
+        first = dict(messages=[dict(role="user", content="yield")])
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            a = pool.submit(self.call, CHAT, first)
+            self.assertTrue(self.worker.opened.wait(2))
+            b = pool.submit(self.call, CHAT, BODY)
+            eventually(lambda: self.app.queue.qsize() == 1)
+            try:
+                code, data = self.call(COUNT, BODY)
+                self.assertEqual((code, json.loads(data)["input_tokens"]), (200, 5))
+                self.assertEqual(self.worker.counter_thread, self.worker.run_thread)
+                self.assertEqual(self.worker.seen, ["yield"])
+                self.assertFalse(a.done())
+                self.assertEqual(self.app.monitor.total, 1)
+                self.assertEqual(self.app.monitor.waiting, 1)
+                # Parsing a large document remains subject to the normal FIFO.
+                large = dict(messages=[dict(role="user", content="a" * (512 * 1024))])
+                self.assertEqual(self.call(COUNT, large)[0], 429)
+            finally:
+                self.worker.release.set()
+            self.assertEqual([a.result()[0], b.result()[0]], [200, 200])
+        self.assertEqual(self.app.monitor.total, 2)
+        self.assertEqual(self.app.probes.unfinished_tasks, 0)
+
     def test_health_board_and_admission_agree_on_memory_pressure(self):
         for level, state, ready, admission in ((2, "pressure", 503, 429), (1, "ready", 200, 200)):
             with patch("atelier_mlx.telemetry.sample", return_value={"pressure": level}):
@@ -251,6 +285,28 @@ class HTTPTests(HomeTest):
 
 
 class GuardTests(HomeTest):
+    def test_memory_warning_in_generation_only_sheds_idle_branches_once(self):
+        app = Gateway(TEXT, PLAN, MAC, record=False)
+        app.monitor.system = {"pressure": 1}
+        worker = Synthetic()
+        trims = []
+        worker.trim_working_set = lambda: trims.append(1) or 3 * 1048576
+        original = worker.run
+
+        def warn(turn, update, emit):
+            app.monitor.system = {"pressure": 2}
+            update(phase="prefill")
+            update(phase="decode")
+            return original(turn, update, emit)
+
+        worker.run = warn
+        app.execute(worker, Job(request(), CHAT))
+        self.assertEqual(trims, [1])
+        self.assertEqual(worker.resets, 0)
+        self.assertEqual(app.monitor.rows[-1]["status"], 200)
+        self.assertEqual(app.monitor.rows[-1]["pressure_trim"], 1)
+        self.assertEqual(app.monitor.info["pressure_evicted_mib"], 3)
+
     def test_busy_stopping_and_pressure(self):
         app = Gateway(TEXT, PLAN, MAC, record=False)
         job = Job(request(), CHAT)

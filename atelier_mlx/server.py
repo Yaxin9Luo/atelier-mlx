@@ -54,6 +54,7 @@ class Job:
     queued: float = dataclasses.field(default_factory=time.monotonic)
     events: queue.Queue = dataclasses.field(default_factory=lambda: queue.Queue(128))
     cancel: threading.Event = dataclasses.field(default_factory=threading.Event)
+    short_count: bool = False
 
     def send(self, kind, data):
         if self.cancel.is_set():
@@ -77,6 +78,12 @@ class Gateway:
         self.policy = policy
         self.mode = mode
         self.queue = queue.Queue(capacity)
+        # A budget probe should not spend minutes behind an unrelated decode.
+        # One bounded slot, drained on the *same* worker between chunks/tokens.
+        # No second model, tokenizer, or concurrent accelerator access.
+        self.probes = queue.Queue(1)
+        self.pending = threading.Event()
+        self.probe_after = 0.0
         self.token = secrets.token_urlsafe(32)
         self.idle = idle
         self.cache_idle = cache_idle
@@ -107,14 +114,34 @@ class Gateway:
 
     def submit(self, job):
         state = self.availability
+        probe = job.route == COUNT and job.short_count and not job.turn.images
+        if state == "busy" and probe:
+            state = self.monitor.availability
         if state != "ready":
             return 429 if state in ("pressure", "busy") else 503
         try:
-            self.queue.put_nowait(job)
+            (self.probes if probe else self.queue).put_nowait(job)
         except queue.Full:
             return 429
-        self.monitor.waiting = self.queue.qsize()
+        self.monitor.waiting = self.queue.qsize() + self.probes.qsize()
+        self.pending.set()
         return 200
+
+    def service_probe(self, engine):
+        try:
+            job = self.probes.get_nowait()
+        except queue.Empty:
+            return
+        self.monitor.waiting = self.queue.qsize()
+        started = time.monotonic()
+        try:
+            with contextlib.suppress(ConnectionAbortedError):
+                self.execute(engine, job)
+        finally:
+            self.probes.task_done()
+            self.last = time.monotonic()
+            # Do not let a stream of large counts starve generation.
+            self.probe_after = self.last + max(0.1, 9 * (self.last - started))
 
     def execute(self, engine, job):
         mon = self.monitor
@@ -136,17 +163,35 @@ class Gateway:
             return
         mon.begin(job)
         header = False
+        reduced = False
 
         def progress(**metrics):
-            nonlocal header
+            nonlocal header, reduced
             if self.stopping.is_set() or job.cancel.is_set():
                 raise ConnectionAbortedError()
             if mon.abort:
                 raise MemoryStop()
+            if (
+                not reduced
+                and metrics.get("phase") in ("prefill", "decode")
+                and (mon.system.get("pressure") == 2 or mon.system.get("swap_tick_mib", 0) >= 256)
+            ):
+                reduced = True
+                released = engine.trim_working_set()
+                metrics["pressure_trim"] = 1
+                mon.info["pressure_evicted_mib"] = round(
+                    mon.info.get("pressure_evicted_mib", 0) + released / 1048576, 2
+                )
             mon.progress(**metrics)
             if job.turn.stream and not header and "input" in metrics:
                 job.send("start", metrics["input"])
                 header = True
+            if (
+                self.pending.is_set()
+                and time.monotonic() >= self.probe_after
+                and not self.probes.empty()
+            ):
+                self.service_probe(engine)
 
         def emit(segment):
             if job.turn.stream:
@@ -159,7 +204,10 @@ class Gateway:
             with contextlib.suppress(ConnectionAbortedError):
                 job.send("overflow", 400)
         except ConnectionAbortedError:
-            engine.reset()
+            # Engine.run drops a partial prompt without erasing the idle pool.
+            # Standalone fixture backends may only have reset().
+            if not isinstance(engine, Engine):
+                engine.reset()
             mon.finalize(499)
         except Exception as exc:
             engine.reset()
@@ -230,13 +278,19 @@ class Gateway:
                     print("Memory guard requested unload.", file=sys.stderr, flush=True)
                     break
                 self.maintain(engine)
+                # Clear before either queue check to avoid a lost wakeup.
+                self.pending.clear()
+                self.service_probe(engine)
+                if self.stopping.is_set():
+                    break
                 try:
-                    job = self.queue.get(timeout=0.2)
+                    job = self.queue.get_nowait()
                 except queue.Empty:
                     if self.idle and time.monotonic() - self.last >= self.idle:
                         break
+                    self.pending.wait(0.2)
                     continue
-                mon.waiting = self.queue.qsize()
+                mon.waiting = self.queue.qsize() + self.probes.qsize()
                 try:
                     self.execute(engine, job)
                 except ConnectionAbortedError:
@@ -413,8 +467,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             )
         except (ValueError, TypeError, RecursionError, EOFError, OSError, zlib.error):
             return self.failure(400)
+        small = self.route == COUNT and len(raw) <= 512 * 1024
         del raw, body
-        job = Job(turn, self.route)
+        job = Job(turn, self.route, short_count=small)
         status = self.app.submit(job)
         if status != 200:
             return self.failure(status)

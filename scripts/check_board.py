@@ -14,7 +14,8 @@ def run():
     with TemporaryDirectory() as temp, sync_playwright() as api:
         fixture = demo()
         fixture["info"]["startup"] = dict(load_s=3.72, warmup_s=1.12, ready_s=4.91)
-        fixture["info"]["policy"].update(compact_tools=True, hot_mib=768)
+        fixture["info"]["policy"].update(compact_tools=True, hot_mib=768, kv_bits=8)
+        fixture["rows"][-2].update(output_limit=1, tool_rejected=1)
         last = fixture["rows"][-1]
         last.update(
             headroom=32768 - last["input"] - 512,
@@ -87,6 +88,9 @@ def run():
             assert "893.5" in page.locator("#residentUse .amount").inner_text()
             assert "摘录" in page.locator(".mem-flow").first.inner_text()
             assert "精确复用" in page.locator("#windowUse").inner_text()
+            assert "输出用尽" in page.locator(".mem-flow").nth(1).inner_text()
+            assert "工具未解析" in page.locator(".mem-flow").nth(1).inner_text()
+            assert "8 位 · 有损" in page.locator("#residentUse").inner_text()
             fits()
             page.screenshot(path=files / f"memory-{w}.png")
             page.locator(".mem-flow").first.click()

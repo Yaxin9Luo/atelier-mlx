@@ -10,6 +10,7 @@ import json
 import os
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -17,14 +18,14 @@ from atelier_mlx.config import Hardware, Model, policy, require_runtime, resolve
 from atelier_mlx.telemetry import device_lock, timing_window
 
 
-def check(model, scope):
+def check(model, scope, bits):
     from atelier_mlx.engine import Engine
     from atelier_mlx.protocol import CHAT, parse
     from atelier_mlx.snapshots import Snapshots, namespace
 
     h = Hardware.detect()
     require_runtime(model, h)
-    plan = policy(model, h, 4096, 64)
+    plan = replace(policy(model, h, 4096, 64), kv_bits=bits)
     disk = Snapshots(namespace(model, h, plan), 512)
     prompt = "Read this list, then answer only OK.\n" + "\n".join(
         f"sample {i}: grid red" for i in range(100)
@@ -44,7 +45,7 @@ def check(model, scope):
     print(json.dumps({"tokens": res.token_ids, "stats": res.stats}))
 
 
-def test(alias):
+def test(alias, bits=16):
     spec = resolve(alias)
     with device_lock(), TemporaryDirectory() as folder, timing_window() as system:
         data = []
@@ -56,6 +57,8 @@ def test(alias):
                     str(spec.path),
                     "--scope",
                     scope,
+                    "--kv-bits",
+                    str(bits),
                     *(["--draft", str(spec.draft)] if spec.draft else []),
                 ],
                 env={**os.environ, "ATELIER_HOME": folder},
@@ -97,8 +100,9 @@ if __name__ == "__main__":
     p.add_argument("model")
     p.add_argument("--scope")
     p.add_argument("--draft")
+    p.add_argument("--kv-bits", type=int, choices=(4, 8, 16), default=16)
     a = p.parse_args()
     if a.scope:
-        check(Model.inspect("test", a.model, a.draft), a.scope)
+        check(Model.inspect("test", a.model, a.draft), a.scope, a.kv_bits)
     else:
-        test(a.model)
+        test(a.model, a.kv_bits)

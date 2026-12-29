@@ -168,13 +168,27 @@ class ColdTierTests(HomeTest):
         )
 
     def test_invalid_tensor_shape_and_extra_layers_are_rejected(self):
-        tensor = SimpleNamespace(ndim=4, shape=(1, 8, 2, 16))
+        tensor = SimpleNamespace(ndim=4, shape=(1, 8, 2, 16), dtype="bf16")
         tensors = {"0.0": tensor, "0.1": tensor}
         with self.assertRaises(ValueError):
             unpack(tensors, [KV()], 3)
         self.assertEqual(unpack(tensors, [KV()], 2)[0].offset, 2)
         with self.assertRaises(ValueError):
             unpack({**tensors, "1.0": tensor}, [KV()], 2)
+
+    def test_affine_snapshot_rejects_inconsistent_group_shape(self):
+        def tensor(dim):
+            return SimpleNamespace(ndim=4, shape=(1, 8, 2, dim), dtype="u32" if dim == 16 else "bf16")
+
+        layer = KV()
+        layer.group_size, layer.bits = 64, 8
+        tensors = {f"0.{i}": tensor(n) for i, n in enumerate([16, 1, 1, 16, 1, 1])}
+        self.assertEqual(unpack(tensors, [layer], 2)[0].offset, 2)
+        self.assertEqual(len(layer.keys), 3)
+        with self.assertRaises(ValueError):
+            unpack({**tensors, "0.2": tensor(2)}, [layer], 2)
+        with self.assertRaises(ValueError):
+            unpack({**tensors, "0.0": tensor(8), "0.3": tensor(8)}, [layer], 2)
 
     def test_explicit_clear_removes_only_private_snapshot_files(self):
         disk = Snapshots("case", 1)

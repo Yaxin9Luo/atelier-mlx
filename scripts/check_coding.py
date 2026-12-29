@@ -248,21 +248,25 @@ class Local:
         return self.call("/api/status")
 
 
-def solve(client, name, limit=8, *, scope=None):
+def solve(client, name, limit=8, *, scope=None, cap=None):
     task = TASKS[name]
     with tempfile.TemporaryDirectory() as d:
         job = Project(Path(d), task)
         history = [dict(role="user", content=task.request)]
-        last = client.status()["total"]
+        snapshot = client.status()
+        last = snapshot["total"]
+        if cap is None:
+            cap = min(512, snapshot["info"]["policy"]["output"])
         rows = []
         now = time.monotonic()
         ended = False
+        stop = "turn_limit"
         for _ in range(limit):
             body = dict(
                 model=client.model,
                 temperature=0,
                 top_p=1,
-                max_tokens=224,
+                max_tokens=cap,
                 system=INSTRUCTION,
                 tools=TOOLS,
                 messages=history,
@@ -278,11 +282,13 @@ def solve(client, name, limit=8, *, scope=None):
             history.append(dict(role="assistant", content=copy.deepcopy(parts)))
             calls = [p for p in parts if p["type"] == "tool_use"]
             if not calls:
+                stop = result["stop_reason"]
                 ended = result["stop_reason"] == "end_turn" and any(
                     p.get("text", "").strip() for p in parts
                 )
                 break
             if len(calls) > 5:
+                stop = "call_limit"
                 break
             answers = [
                 dict(type="tool_result", tool_use_id=p["id"], content=job.perform(p["name"], p["input"]))
@@ -293,6 +299,8 @@ def solve(client, name, limit=8, *, scope=None):
         return dict(
             task=name,
             model=client.model,
+            cap=cap,
+            stop=stop,
             passed=bool(ended and job.passed()),
             events=job.events,
             elapsed=seconds,
@@ -304,11 +312,14 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--port", type=int, default=8765)
     p.add_argument("--case", choices=list(TASKS) + ["both"], default="both")
+    p.add_argument(
+        "--cap", type=int, help="per-turn output positions (default: min(512, service limit))"
+    )
     args = p.parse_args()
     local = Local(args.port)
     passed = True
     for task in TASKS if args.case == "both" else [args.case]:
-        report = solve(local, task)
+        report = solve(local, task, cap=args.cap)
         print(json.dumps(report), flush=True)
         passed &= report["passed"]
     sys.exit(0 if passed else 1)

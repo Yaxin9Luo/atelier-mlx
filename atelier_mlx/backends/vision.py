@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from ..cache import Checkpoints, state_position
+from ..cache import Checkpoints, attention_format, state_position
 from ..config import MIB, load_json
 from ..resident import Prompt, shrink
 from .pixels import Pixels, reserve
@@ -89,6 +89,12 @@ class Vision:
         from mlx_vlm.generate.ar import generate_step
 
         m = self.model
+        self.conserve = False
+
+        def step(pos):
+            target = policy.chunk(pos)
+            return min(target, 256) if self.conserve else target
+
         lm = m.language_model
         lm._rope_deltas = None
         lm._position_ids = None
@@ -96,15 +102,19 @@ class Vision:
         if imgs:
             stats.update(image_hits=self.vision.item_hits, image_runs=self.vision.item_runs)
         p, d = self.positions(ids, imgs)
+
+        def create():
+            return attention_format(lm.make_cache(), policy.kv_bits)
+
         if self.disk and self.bank.state is None:
-            recovered = self.disk.load(turn.scope, ids, anchors, lm.make_cache, stats)
+            recovered = self.disk.load(turn.scope, ids, anchors, create, stats)
             if recovered:
                 n, self.bank.state = recovered
                 self.bank.ids = ids[:n]
                 self.bank.images = [a for a in anchors if a[0] < n]
                 self.bank.prompt_end = n
                 self.bank._mark(n)
-        reuse = self.bank.begin(m, ids, anchors, lm.make_cache)
+        reuse = self.bank.begin(m, ids, anchors, create)
         state = reuse.cache
         matched = reuse.n
         anchor = stats.get("tool_anchor", stats.get("root_anchor", 0)) if self.bank.extra >= 2 else 0
@@ -112,6 +122,8 @@ class Vision:
         n_in = len(ids)
         block = policy.width(n_in)
         tail = min(128, n_in - matched)
+        if policy.kv_bits < 16:
+            tail = min(tail, policy.chunk(n_in))
         if imgs:
             tail = min(tail, ids[::-1].index(m.config.image_token_id))
         if tail < 1:
@@ -142,7 +154,9 @@ class Vision:
                 stats["reclaimed_mib"] = round(freed / MIB, 2)
         reserve(state, initial)
         while pos < n_in - tail:
-            size = min(policy.chunk(pos), n_in - tail - pos)
+            size = min(step(pos), n_in - tail - pos)
+            if self.conserve:
+                stats["pressure_step"] = step(pos)
             if pos < anchor < pos + size:
                 size = anchor - pos
             right = pos + size
@@ -164,12 +178,12 @@ class Vision:
             # If an edit fell between checkpoints, keep the last natural
             # chunk before that fork. A future sibling can then reuse it.
             # Never split a matmul or copy a snapshot from the old branch.
-            next_end = min(pos + policy.chunk(pos), n_in - tail)
+            next_end = min(pos + step(pos), n_in - tail)
             self.bank.progress(
                 pos - matched, new, before_fork=pos == anchor or pos <= reuse.common < next_end
             )
             update(phase="prefill", prefill_done=pos - matched)
-            if n_in > 32768:
+            if self.conserve or n_in > 32768:
                 mx.clear_cache()
         if pos > matched:
             self.bank.boundary = pos
@@ -238,8 +252,9 @@ class Vision:
                         self.bank._mark(held)
                         last_mark = held
                 if total >= next_alloc:
-                    reserve(state, min(max_pos, total + 2048))
-                    next_alloc = total + 1792
+                    advance = 512 if self.conserve else 2048
+                    reserve(state, min(max_pos, total + advance))
+                    next_alloc = total + advance - 256
                 eos = token in self.tok.eos_token_ids
                 last = eos or k == turn.cap
                 if not eos:

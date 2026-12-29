@@ -6,10 +6,28 @@ same storage. A hybrid entry carries matching recurrent checkpoints with it.
 
 from __future__ import annotations
 
+from copy import copy
 from dataclasses import dataclass
 
-from .cache import Checkpoints, common
+from .cache import Checkpoints, capacity, common
 from .config import MIB
+
+
+def _copy_kv(layer, n, rows):
+    """Materialize an independent allocation, including affine metadata."""
+    import mlx.core as mx
+
+    def resize(old):
+        if isinstance(old, (tuple, list)):
+            return tuple(resize(part) for part in old)
+        new = mx.zeros((*old.shape[:2], rows, old.shape[-1]), dtype=old.dtype)
+        if n:
+            new[..., :n, :] = old[..., :n, :]
+        return new
+
+    keys, values = resize(layer.keys), resize(layer.values)
+    mx.eval(keys, values)
+    return keys, values
 
 
 @dataclass
@@ -30,6 +48,43 @@ class Prompt:
             return limit
         return max((n for n in self.marks if n <= limit), default=0)
 
+    def fork(self, n):
+        """Copy just the common prefix for a shorter same-session side task.
+
+        Attention arrays will be overwritten on append, so never use a view.
+        The immutable recurrent tensors can be shared at a *recorded* boundary.
+        """
+        bank = self.payload if isinstance(self.payload, Checkpoints) else None
+        src = bank.state if bank else self.payload
+        if not isinstance(src, list) or not 0 < n <= len(self.ids):
+            raise ValueError("No branch storage at requested prefix")
+        if bank and (n not in bank.marks or bank.images or bank.pin):
+            raise ValueError("Expected an exact text-only recurrent checkpoint")
+        linear = iter(bank.marks[n] if bank else ())
+        state = []
+        for original in src:
+            layer = copy(original)
+            if hasattr(layer, "offset"):
+                if n > layer.offset:
+                    raise ValueError("Invalid prefix length")
+                size = ((n + layer.step - 1) // layer.step) * layer.step
+                layer.keys, layer.values = _copy_kv(original, n, size)
+                layer.offset = n
+            else:
+                cls, buf, pad, lengths = next(linear)
+                if type(layer) is not cls or pad is not None or lengths is not None:
+                    raise ValueError("Expected an unpadded recurrent checkpoint")
+                layer.cache = list(buf)
+            state.append(layer)
+        ids = self.ids[:n]
+        if not bank:
+            return Prompt(ids, state, sum(c.nbytes for c in state))
+        split = Checkpoints(bank.owner, bank.extra, bank.spacing)
+        split.ids, split.state = ids, state
+        split.marks = {n: bank.marks[n]}
+        split.boundary, split.prompt_end = n, n + 1
+        return Prompt(ids, split, split.bytes(), (n,))
+
     def fit(self, limit):
         """Reduce an exclusively owned, idle cache to a useful exact prefix.
 
@@ -49,7 +104,7 @@ class Prompt:
         page = layers[0].step
         if any(c.step != page for c in layers):
             return None
-        slope = sum((c.keys.nbytes + c.values.nbytes) // int(c.keys.shape[2]) for c in layers)
+        slope = sum(c.nbytes // capacity(c) for c in layers)
         if bank:
             if bank.images or bank.pin:
                 return None
@@ -103,7 +158,7 @@ class Prompt:
         return dict(
             kv_mib=round(kv / MIB, 2),
             recurrent_mib=round(max(0, self.size - kv) / MIB, 2),
-            kv_capacity=min(int(c.keys.shape[2]) for c in layers),
+            kv_capacity=min(capacity(c) for c in layers),
             checkpoints=len(self.marks or ()),
         )
 
@@ -163,16 +218,35 @@ class Branches:
                     best, found = count, i
         # Short shared template openers are unlikely to belong to the same
         # branch. Don't throw away a long task for an unrelated side request.
-        fork = current and len(current.ids) >= 256 and overlap < 32
-        if found is None and same and not fork:
+        fork = (
+            current
+            and len(current.ids) >= 256
+            and (overlap < 32 or (not best and overlap * 2 < len(current.ids)))
+        )
+        # A summary, file lookup or small parallel task can have the same
+        # system/tools but diverge far before the active tip. Restrict copying
+        # to large rewinds where the original fits and a smaller job follows.
+        side = (
+            found is None
+            and same
+            and current
+            and best >= 32
+            and current.charge <= self.budget
+            and len(current.ids) - overlap >= 512
+            and 2 * (len(ids) - overlap) <= len(current.ids) - overlap
+        )
+        if found is None and same and not (fork or side):
             return
         selected = None
         if found is not None:
             _, selected = self.idle.pop(found)
             self.used -= selected.charge
+        elif side:
+            selected = current.fork(best)
+            stats.update(fork_prefix=best)
         self.park(previous, current, stats)
         backend.activate(selected)
-        stats["hot_hit"] = int(selected is not None)
+        stats["hot_hit"] = int(found is not None)
 
     def metrics(self):
         return dict(
@@ -184,26 +258,18 @@ def shrink(caches, wanted, *, force=False):
     """Physically release excess capacity after a large rewind, one layer at
     a time. Slicing alone leaves the old allocation alive. Never touch GDN.
     """
-    import mlx.core as mx
-
     released = 0
     for layer in caches:
         if not hasattr(layer, "offset") or layer.keys is None:
             continue
-        current = int(layer.keys.shape[2])
+        current = capacity(layer)
         page = layer.step
-        capacity = ((max(wanted, layer.offset) + page - 1) // page) * page
-        if capacity >= current or (not force and current - capacity < max(512, current // 4)):
+        target = ((max(wanted, layer.offset) + page - 1) // page) * page
+        if target >= current or (not force and current - target < max(512, current // 4)):
             continue
 
-        def resize(old, n=layer.offset, size=capacity):
-            new = mx.zeros((*old.shape[:2], size, old.shape[-1]), dtype=old.dtype)
-            if n:
-                new[..., :n, :] = old[..., :n, :]
-            return new
-
-        keys, values = resize(layer.keys), resize(layer.values)
-        mx.eval(keys, values)
-        released += int(layer.nbytes - keys.nbytes - values.nbytes)
+        keys, values = _copy_kv(layer, layer.offset, target)
+        before = layer.nbytes
         layer.keys, layer.values = keys, values
+        released += int(before - layer.nbytes)
     return released

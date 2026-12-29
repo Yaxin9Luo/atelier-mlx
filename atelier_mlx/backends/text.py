@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from ..cache import common, state_position
+from ..cache import attention_format, common, state_position
 from ..config import MIB
 from ..resident import Prompt, shrink
 
@@ -45,8 +45,11 @@ class Text:
         from mlx_lm.models.cache import make_prompt_cache
         from mlx_lm.sample_utils import make_sampler
 
+        def create():
+            return attention_format(make_prompt_cache(self.model), policy.kv_bits)
+
         if self.disk and self.state is None:
-            recovered = self.disk.load(turn.scope, ids, [], lambda: make_prompt_cache(self.model), stats)
+            recovered = self.disk.load(turn.scope, ids, [], create, stats)
             if recovered:
                 n, self.state = recovered
                 self.history = ids[:n]
@@ -54,7 +57,7 @@ class Text:
         used = min(n, len(ids) - 1)
         if self.state is None or not used:
             reason = "cold" if not self.history else "no_match"
-            self.state = make_prompt_cache(self.model)
+            self.state = create()
             used = 0
         else:
             if state_position(self.state) != len(self.history):

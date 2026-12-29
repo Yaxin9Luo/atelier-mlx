@@ -3,7 +3,7 @@
 import base64
 import io
 
-from ..cache import signature
+from ..cache import capacity, signature
 from ..config import load_json
 
 
@@ -169,5 +169,5 @@ def reserve(caches, wanted):
             continue
         if c.keys is None:
             continue
-        if c.keys.shape[2] < wanted:
+        if capacity(c) < wanted:
             mx.eval(c.prefix_cache_reserve(wanted))

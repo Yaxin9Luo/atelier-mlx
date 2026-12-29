@@ -1,5 +1,6 @@
 """Prefix checkpoints for a single immutable Qwen3.5-family MLX model.
-Exact tokens & inline image identities only. No prompt rewrite, quantization, token skip or eviction of attention context.
+Match exact rendered tokens and inline image identities. Never splice attention
+from a different context. Attention precision is fixed before a session starts.
 Never share caches across session scopes, models or edited weights.
 """
 
@@ -47,6 +48,26 @@ def compatible(old_ids, ids, old_images, new_images):
             n = min(n, p[0], q[0])
             break
     return n
+
+
+def attention_format(state, bits):
+    """Select storage once, before writing the first token. Leave GDN intact."""
+    if bits == 16:
+        return state
+    if bits not in (4, 8):
+        raise ValueError("Unsupported attention precision")
+    for i, layer in enumerate(state):
+        if hasattr(layer, "offset"):
+            if layer.offset or layer.keys is not None:
+                raise ValueError("Cannot convert live attention state")
+            state[i] = layer.to_quantized(group_size=64, bits=bits)
+    return state
+
+
+def capacity(layer):
+    """Physical rows, including slack, for dense or affine packed attention."""
+    first = layer.keys[0] if isinstance(layer.keys, (list, tuple)) else layer.keys
+    return int(first.shape[2])
 
 
 def state_position(state):

@@ -178,6 +178,7 @@
         ["记录内摘录次数 · 当次节省合计", number(sum(completed, "compacted")) + " · " + number(sum(completed, "saved_tokens"))],
         ["记录内实际预填充", number(prefilled) + " token"],
         ["窗口不足", number(sum(data.rows, "context_full")) + " 次"],
+        ["达到输出上限 · 未解析工具批次", number(sum(completed, "output_limit")) + " · " + number(sum(completed, "tool_rejected"))],
       ]));
     const active = cache?.cache_mib, idle = cache?.idle_mib || 0;
     const resets = data.info.cache_resets || 0;
@@ -186,7 +187,9 @@
       "<h2>缓存分配" + (cache ? " · " + label(Number(cache.id)) + " 完成时" : "") + "</h2>" +
       '<div class="amount">' + number(active + idle, 1) + '<span class="unit"> MiB</span></div>' +
       meter(active + idle, [cache?.kv_mib, cache?.recurrent_mib, idle]) +
+      '<div class="mem-key"><span>注意力 KV</span><span>循环状态</span><span>闲置分支</span></div>' +
       kv([
+        ["注意力精度", plan.kv_bits ? number(plan.kv_bits) + " 位 · 有损" : "模型原生精度"],
         ["注意力 KV · 已分配位置", MiB(cache?.kv_mib) + " · " + number(cache?.kv_capacity)],
         ["循环状态 · 快照数", MiB(cache?.recurrent_mib) + " · " + number(cache?.checkpoints)],
         ["闲置分支 · 预算", plan.hot_mib ? MiB(idle) + " / " + MiB(plan.hot_mib) : "关闭"],
@@ -201,6 +204,10 @@
       const notes = [];
       if (q.context_full) notes.push("超窗");
       else if (q.status >= 400) notes.push("未完成");
+      if (q.output_limit) notes.push("输出用尽");
+      if (q.tool_rejected) notes.push("工具未解析");
+      if (q.pressure_trim) notes.push("内存退让");
+      if (q.fork_prefix) notes.push("保留主任务");
       if (q.compacted) notes.push("摘录 −" + number(q.saved_tokens));
       if (q.hot_hit) notes.push("热命中");
       if (q.disk_hits) notes.push("SSD");
@@ -309,9 +316,13 @@
       if (Number.isFinite(r.cache_mib)) stats.push(["注意力 KV · 循环状态", fmt(r.kv_mib, " MiB", 1) + " · " + fmt(r.recurrent_mib, " MiB", 1)]);
       if (r.root_anchor || r.tool_anchor) stats.push([r.tool_anchor ? "工具快照目标" : "共享快照目标", number(r.tool_anchor || r.root_anchor)]);
       if (r.hot_hit) stats.push(["命中来源", "闲置分支"]);
+      if (r.fork_prefix) stats.push(["分支共享位置", number(r.fork_prefix) + " token"]);
+      if (r.pressure_trim) stats.push(["请求中内存退让", r.pressure_step ? "后续分块上限 " + number(r.pressure_step) : "已释放可回收缓存"]);
       if (r.parked_prefix) stats.push(["缩存位置 · 释放", number(r.parked_prefix) + " · " + fmt(r.park_saved_mib, " MiB", 1)]);
       if (r.excerpts) stats.push(["摘录条数 · 本次新省", number(r.excerpts) + " · " + number(r.saved_tokens || 0) + " token"]);
       if (r.context_full) stats.push(["窗口不足", "请先压缩历史或减小输出预算"]);
+      if (r.output_limit) stats.push(["到达输出上限", "检查单轮上限和剩余窗口"]);
+      if (r.tool_rejected) stats.push(["未解析工具批次", "未向客户端发出操作"]);
       if (Number.isFinite(r.common) && Number.isFinite(r.reused)) {
         stats.push(["公共前缀 · 重算", number(r.common) + " · " + number(r.common - r.reused) + " token"]);
       }
@@ -613,6 +624,7 @@
       requesting = false;
     }
   }
+  if (location.hash === "#memory") screen("memory");
   if (snap) render();
   else {
     refresh();

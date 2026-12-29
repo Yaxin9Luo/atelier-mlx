@@ -57,6 +57,13 @@ class Engine:
         if self.policy.hot_mib:
             self.branches.clear()
 
+    def discard_active(self):
+        """A cancelled generation may have partially advanced its active KV.
+        Other parked branches are independently owned and remain valid.
+        """
+        self.backend.reset()
+        self.scope = None
+
     def close(self):
         self.backend.close()
         self.scope = None
@@ -69,6 +76,16 @@ class Engine:
             import mlx.core as mx
 
             mx.clear_cache()
+        return freed
+
+    def trim_working_set(self):
+        """React once within a long request. Never evict its live prefix."""
+        import mlx.core as mx
+
+        freed = self.branches.clear()
+        if self.spec.vision:
+            self.backend.conserve = True
+        mx.clear_cache()
         return freed
 
     def release_prefixes(self):
@@ -160,6 +177,7 @@ class Engine:
         start = time.monotonic()
         update(phase="prepare")
         stats = {}
+        before = self.windows.cuts.copy() if self.policy.compact_tools else None
         ids, anchors = self.prepare(turn, stats=stats)
         prepared = time.monotonic()
         stats.update(phase="prefill", images=len(turn.images), prepare_s=round(prepared - start, 5))
@@ -204,6 +222,10 @@ class Engine:
                 stats.update(self.branches.metrics())
             stats.update(
                 phase="done",
+                output_limit=int(finish == "length"),
+                tool_rejected=int(
+                    visible.tail is not None and not any(p["type"] == "tool_use" for p in parts)
+                ),
                 output=len(tokens),
                 seconds=round(end - start, 5),
                 decode_s=round(end - first, 5),
@@ -214,6 +236,11 @@ class Engine:
                 tool_results=sum(m["role"] == "tool" for m in turn.messages),
             )
             return Completion(parts, stats, finish, tuple(tokens) if keep_tokens else ())
+        except ConnectionAbortedError:
+            self.discard_active()
+            if before is not None:
+                self.windows.cuts = before
+            raise
         except BaseException:
             self.reset()
             raise

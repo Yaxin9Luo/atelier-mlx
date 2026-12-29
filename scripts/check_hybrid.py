@@ -17,6 +17,7 @@ from unittest.mock import patch
 
 from atelier_mlx.backends.vision import Vision
 from atelier_mlx.config import Policy, pressure
+from atelier_mlx.resident import Branches
 from atelier_mlx.snapshots import Snapshots, pack
 from atelier_mlx.telemetry import device_lock
 
@@ -121,9 +122,9 @@ def exercise(path):
 
     backend = construct(path)
 
-    def window(ids, width, images=(), *, cap=8, step=128, edits=False, anchor=0):
+    def window(ids, width, images=(), *, cap=8, step=128, edits=False, anchor=0, bits=16):
         turn = SimpleNamespace(images=list(images), temp=0, seed=77, top_p=1.0, cap=cap, scope="fixture")
-        policy = Policy(2048, cap, step, width, width, cache_edits=edits)
+        policy = Policy(2048, cap, step, width, width, cache_edits=edits, kv_bits=bits)
         estimated = backend.estimate(ids, turn.images)
         full, anchors = backend.expand(ids, turn.images)
         assert estimated == len(full)
@@ -176,6 +177,52 @@ def exercise(path):
         backend.reset()
         assert grown == window(edited, width)[0]
     print("planned tool boundaries, physical KV shrink, GDN rewind and regrowth: exact tokens")
+    # The affine path need not agree with dense attention. Compare with
+    # independently recomputed tokens at the same precision.
+    for bits in (8, 4):
+        backend.reset()
+        long_ids = seq * 2
+        full, _ = window(long_ids, 3, anchor=213, bits=bits)
+        entry = backend.prompt()
+        assert entry.layout()["kv_capacity"] >= len(long_ids)
+        assert all(c.bits == bits for c in backend.bank.state if hasattr(c, "offset"))
+        replay, stats = window(long_ids, 3, bits=bits)
+        assert replay == full and stats["reused"] == len(long_ids) - 1
+        changed = seq[:213] + [87] * 110
+        short, stats = window(changed, 3, bits=bits)
+        assert stats["reused"] == 213 and stats.get("reclaimed_mib", 0) > 0
+        backend.reset()
+        assert short == window(changed, 3, bits=bits)[0]
+        backend.reset()
+        backend.disk = Snapshots(f"q{bits}", 32)
+        cold, stats = window(seq, 3, bits=bits)
+        assert stats.get("disk_saved", 0) > 0
+        backend.reset()
+        warm, stats = window(seq, 3, bits=bits)
+        assert warm == cold and stats.get("disk_hits") == len(seq) - 128
+        backend.disk = None
+    print("packed 8/4-bit attention, full recurrent state, physical rewind and storage recovery passed")
+    # A short side task has the same system prefix but unrelated continuation.
+    # Exercise both directions, including writes beyond the copied boundary.
+    for bits in (16, 8, 4):
+        pool = Branches(32)
+        turn = SimpleNamespace(scope="same", images=[])
+        backend.reset()
+        main = seq * 2
+        sibling = main[:213] + [99] * 112
+        original, _ = window(main, 3, anchor=213, bits=bits)
+        stats = {}
+        pool.switch(backend, "same", turn, sibling, stats)
+        assert stats["fork_prefix"] == 213 and stats["hot_hit"] == 0
+        other, stats = window(sibling, 3, bits=bits)
+        assert stats["reused"] == 213
+        pool.switch(backend, "same", turn, main, stats)
+        assert stats["hot_hit"]
+        back, stats = window(main, 3, bits=bits)
+        assert back == original and stats["reused"] == len(main) - 1
+        backend.reset()
+        assert window(sibling, 3, bits=bits)[0] == other
+    print("short side branches preserve both histories and independent KV allocations")
     backend.reset()
     raw, _ = window(seq, 3)
     entry = backend.prompt()

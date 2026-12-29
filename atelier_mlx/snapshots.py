@@ -65,7 +65,8 @@ def pack(state, n):
     result = {}
     for i, c in enumerate(state):
         if hasattr(c, "offset"):
-            tensors = (c.keys[:, :, :n, :], c.values[:, :, :n, :])
+            raw = (*c.keys, *c.values) if hasattr(c, "bits") else (c.keys, c.values)
+            tensors = tuple(x[:, :, :n, :] for x in raw)
         else:
             if c.left_padding is not None or c.lengths is not None:
                 raise ValueError("Padded state is not reusable")
@@ -81,11 +82,26 @@ def unpack(tensors, state, n):
     count = 0
     for i, c in enumerate(state):
         if hasattr(c, "offset"):
-            k, v = tensors[f"{i}.0"], tensors[f"{i}.1"]
-            if k.ndim != 4 or k.shape != v.shape or k.shape[0] != 1 or k.shape[2] != n:
+            packed = hasattr(c, "bits")
+            width = 3 if packed else 1
+            parts = tuple(tensors[f"{i}.{j}"] for j in range(width * 2))
+            k, v = parts[:width], parts[width:]
+            if any(
+                x.ndim != 4 or x.shape[0] != 1 or x.shape[2] != n or x.shape[:3] != k[0].shape[:3]
+                for x in parts
+            ) or any(a.shape != b.shape or a.dtype != b.dtype for a, b in zip(k, v, strict=True)):
                 raise ValueError("Unexpected KV shape")
-            c.keys, c.values, c.offset = k, v, n
-            count += 2
+            if packed:
+                if (
+                    k[1].shape != k[2].shape
+                    or k[0].shape[-1] * 32 != k[1].shape[-1] * c.group_size * c.bits
+                ):
+                    raise ValueError("Unexpected quantized KV group sizes")
+                c.keys, c.values = k, v
+            else:
+                c.keys, c.values = k[0], v[0]
+            c.offset = n
+            count += len(parts)
         else:
             c.cache = [tensors[f"{i}.{j}"] for j in range(len(c.cache))]
             count += len(c.cache)

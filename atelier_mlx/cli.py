@@ -81,6 +81,13 @@ def parser():
     launch.add_argument("--context", type=int, help="total input + output positions")
     launch.add_argument("--max-output", type=int)
     launch.add_argument("--prefill", type=int)
+    launch.add_argument(
+        "--kv-bits",
+        type=int,
+        choices=(4, 8, 16),
+        default=16,
+        help="Attention KV precision. 4/8 are lossy, may slow prefill and never quantize GDN",
+    )
     launch.add_argument("--block", type=int, choices=(1, 2, 3, 5, 8))
     launch.add_argument("--mode", choices=("off", "low", "medium", "xhigh"), default="off")
     launch.add_argument("--no-profile", action="store_true")
@@ -433,6 +440,13 @@ def execute(a):
                 not a.no_profile,
                 hot_mib=a.hot_mib,
             )
+            if a.kv_bits < 16:
+                plan = replace(plan, kv_bits=a.kv_bits)
+                print(
+                    f"Opt-in {a.kv_bits}-bit KV changes attention numerics. "
+                    "Context admission limits are unchanged.",
+                    flush=True,
+                )
             if a.cache_edits:
                 if not spec.vision:
                     raise ValueError("--cache-edits requires a hybrid model. Text KV can already rewind")

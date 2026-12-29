@@ -304,13 +304,25 @@ class Policy:
     cache_edits: bool = False
     compact_tools: bool = False
     hot_mib: int = 0
+    kv_bits: int = 16
+
+    def __post_init__(self):
+        if type(self.kv_bits) is not int or self.kv_bits not in (4, 8, 16):
+            raise ValueError("Expected a 4, 8 or 16 bit attention cache")
 
     def width(self, n):
         return self.long_block if n >= self.threshold else self.block
 
     def chunk(self, n):
+        # The unfused affine path materializes a Q x K score matrix.
+        # Bound that workspace separately from the persistent KV payload.
+        # Use the next (rather than previous) chunk end for the key length.
+        ceiling = self.prefill
+        if self.kv_bits < 16:
+            ceiling = max(32, (4 * 1024**2 // max(n + self.prefill, 1) // 32) * 32)
         return min(
             self.prefill,
+            ceiling,
             128 if n >= 65536 else 256 if n >= 40960 else 512 if n >= 28672 else self.prefill,
         )
 
@@ -327,6 +339,8 @@ class Policy:
             data.pop("compact_tools")
         if not self.hot_mib:
             data.pop("hot_mib")
+        if self.kv_bits == 16:
+            data.pop("kv_bits")
         return data
 
 

@@ -67,8 +67,11 @@ def trace(client, *, lines=138, emit=None):
         )
         if action in ("open", "isolated"):
             valid &= row["reused"] == 0
-        if action == "retry" or row.get("hot_hit"):
+        if action == "retry":
             valid &= row["reused"] == row["input"] - 1
+        if row.get("hot_hit"):
+            # A tight RAM budget can park a shorter, still valid prefix.
+            valid &= 0 < row["reused"] <= min(row["common"], row["input"] - 1)
         if action in ("return", "resume") and row["reused"] == row["input"] - 1:
             valid &= bool(row.get("hot_hit"))
         entry = dict(action=action, valid=valid, elapsed=wall, **row)

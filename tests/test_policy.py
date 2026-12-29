@@ -118,6 +118,22 @@ class PolicyTests(HomeTest):
             with self.assertRaises(ValueError):
                 p.check(n, cap)
 
+    def test_quantized_kv_has_separate_workspace_bound_and_namespace(self):
+        full = policy(HYBRID, MAC)
+        self.assertNotIn("kv_bits", full.public())
+        for bits in (4, 8):
+            compressed = replace(full, kv_bits=bits)
+            self.assertEqual(compressed.public()["kv_bits"], bits)
+            self.assertEqual(compressed.chunk(0), full.chunk(0))
+            for start in (4095, 8192, 16384, 32768, 98304, 114687):
+                step = compressed.chunk(start)
+                self.assertLessEqual(step * (start + step), 4 * 1024**2)
+                self.assertLessEqual(step, full.chunk(start))
+            args = cli.parser().parse_args(["serve", "spec", "--kv-bits", str(bits)])
+            self.assertEqual(args.kv_bits, bits)
+        with self.assertRaises(ValueError):
+            replace(full, kv_bits=3)
+
     def test_edit_checkpoint_is_an_explicit_hybrid_option(self):
         default = policy(HYBRID, MAC)
         self.assertFalse(default.cache_edits)

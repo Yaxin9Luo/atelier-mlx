@@ -10,8 +10,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import shutil
-import subprocess
 import tempfile
 import threading
 from pathlib import Path
@@ -23,9 +21,9 @@ from atelier_mlx.protocol import qwen_tokens
 from atelier_mlx.server import Gateway, serve
 
 if __package__:
-    from .check_clients import SANDBOX, Echo, profile
+    from .check_clients import Echo, claude_options, executable, invoke
 else:
-    from check_clients import SANDBOX, Echo, profile
+    from check_clients import Echo, claude_options, executable, invoke
 
 # A known marker lets us test that the client forwarded a summary downstream.
 MARK = "ALBATROSS_17"
@@ -34,13 +32,7 @@ OUTPUT = 4096
 
 
 def exercise(tok, *, early):
-    binary = shutil.which("claude")
-    if not binary or not SANDBOX.exists():
-        raise RuntimeError("Requires an installed Claude Code and sandbox-exec on macOS")
-    path = Path(binary).absolute()
-    install = path.parent.parent if path.parent.name == "bin" else path.parent
-    if install == Path.home() or Path.home().is_relative_to(install):
-        raise ValueError("Expected a dedicated client installation")
+    path = executable("claude")
     notes = []
     observed = set()
     with tempfile.TemporaryDirectory() as folder:
@@ -110,38 +102,16 @@ def exercise(tok, *, early):
             if not ports or app.monitor.state != "ready":
                 raise RuntimeError("Local fixture startup failed")
             port = ports[0]
-            env = dict(
-                PATH=f"{path.parent}:/usr/bin:/bin:/usr/sbin",
-                HOME=str(top),
-                TMPDIR=str(top / "tmp"),
-                LANG="en_US.UTF-8",
-                TERM="dumb",
-                NO_COLOR="1",
-                DISABLE_TELEMETRY="1",
-                DISABLE_AUTOUPDATER="1",
-                ANTHROPIC_BASE_URL=f"http://127.0.0.1:{port}",
-                ANTHROPIC_AUTH_TOKEN=app.token,
-                ANTHROPIC_MODEL=spec.alias,
-                ANTHROPIC_DEFAULT_HAIKU_MODEL=spec.alias,
-                CLAUDE_CONFIG_DIR=str(top / "config"),
-                CLAUDE_CODE_TMPDIR=str(top / "tmp"),
-                CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1",
-                CLAUDE_CODE_MAX_OUTPUT_TOKENS=str(OUTPUT),
-                CLAUDE_CODE_MAX_RETRIES="0",
+            env, args = claude_options(
+                path, top, f"http://127.0.0.1:{port}", spec.alias, app.token, OUTPUT
+            )
+            env.update(
                 ANTHROPIC_CUSTOM_HEADERS="X-Atelier-Session: fixture",
                 CLAUDE_CODE_ATTRIBUTION_HEADER="0",
             )
             if early:
                 env.update(claude_limits(CONTEXT, OUTPUT))
-            args = [
-                "--bare",
-                "--no-session-persistence",
-                "--strict-mcp-config",
-                "--setting-sources",
-                "",
-                "--disable-slash-commands",
-                "--model",
-                spec.alias,
+            args += [
                 "--tools",
                 "Read",
                 "--allowedTools",
@@ -149,38 +119,8 @@ def exercise(tok, *, early):
                 "-p",
                 "Read the eight parts here and answer complete.",
             ]
-            result = subprocess.run(
-                [str(SANDBOX), "-p", profile(port, top, install), str(path), *args],
-                env=env,
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                cwd=top / "work",
-                timeout=60,
-            )
-            if result.returncode or b"complete" not in result.stdout or not notes:
-                print(
-                    json.dumps(
-                        dict(
-                            exit=result.returncode,
-                            steps=notes,
-                            diagnostics=[
-                                flag
-                                for flag in (
-                                    "limit",
-                                    "context",
-                                    "compact",
-                                    "summary",
-                                    "prompt",
-                                    "error",
-                                    "long",
-                                    "failed",
-                                    "permission",
-                                )
-                                if flag.encode() in (result.stdout + result.stderr).lower()
-                            ],
-                        )
-                    )
-                )
+            code, out, err = invoke(path, top, port, env, args, timeout=60)
+            if code or out.strip().lower() != b"complete":
                 raise RuntimeError("CLI did not complete scripted reads")
         finally:
             app.stopping.set()
