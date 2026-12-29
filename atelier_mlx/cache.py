@@ -196,6 +196,43 @@ class Checkpoints:
             self._mark(n)
             self.next_mark = n + self.spacing
 
+    def rewind(self, pos):
+        """Move both parts of a live cache to one checked recurrent boundary."""
+        if pos not in self.marks or not 0 < pos <= state_position(self.state):
+            raise ValueError("Invalid checkpoint position")
+        linear = (c for c in self.state if not hasattr(c, "offset"))
+        for c, (kind, buf, pad, lengths) in zip(linear, self.marks[pos], strict=True):
+            if type(c) is not kind or pad is not None or lengths is not None:
+                raise ValueError("Expected an unpadded recurrent checkpoint")
+            c.cache = list(buf)
+            c.left_padding = c.lengths = None
+        for c in self.state:
+            if hasattr(c, "offset"):
+                c.offset = pos
+        self.marks = {k: v for k, v in self.marks.items() if k <= pos}
+        self.images = [pair for pair in self.images if pair[0] < pos]
+        if self.pin and self.pin[0] > pos:
+            self.pin = None
+
+    def interrupt(self, ids):
+        """Seal only evaluated prompt rows. No generation or image is reusable."""
+        if not self.state or self.images or self.pin or self.ids[: len(ids)] != ids:
+            return 0
+        offset = state_position(self.state)
+        if 0 < offset < len(ids) and offset not in self.marks:
+            # A completed prefill chunk can serve as a new boundary. The
+            # callback runs after all layers and recurrent arrays are ready.
+            self._mark(offset)
+        pos = max((n for n in self.marks if n < len(ids) and n <= offset), default=0)
+        if not pos:
+            return 0
+        self.rewind(pos)
+        self.ids = ids[:pos]
+        self.prompt_end = pos + 1
+        self.boundary = pos
+        self.anchor = self.parking = None
+        return pos
+
     def close(self, generated, *, lookahead=2):
         pos = state_position(self.state)
         end = len(self.ids) + len(generated)
@@ -217,19 +254,11 @@ class Checkpoints:
             if pos > end:
                 self.clear()
                 raise ValueError("Checkpoint beyond visible output")
-            linear = (c for c in self.state if not hasattr(c, "offset"))
-            for c, (kind, buf, pad, lengths) in zip(linear, self.marks[pos], strict=True):
-                if type(c) is not kind or pad is not None or lengths is not None:
-                    self.clear()
-                    raise ValueError("Invalid checkpoint after speculative stop")
-                c.cache = list(buf)
-                c.left_padding = c.lengths = None
-            for c in self.state:
-                if hasattr(c, "offset"):
-                    c.offset = pos
-            self.images = [pair for pair in self.images if pair[0] < pos]
-            if self.pin and self.pin[0] > pos:
-                self.pin = None
+            try:
+                self.rewind(pos)
+            except ValueError:
+                self.clear()
+                raise
         self.ids = (self.ids + list(generated))[:pos]
         return sorted(self.marks)
 

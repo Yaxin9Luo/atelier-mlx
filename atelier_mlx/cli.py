@@ -86,6 +86,11 @@ def parser():
     launch.add_argument("--max-output", type=int)
     launch.add_argument("--prefill", type=int)
     launch.add_argument(
+        "--resume-input",
+        action="store_true",
+        help="on disconnect keep only a verified text input prefix in RAM (off by default)",
+    )
+    launch.add_argument(
         "--lookup",
         type=int,
         choices=(8, 16),
@@ -507,6 +512,8 @@ def execute(a):
                     raise ValueError("--lookup requires 4-bit Qwen3 text or a 4-bit hybrid with MTP")
                 plan = replace(plan, lookup=a.lookup)
                 print("Prompt lookup is experimental and applies only to text turns.", flush=True)
+            if a.resume_input:
+                plan = replace(plan, resume_input=True)
             if a.cache_edits:
                 if not spec.vision:
                     raise ValueError("--cache-edits requires a hybrid model. Text KV can already rewind")

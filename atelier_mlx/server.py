@@ -202,12 +202,15 @@ class Gateway:
             with contextlib.suppress(ConnectionAbortedError):
                 job.send("overflow", 400)
         except ConnectionAbortedError:
-            # Engine.run drops a partial prompt without erasing the idle pool.
+            # Only a validated input prefix can outlive this aborted stream.
             # Standalone fixture backends may only have reset().
             if not isinstance(engine, Engine):
                 engine.reset()
             else:
                 mon.info["resident"] = engine.residency()
+                if engine.retained_input:
+                    self.last_inference = time.monotonic()
+                    mon.progress(retained_input=engine.retained_input)
             mon.finalize(499)
         except Exception as exc:
             engine.reset()
@@ -503,7 +506,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         try:
             while True:
                 try:
-                    kind, data = job.events.get(timeout=0.4)
+                    # A cancelled tool turn can stay silent for an entire
+                    # prefill or structured response. Detect disconnects
+                    # promptly without sending more bytes to the client.
+                    kind, data = job.events.get(timeout=0.06)
                 except queue.Empty:
                     if self.app.stopping.is_set():
                         kind, data = "error", 503

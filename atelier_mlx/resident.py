@@ -142,17 +142,7 @@ class Prompt:
                 return None
             # This branch has left the active slot. Invalidate all later
             # positions before any of its attention buffers can be reused.
-            saved = iter(mark)
-            for layer in state:
-                if hasattr(layer, "offset"):
-                    if n > layer.offset:
-                        raise ValueError("Invalid cache position during eviction")
-                    layer.offset = n
-                else:
-                    cls, buf, pad, lengths = next(saved)
-                    if type(layer) is not cls or pad is not None or lengths is not None:
-                        raise ValueError("Unexpected recurrent state during eviction")
-                    layer.cache = list(buf)
+            bank.rewind(n)
             bank.ids = bank.ids[:n]
             bank.marks = {n: mark}
             bank.anchor = None
@@ -288,6 +278,18 @@ class Branches:
         return dict(
             idle_mib=round(self.used / MIB, 2), idle_branches=len(self.idle), evictions=self.evictions
         )
+
+
+def seal(caches, end):
+    """Free unused pages and recreate the last page without generated rows."""
+    for layer in caches:
+        if not hasattr(layer, "offset"):
+            continue
+        if layer.offset != end or capacity(layer) < end:
+            raise ValueError("Uncommitted attention rows")
+        if capacity(layer) > end:
+            target = ((end + layer.step - 1) // layer.step) * layer.step
+            layer.keys, layer.values = _copy_kv(layer, end, target)
 
 
 def grow_text(caches, wanted):

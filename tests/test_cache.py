@@ -60,6 +60,25 @@ class BoundaryTests(TestCase):
         self.assertIsNot(prev[1].cache, fork.cache[1].cache)
         self.assertEqual(self.bank.bytes(), 10)
 
+    def test_interrupt_keeps_only_input_boundaries_and_no_generated_rows(self):
+        state = self.start()
+        self.assertEqual(self.bank.interrupt(self.ids), 13)
+        self.assertEqual(self.bank.ids, self.ids[:13])
+        self.assertEqual(self.bank.marks.keys(), {4, 8, 13})
+        self.assertEqual(state_position(state), 13)
+        self.assertEqual(state[1].cache[0].position, 13)
+        self.assertEqual(self.bank.begin(self.owner, self.ids, [], blank).n, 13)
+
+    def test_interrupt_during_prefill_uses_the_last_completed_chunk(self):
+        state = self.bank.begin(self.owner, self.ids, [], blank).cache
+        advance(state, 6)
+        self.assertEqual(self.bank.interrupt(self.ids), 6)
+        self.assertEqual(self.bank.ids, self.ids[:6])
+        self.assertEqual(self.bank.begin(self.owner, self.ids, [], blank).n, 6)
+        self.assertEqual(self.bank.interrupt([0, 9]), 0)
+        self.bank.images = [(1, b"image")]
+        self.assertEqual(self.bank.interrupt(self.ids), 0)
+
     def test_tool_mark_pinned_across_retries_and_long_decodes(self):
         state = self.bank.begin(self.owner, self.ids, [], blank).cache
         self.bank.anchor = 2

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from ..cache import attention_format, common, state_position
 from ..config import MIB
-from ..resident import Prompt, grow_text, shrink
+from ..resident import Prompt, grow_text, seal, shrink
 from .lookup import enabled
 
 
@@ -28,6 +28,22 @@ class Text:
         if not self.state or not self.history:
             return None
         return Prompt(self.history, self.state, sum(c.nbytes for c in self.state))
+
+    def interrupt(self, ids):
+        if not self.state:
+            return 0
+        current = state_position(self.state)
+        pos = min(current, len(ids) - 1)
+        if pos <= 0:
+            return 0
+        for layer in self.state:
+            if not layer.is_trimmable() or layer.trim(current - pos) != current - pos:
+                raise ValueError("Unable to restore input cursor")
+        seal(self.state, pos)
+        self.history = ids[:pos]
+        if self.disk:
+            self.disk.rewind(self.state, pos)
+        return pos
 
     def activate(self, entry):
         if entry is None:

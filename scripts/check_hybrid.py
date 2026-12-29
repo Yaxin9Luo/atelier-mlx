@@ -175,6 +175,38 @@ def exercise(path):
     finally:
         partial.close()
     draft_is_empty()
+    assert backend.interrupt(seq) == len(seq) - 1
+    assert backend.bank.ids == seq[:-1] and max(backend.bank.marks) == len(seq) - 1
+    after, info = window(seq, 3)
+    assert info["reused"] == len(seq) - 1
+    backend.reset()
+    cold, _ = window(seq, 3)
+    assert after == cold
+    for bits in (16, 8, 4):
+        backend.reset()
+
+        def cancel_prefill(**stats):
+            if stats.get("prefill_done", 0) >= 256:
+                raise ConnectionAbortedError()
+
+        stopped = backend.generate(
+            seq, [], turn, Policy(2048, 32, 128, 3, 3, kv_bits=bits), {}, cancel_prefill
+        )
+        try:
+            next(stopped)
+        except ConnectionAbortedError:
+            pass
+        else:
+            raise AssertionError("Missing prefill cancellation")
+        assert backend.interrupt(seq) == 256
+        assert backend.bank.ids == seq[:256]
+        assert state_position(backend.bank.state) == 256
+        fork = seq[:-17] + [19] * 17
+        answer, info = window(fork, 3, bits=bits)
+        backend.reset()
+        expected, _ = window(fork, 3, bits=bits)
+        assert answer == expected and info["reused"] == 256
+    print("cancelled prefill, retry, changed suffix and interrupted MTP decode restored only input")
     backend.reset()
     with patch.object(backend.draft, "accept_verified_tokens", side_effect=RuntimeError("fixture")):
         try:

@@ -10,7 +10,7 @@ from .cache import common
 from .config import MIB
 from .context import ToolWindows
 from .encoding import TextSpans, supports
-from .memory import WorkerGuard
+from .memory import WorkerGuard, read_vm
 from .protocol import ContextFull, Invalid, Visible, qwen_tokens
 from .resident import Branches
 
@@ -29,6 +29,7 @@ def noop(*args, **kwargs):
 
 class Engine:
     spans = None
+    retained_input = 0
 
     def __init__(self, spec, policy):
         self.guard = WorkerGuard(spec)
@@ -71,6 +72,23 @@ class Engine:
         if self.spans:
             self.spans.clear()
         self.scope = None
+        self.retained_input = 0
+
+    def _interrupt(self, ids, turn, stats):
+        """Only real, evaluated input is eligible, only on a normal device."""
+        if self.policy.resume_input and not turn.images and stats.get("input") == len(ids):
+            import mlx.core as mx
+
+            sample = read_vm()
+            if sample and sample.pressure == 1 and sample.reclaimable > 1024:
+                mx.synchronize()
+                if self.spans:
+                    self.spans.clear()
+                self.retained_input = self.backend.interrupt(ids)
+                if self.retained_input:
+                    mx.clear_cache()
+                    return
+        self.discard_active()
 
     def close(self):
         self.backend.close()
@@ -204,6 +222,8 @@ class Engine:
     def run(self, turn, update=noop, emit=noop, *, keep_tokens=False):
         import mlx.core as mx
 
+        self.retained_input = 0
+
         def progress(**metrics):
             self.guard.check()
             update(**metrics)
@@ -229,10 +249,9 @@ class Engine:
         tokens = []
         first = None
         finish = None
+        stream = self.backend.generate(ids, anchors, turn, self.policy, stats, progress)
         try:
-            for token, part, reason in self.backend.generate(
-                ids, anchors, turn, self.policy, stats, progress
-            ):
+            for token, part, reason in stream:
                 finish = reason
                 now = time.monotonic()
                 tokens.append(token)
@@ -269,10 +288,18 @@ class Engine:
             )
             return Completion(parts, stats, finish, tuple(tokens) if keep_tokens else ())
         except ConnectionAbortedError:
-            self.discard_active()
             if before is not None:
                 self.windows.cuts = before
+            try:
+                stream.close()
+                self._interrupt(ids, turn, stats)
+            except Exception:
+                # Never keep a partly rebuilt branch after a failed recovery.
+                self.discard_active()
             raise
         except BaseException:
-            self.reset()
+            try:
+                stream.close()
+            finally:
+                self.reset()
             raise

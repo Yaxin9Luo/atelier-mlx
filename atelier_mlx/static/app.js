@@ -218,6 +218,7 @@
       if (q.output_limit) notes.push("输出用尽");
       if (q.tool_rejected) notes.push("工具未解析");
       if (q.pressure_trim) notes.push("内存退让");
+      if (q.retained_input) notes.push("中断后保留输入 " + number(q.retained_input));
       if (q.fork_prefix) notes.push("保留主任务");
       if (q.compacted) notes.push("摘录 −" + number(q.saved_tokens));
       if (q.hot_hit) notes.push("热命中");
@@ -244,6 +245,7 @@
       ["本地磁盘缓存", data.info.ssd_mib ? number(data.info.ssd_mib) + " MiB" : "关闭"],
       ["闲置分支预算", p.hot_mib ? number(p.hot_mib) + " MiB" : "关闭"],
       ["缓存闲置回收", data.info.cache_idle ? fmt(data.info.cache_idle, " s", 0) : "关闭"],
+      ["断开后保留已计算的文本输入", p.resume_input ? "已启用" : "关闭"],
       ["旧工具结果摘录", p.compact_tools ? "启用 · 有损" : "关闭"],
       ["默认思考档位", data.info.mode],
     ];
@@ -330,6 +332,7 @@
       if (Number.isFinite(r.cache_mib)) stats.push(["注意力 KV · 循环状态", fmt(r.kv_mib, " MiB", 1) + " · " + fmt(r.recurrent_mib, " MiB", 1)]);
       if (r.root_anchor || r.tool_anchor) stats.push([r.tool_anchor ? "工具快照目标" : "共享快照目标", number(r.tool_anchor || r.root_anchor)]);
       if (r.hot_hit) stats.push(["命中来源", "闲置分支"]);
+      if (r.retained_input) stats.push(["断开后保留的输入", number(r.retained_input) + " token"]);
       if (r.disk_parts) stats.push(["SSD 恢复片段", number(r.disk_parts)]);
       if (r.disk_rows) stats.push(["SSD 新写 KV 行 · 继承位置", number(r.disk_rows) + " · " + number(r.disk_base)]);
       if (r.fork_prefix) stats.push(["分支共享位置", number(r.fork_prefix) + " token"]);

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from ..cache import Checkpoints, attention_format, state_position
 from ..config import MIB, load_json
-from ..resident import Prompt, parking_limit, shrink
+from ..resident import Prompt, parking_limit, seal, shrink
 from .lookup import enabled
 from .pixels import Pixels, reserve
 
@@ -62,6 +62,14 @@ class Vision:
         if self.bank.images or not self.bank.state or not self.bank.ids:
             return None
         return Prompt(self.bank.ids, self.bank, self.bank.bytes(), tuple(self.bank.marks))
+
+    def interrupt(self, ids):
+        pos = self.bank.interrupt(ids)
+        if pos:
+            seal(self.bank.state, pos)
+            if self.disk:
+                self.disk.rewind(self.bank.state, pos)
+        return pos
 
     def picture_memory(self):
         """Account for visual prefixes without making them eligible for text parking."""

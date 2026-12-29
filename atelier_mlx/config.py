@@ -306,8 +306,11 @@ class Policy:
     hot_mib: int = 0
     kv_bits: int = 16
     lookup: int = 0
+    resume_input: bool = False
 
     def __post_init__(self):
+        if type(self.resume_input) is not bool:
+            raise ValueError("Invalid disconnect policy")
         if type(self.lookup) is not int or self.lookup not in (0, 8, 16):
             raise ValueError("Expected lookup width 0, 8 or 16")
         if self.lookup and self.kv_bits != 16:
@@ -348,6 +351,8 @@ class Policy:
             data.pop("kv_bits")
         if not self.lookup:
             data.pop("lookup")
+        if not self.resume_input:
+            data.pop("resume_input")
         return data
 
 
