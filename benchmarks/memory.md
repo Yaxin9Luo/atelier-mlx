@@ -191,6 +191,17 @@ do
 done
 ```
 
+#### What if users ask something else?
+
+The [mixed set](agent/line_mix.csv) changes the question after the same initial acknowledgement. Eight cases include a hit, an unpredicted line, a different file, a dense package source file, a second read of the same path, an unrelated turn, two plausible assignments and an already visible line. The test resets the worker's cache between pairs, alternates which arm runs first and charges **both** requests. It verifies the initial acknowledgement before appending it. The worker can reuse some generated tokens beyond the previous input.
+
+With four records on 4B, both policies got 8/8 questions right. The original warm policy at `bb6eb13` **increased** fresh positions from 21,202 to 21,465 and worker time from 24.605 to 24.849 s. A hit saved 1,405 positions. Asking about an already visible line cost 1,418 extra because dropping the earlier guess changed the beginning of the excerpt. These eight selected cases do not estimate how often any outcome occurs in real traffic.
+
+```sh
+python -m scripts.check_line_mix qwen4             # inspect token counts without loading weights
+python -m scripts.check_line_mix qwen4 --generate  # requires enough room for the worker
+```
+
 #### Does a real recurrent state survive this edit?
 
 The [27B layer diagnostic](agent/linefork27.csv) processes the 64 real layers four at a time with native KV, the normal 768-position step and a tool checkpoint. Each pair compares three paths. First render the explicit question from scratch. Then recover the earlier request at the last bulk-prefill boundary and process only the new suffix. Finally recompute the whole question with that extra boundary from the start. All 288 hidden and cache tensor checks between resumed and boundary-matched fresh paths passed. This checks that both the attention offsets and GDN state are restored together.

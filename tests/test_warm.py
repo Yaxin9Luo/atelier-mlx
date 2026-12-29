@@ -107,6 +107,26 @@ class WarmTests(TestCase):
             turn = session(extra=exchange("second", path))
             self.assertNotIn("warmed_lines", ToolWindows().plan(turn, WARM, encode)[1])
 
+    def test_wrong_prediction_and_different_file_use_the_regular_later_view(self):
+        # Append the question after an assistant answer. Retain the real
+        # history, including the earlier one or two predictions.
+        for bindings in ((37,), (35, 37), (), (35, 36, 37)):
+            t = session(bindings=bindings, extra=exchange("another", "/a/pkg/next.py"))
+            w = ToolWindows()
+            _, flags, cut = w.plan(t, WARM, encode)
+            self.assertEqual(flags.get("warmed_lines", 0), len(bindings) if len(bindings) <= 2 else 0)
+            w.commit(t.scope, cut)
+            for p, n in (("model", 37), ("model", 42), ("model", 79), ("next", 63)):
+                later = deepcopy(t)
+                later.messages.extend(
+                    [dict(role="assistant", content="OK"), dict(role="user", content=f"pkg/{p}.py:{n}")]
+                )
+                with self.subTest(bindings=bindings, path=p, n=n):
+                    held = w.plan(later, WARM, encode)
+                    self.assertEqual(held, w.plan(later, FOLLOW, encode))
+                    self.assertNotIn("warmed_lines", held[1])
+                    self.assertEqual(held[2], cut)
+
     def test_no_reserved_space_lost_or_new_state_on_disk(self):
         self.assertNotIn("warm_lines", PLAN.public())
         with self.assertRaises(ValueError):

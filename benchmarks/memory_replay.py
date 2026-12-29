@@ -1037,6 +1037,52 @@ def follow(root):
     return scores
 
 
+def mixed_lines(root, name="line_mix"):
+    data = table(name, "case warm ask", root)
+    cases = ("hit", "wrong", "other", "dense", "revision", "none", "two", "edge")
+    require(len(data) == len(cases) * 4, "Unpaired mixed citations")
+    variants = []
+    for flag in (0, 1):
+        totals = []
+        by_case = {}
+        for case in cases:
+            initial, question = (data[case, flag, ask] for ask in (0, 1))
+            require(
+                initial["exact"]
+                and not initial["reused"]
+                and not initial["prior_input_prefix"]
+                and 0 < question["prior_input_prefix"] <= initial["input"]
+                and question["reused"] <= question["prior_input_prefix"] + initial["output"]
+                and not initial["followed"],
+                "Incorrect append boundary",
+            )
+            for row in (initial, question):
+                require(
+                    row["input"] <= 3584
+                    and row["output"] > 0
+                    and row["exact"] in (0, 1)
+                    and 0 <= row["kept"] <= 2 * flag
+                    and 0 <= row["followed"] <= 1
+                    and row["ttft_s"] > 0,
+                    "Invalid citation result",
+                )
+            if flag and case not in ("none", "edge"):
+                require(question["input"] == data[case, 0, 1]["input"], "Explicit query changed")
+            if case in ("revision", "dense"):
+                require(not initial["kept"] and not question["kept"], "Invalid guess")
+            by_case[case] = work([initial, question])
+            totals.extend([initial, question])
+        variants.append(
+            dict(
+                exact=sum_field(totals[1::2], "exact"),
+                fresh=work(totals),
+                seconds=round(sum_field(totals, "seconds"), 3),
+                by_case=by_case,
+            )
+        )
+    return variants
+
+
 def line_forks(root):
     data = table("linefork27", "case logs", root)
     require(set(data) == {("python-line", 4), ("js-line", 8)}, "Unexpected hybrid cases")
@@ -1143,6 +1189,7 @@ def anticipated_lines(root):
 def analyze(root=EVIDENCE):
     return dict(
         anticipated_lines=anticipated_lines(root),
+        mixed_lines=mixed_lines(root),
         line_forks=line_forks(root),
         follow=follow(root),
         location_answers=location_answers(root),

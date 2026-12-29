@@ -34,6 +34,14 @@ class AgentResultsTests(TestCase):
         self.assertEqual(data["warm/8/1"]["seconds"], 2.549)
         self.assertEqual(memory()["line_forks"], dict(checks=288, verified=2, cold=4759, suffix=289))
 
+    def test_predicting_middle_lines_can_cost_more_in_mixed_traffic(self):
+        baseline, guessed = memory()["mixed_lines"]
+        self.assertEqual((baseline["exact"], guessed["exact"]), (8, 8))
+        self.assertEqual((baseline["fresh"], guessed["fresh"]), (21202, 21465))
+        self.assertEqual((baseline["seconds"], guessed["seconds"]), (24.605, 24.849))
+        self.assertLess(guessed["by_case"]["hit"], baseline["by_case"]["hit"])
+        self.assertEqual(guessed["by_case"]["edge"] - baseline["by_case"]["edge"], 1418)
+
     def test_prefill_intervals_and_interrupted_sessions_have_separate_denominators(self):
         data = serving()
         self.assertEqual(data["interrupted"], {"package": 1, "isolated": 9})
