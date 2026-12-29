@@ -43,6 +43,25 @@ class Offline(Synthetic):
 
 
 class StandbyTests(HomeTest):
+    def test_standby_readiness_samples_memory_after_unloading(self):
+        app = Gateway(HYBRID, PLAN, MAC, standby_after=1, record=False)
+        mon = app.monitor
+        floor = mon.info["wake_floor_mib"]
+        mon.state = "unloading"
+        mon.system.update(pressure=1, reclaimable_mib=floor - 1)
+        with patch("atelier_mlx.telemetry.read_vm", return_value=Reading(1, 0, floor + 1)):
+            app._mark_standby()
+        self.assertEqual(app.availability, "standby")
+        # Conversely, a stale high reading must not announce readiness if
+        # pressure elsewhere has consumed the memory that was just freed.
+        mon.state = "unloading"
+        with patch("atelier_mlx.telemetry.read_vm", return_value=Reading(1, 0, floor - 1)):
+            app._mark_standby()
+        self.assertEqual(app.availability, "headroom")
+        with patch("atelier_mlx.telemetry.read_vm", return_value=Reading(2, 0, floor + 1)):
+            app._mark_standby()
+        self.assertEqual(app.availability, "pressure")
+
     def test_reuse_only_matching_cpu_resources_within_one_worker(self):
         for spec in (TEXT, HYBRID):
             engine = Offline(spec, PLAN)

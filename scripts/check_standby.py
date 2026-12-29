@@ -31,13 +31,15 @@ if __package__:
     from .check_coding import Local
     from .check_context import EXPECTED, INSPECT, trace
     from .check_hybrid import pixel
+    from .symbol_cases import SETTINGS
 else:
     from check_coding import Local
     from check_context import EXPECTED, INSPECT, trace
     from check_hybrid import pixel
+    from symbol_cases import SETTINGS
 
 
-def preflight(alias):
+def preflight(alias, symbols=False):
     """Exercise the same prompt counter with local CPU assets and no weights."""
     offline()
     from mlx_lm.utils import load_config, load_tokenizer
@@ -47,7 +49,7 @@ def preflight(alias):
     from atelier_mlx.backends.vision import Vision
 
     spec = resolve(alias)
-    plan = replace(policy(spec, Hardware.detect(), 4096, 512), compact_tools=True)
+    plan = replace(policy(spec, Hardware.detect(), 4096, 512), compact_tools=True, keep_symbols=symbols)
     cfg = load_json(spec.path / "config.json") if spec.vision else load_config(spec.path)
     backend = Vision.__new__(Vision) if spec.vision else Text.__new__(Text)
     backend.tok = load_tokenizer(spec.path, eos_token_ids=cfg.get("eos_token_id"))
@@ -77,7 +79,9 @@ def preflight(alias):
         query = dict(model=alias, **body, atelier_preflight=True)
         turn = parse(COUNT, query, spec, plan, scope="probe")
         cold.windows.clear()
-        requests.append((query, cold.prepare(turn, count=True, stats={})))
+        cold_stats = {}
+        size = cold.prepare(turn, count=True, stats=cold_stats)
+        requests.append((query, size, cold_stats.get("symbol_lines", 0)))
         idle = Counter.detach(engine)
         a, b = {}, {}
         expected = engine.prepare(turn, count=True, stats=a)
@@ -119,6 +123,10 @@ def preflight(alias):
     check(dict(messages=[dict(role="user", content="Explain this change in two lines.")]))
     for n in range(1, 13):
         check(dict(tools=[INSPECT], messages=trace(n)), advance=True)
+    if symbols:
+        for case in SETTINGS:
+            check(dict(tools=[INSPECT], messages=case.messages(8)))
+        assert sum(v for _, _, v in requests) == 6
     check(dict(messages=[dict(role="user", content="code review " * 3500)]))
     if spec.vision:
         for size in (1, 2):
@@ -167,9 +175,10 @@ def check_initial_idle(spec, plan, requests):
                 app.stopping.wait(0.02)
             client = Local(ports[0])
             assert client.call("/health")["state"] in ("standby", "headroom")
-            for query, expected in requests:
+            for query, expected, symbols in requests:
                 reply = client.call(COUNT, query, "probe")
                 assert reply["input_tokens"] == expected
+                assert reply["atelier"]["tool_window"]["symbol_lines"] == symbols
                 if expected > plan.context:
                     oversized = dict(query, max_tokens=plan.output)
                     del oversized["atelier_preflight"]
@@ -190,18 +199,19 @@ def check_initial_idle(spec, plan, requests):
                 assert not session_path(ports[0]).exists()
 
 
-def test(alias, *, disk=False, bits=16, start_cold=False, reload_tokenizer=False):
+def test(alias, *, disk=False, bits=16, start_cold=False, reload_tokenizer=False, symbols=False):
     spec = resolve(alias)
     hw = Hardware.detect()
     require_runtime(spec, hw)
-    plan = replace(policy(spec, hw, 4096, 512, kv_bits=bits), compact_tools=True)
+    plan = replace(policy(spec, hw, 4096, 512, kv_bits=bits), compact_tools=True, keep_symbols=symbols)
+    setting = SETTINGS[0] if symbols else None
 
     def body(step):
         return dict(
             model=alias,
             system="Answer user questions based on the recorded build results.",
             tools=[INSPECT],
-            messages=trace(step),
+            messages=setting.messages(step) if setting else trace(step),
             max_tokens=32,
             temperature=0,
             top_p=1,
@@ -244,7 +254,10 @@ def test(alias, *, disk=False, bits=16, start_cold=False, reload_tokenizer=False
 
         def wait_state(target):
             deadline = time.monotonic() + 120
-            while gateway.monitor.state != target:
+            recovery = None
+            while gateway.availability != target:
+                if gateway.monitor.state == target and recovery is None:
+                    recovery = time.monotonic()
                 if job.done():
                     job.result()
                     raise RuntimeError("Gateway exited")
@@ -252,17 +265,18 @@ def test(alias, *, disk=False, bits=16, start_cold=False, reload_tokenizer=False
                     raise RuntimeError("Timed out waiting for " + target)
                 gateway.stopping.wait(0.05)
             guard()
+            return round(time.monotonic() - recovery, 3) if recovery is not None else 0
 
         try:
             if not ready.wait(5):
                 guard()
                 raise RuntimeError("Local server did not start")
-            wait_state("standby" if start_cold else "ready")
+            recovery = wait_state("standby" if start_cold else "ready")
             client = Local(port[0])
             for i, step in enumerate((3, 4, 4)):
                 counts = []
                 if i:
-                    wait_state("standby")
+                    recovery = wait_state("standby")
                     before = client.status()
                     info = before["info"]
                     assert info["unloads"] == i and info.get("reloads", 0) == i - 1 + start_cold
@@ -274,6 +288,7 @@ def test(alias, *, disk=False, bits=16, start_cold=False, reload_tokenizer=False
                     start = time.monotonic()
                     for _ in range(3):
                         res = client.call(COUNT, dict(body(step), atelier_preflight=True), "project")
+                        assert res["atelier"]["tool_window"]["symbol_lines"] == int(symbols)
                         assert res["atelier"]["fits"]
                         counts.append(res["input_tokens"])
                     count_s = (time.monotonic() - start) / len(counts)
@@ -291,11 +306,13 @@ def test(alias, *, disk=False, bits=16, start_cold=False, reload_tokenizer=False
                 assert info.get("host_reuses", 0) == (0 if reload_tokenizer else i + start_cold)
                 assert after["total"] == i + 1 and row["status"] == 200
                 assert row["excerpts"] == 2 and all(n == row["input"] for n in counts)
+                assert row.get("symbol_lines", 0) == int(symbols)
                 if i:
                     assert bool(row.get("disk_hits")) == disk
                     assert row.get("disk_hits", 0) == row["reused"]
                     assert row["indexed_excerpts"] == 2
-                exact = "".join(p.get("text", "") for p in answer["content"]).strip() == EXPECTED
+                expected = setting.exact if setting else EXPECTED
+                exact = "".join(p.get("text", "") for p in answer["content"]).strip() == expected
                 print(
                     json.dumps(
                         dict(
@@ -315,6 +332,8 @@ def test(alias, *, disk=False, bits=16, start_cold=False, reload_tokenizer=False
                             output=row["output"],
                             reused=row["reused"],
                             excerpts=row["excerpts"],
+                            symbol_lines=row.get("symbol_lines", 0),
+                            recovery_s=recovery,
                             queue_s=row["wait_s"],
                             startup_s=info["startup"]["ready_s"],
                             ttft_s=row["ttft_s"],
@@ -340,6 +359,9 @@ if __name__ == "__main__":
     parser.add_argument("--ssd", action="store_true")
     parser.add_argument("--start-standby", action="store_true")
     parser.add_argument(
+        "--keep-symbols", action="store_true", help="check named values through restarts"
+    )
+    parser.add_argument(
         "--preflight-only", action="store_true", help="Compare counters without loading weights"
     )
     parser.add_argument("--kv-bits", type=int, choices=(4, 8, 16), default=16)
@@ -348,7 +370,7 @@ if __name__ == "__main__":
     )
     args = parser.parse_args()
     if args.preflight_only:
-        preflight(args.model)
+        preflight(args.model, args.keep_symbols)
     else:
         test(
             args.model,
@@ -356,4 +378,5 @@ if __name__ == "__main__":
             bits=args.kv_bits,
             start_cold=args.start_standby,
             reload_tokenizer=args.reload_tokenizer,
+            symbols=args.keep_symbols,
         )

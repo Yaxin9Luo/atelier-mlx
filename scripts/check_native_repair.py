@@ -293,7 +293,7 @@ def exercise(alias, cases, context=16384, cap=768, *, excerpts=False, standby=Fa
 
         def wait(state):
             deadline = time.monotonic() + 120
-            while app.monitor.state != state or not ports:
+            while app.availability != state or not ports:
                 if worker.done():
                     worker.result()
                     raise RuntimeError("Worker ended before the trial")

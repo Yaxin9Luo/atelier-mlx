@@ -440,6 +440,12 @@ class Gateway:
     def _mark_standby(self):
         mon = self.monitor
         self.last_inference = None
+        # The most recent periodic reading can still charge this worker for
+        # the entire model. Refresh the VM before /ready can see standby.
+        # A swap pause must still wait for the periodic recovery check.
+        # Take the sampler lock before mon.lock, as in the background watcher.
+        if mon.system.get("swap_recent_mib", 0) < PAUSE:
+            mon.pulse()
         with mon.lock:
             mon.info["resident"] = dict(
                 cache_mib=0,

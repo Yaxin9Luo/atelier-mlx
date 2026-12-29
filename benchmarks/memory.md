@@ -160,6 +160,19 @@ The first four sessions alternate SSD on, off, off, on. Here are the two observa
 
 The exact retry was faster both times. The advancing request was slower once. This short series measures two operations on one synthetic log, with possible filesystem warming and other activity on the same Mac. The final cold-launch sessions exercise the CPU pre-check and on-demand model loading separately. They are excluded from the timing comparison. For commands see [verification](../docs/verification.md#cpu-计数与按需加载). Use `python -m benchmarks.memory_replay` to check all recorded rows without a model.
 
+### Waiting until the next job fits
+
+An unloaded worker can serve CPU counts while macOS still reports too little reclaimable memory for a new model. Check `/ready` before a generation. `/health` only confirms that the endpoint is alive. The worker refreshes the VM reading as it enters standby and keeps active swap backoff intact. The standby exercise reports any observed wait for admission after the weights were released as `recovery_s`.
+
+With `--keep-symbols`, 22 text counts on Qwen3-4B and 24 counts on Qwen3.8-27B (including two image requests) matched the rendered reference in CPU-only standby. The ordinary control matched 14 and 16. Each group included one rejected overflow without a model load. In a separate 4B SSD check, three wakes answered the named field correctly, with nine matching counts. The second and third restored 1,411 and 2,378 of 2,506 positions.
+
+Three initial 27B attempts stopped early. Two encountered a temporary headroom refusal after releasing memory and one observed a 1 MiB increase in system-wide swap-outs. These do not count as completed wake cycles. During one unload the estimate rose from 12,146 to 14,586 MiB, still short of the 17,766 MiB floor.
+
+```sh
+python -m scripts.check_standby qwen27 --preflight-only --keep-symbols
+python -m scripts.check_standby qwen4 --start-standby --keep-symbols --ssd
+```
+
 ### Reusing CPU objects on wake
 
 In a separate [4B comparison](agent/wake4.csv), the endpoint started without weights in all eight sessions. Session order was reuse, reuse, fresh, fresh, fresh, fresh, reuse, reuse. Sessions 2, 3, 6 and 7 enabled the same SSD policy. Each session used the same three turns as above. All 24 answers and 72 preflight counts matched. Every unload checked before the next turn ended at zero MLX active bytes.
