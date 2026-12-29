@@ -11,6 +11,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from . import __version__
+from .capacity import compact_at, describe, estimate
 from .config import (
     Hardware,
     Model,
@@ -80,10 +81,31 @@ def parser():
         "--repeat", type=number(2, 6), default=2, help="timed passes per prompt (default 2)"
     )
     launch = command("serve", "Run the loopback dashboard and APIs with one model")
-    launch.add_argument("name")
+    plan = command("plan", "Estimate attention and recurrent memory without loading weights")
+    plan.add_argument("--json", action="store_true")
+    for cmd in (launch, plan):
+        cmd.add_argument("name")
+        cmd.add_argument("--context", type=int, help="total input + output positions")
+        cmd.add_argument("--max-output", type=int)
+        cmd.add_argument(
+            "--kv-bits",
+            type=int,
+            choices=(4, 8, 16),
+            default=16,
+            help="Attention KV precision. 4/8 are lossy, may slow prefill and never quantize GDN",
+        )
+        cmd.add_argument(
+            "--hot-mib",
+            type=number(0, 4096),
+            default=0,
+            help="reserve a RAM budget in MiB for idle text sessions and branches (0 disables)",
+        )
+        cmd.add_argument(
+            "--kv-mib",
+            type=number(1, 32768),
+            help="Target active attention MiB including a spare page. May reduce the default context. Excludes recurrent states, drafts and workspace",
+        )
     launch.add_argument("--open", action="store_true", help="open dashboard in the default browser")
-    launch.add_argument("--context", type=int, help="total input + output positions")
-    launch.add_argument("--max-output", type=int)
     launch.add_argument("--prefill", type=int)
     launch.add_argument(
         "--resume-input",
@@ -97,13 +119,6 @@ def parser():
         help="Experimental verified prompt copying on text turns. Requires native KV",
     )
     launch.add_argument(
-        "--kv-bits",
-        type=int,
-        choices=(4, 8, 16),
-        default=16,
-        help="Attention KV precision. 4/8 are lossy, may slow prefill and never quantize GDN",
-    )
-    launch.add_argument(
         "--grouped-kv",
         action="store_true",
         help="Experimental grouped QK decode for supported 4/8-bit affine KV",
@@ -111,12 +126,6 @@ def parser():
     launch.add_argument("--block", type=int, choices=(1, 2, 3, 5, 8))
     launch.add_argument("--mode", choices=("off", "low", "medium", "xhigh"), default="off")
     launch.add_argument("--no-profile", action="store_true")
-    launch.add_argument(
-        "--hot-mib",
-        type=number(0, 4096),
-        default=0,
-        help="reserve a RAM budget in MiB for idle text sessions and branches (0 disables)",
-    )
     launch.add_argument(
         "--compact-tools",
         action="store_true",
@@ -239,7 +248,7 @@ def claude_limits(context, cap):
     This is a trigger hint, never a guarantee about a large incoming tool
     result. Claude Code owns compaction and may reserve additional positions.
     """
-    percent = (context - cap) * 4 // 5 // 1000
+    percent = compact_at(context, cap) // 1000
     if not 1 <= percent <= 100:
         raise ValueError("The local budget cannot be expressed as a percentage of 100000")
     return dict(CLAUDE_CODE_AUTO_COMPACT_WINDOW="100000", CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=str(percent))
@@ -258,10 +267,6 @@ def codex_provider(port):
         'wire_api="responses",supports_websockets=false,request_max_retries=0,stream_max_retries=0,'
         'env_http_headers={"X-Atelier-Session"="ATELIER_SESSION"}}'
     )
-
-
-def compact_at(context, cap):
-    return max(1, (context - cap) * 4 // 5)
 
 
 def client(a):
@@ -447,6 +452,23 @@ def execute(a):
         return
     hw = Hardware.detect()
     spec = resolve(a.name)
+    if a.command == "plan":
+        plan, _ = choose_plan(
+            spec,
+            hw,
+            a.context,
+            a.max_output,
+            auto=False,
+            hot_mib=a.hot_mib,
+            kv_mib=a.kv_mib,
+            kv_bits=a.kv_bits,
+        )
+        budget = estimate(spec, plan)
+        if a.json:
+            print(json.dumps(dict(model=spec.public(), policy=plan.public(), budget=budget)))
+        else:
+            print(describe(spec, plan, budget))
+        return
     require_runtime(spec, hw)
     signal.signal(signal.SIGTERM, exit_on_signal)
     with device_lock():
@@ -502,9 +524,15 @@ def execute(a):
                 a.block,
                 not a.no_profile,
                 hot_mib=a.hot_mib,
+                kv_mib=a.kv_mib,
+                kv_bits=a.kv_bits,
             )
+            if a.kv_mib is not None:
+                print(
+                    f"Active attention target {a.kv_mib} MiB. Context {plan.context} positions.",
+                    flush=True,
+                )
             if a.kv_bits < 16:
-                plan = replace(plan, kv_bits=a.kv_bits)
                 print(
                     f"Opt-in {a.kv_bits}-bit KV changes attention numerics. "
                     "Context admission limits are unchanged.",

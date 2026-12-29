@@ -1,0 +1,77 @@
+"""Position and byte estimates shared by the offline planner and local API.
+
+Never open a weight tensor, claim a process RSS bound or predict a cache hit.
+"""
+
+from __future__ import annotations
+
+from .config import MIB, PAGE_ROWS, attention_stride
+from .resident import ENTRY_OVERHEAD, TOKEN_OVERHEAD
+
+
+def compact_at(context, cap):
+    return max(1, (context - cap) * 4 // 5)
+
+
+def estimate(spec, plan):
+    rows = ((plan.context + PAGE_ROWS - 1) // PAGE_ROWS) * PAGE_ROWS
+    fixed = spec.snapshot_bytes if spec.vision else 0
+    layouts = []
+    for bits in (16, 8, 4):
+        stride = attention_stride(spec.kv_bytes, bits)
+        # Budget for a single parked entry with just one exact GDN copy.
+        # Valid boundaries and other entries can only reduce usable positions.
+        parked = 0
+        if plan.hot_mib:
+            parked = None
+            if fixed is not None:
+                room = max(0, plan.hot_mib * MIB - ENTRY_OVERHEAD - fixed)
+                page = PAGE_ROWS * (stride + TOKEN_OVERHEAD)
+                parked = min(plan.context, room // page * PAGE_ROWS)
+        layouts.append(
+            dict(
+                bits=bits,
+                bytes_per_token=stride,
+                window_bytes=rows * stride,
+                target_mib=((rows + PAGE_ROWS) * stride + MIB - 1) // MIB,
+                one_parked_prefix=parked,
+            )
+        )
+    return dict(
+        compact_hint=compact_at(plan.context, plan.output),
+        prompt_limit=plan.context - plan.output,
+        page_rows=PAGE_ROWS,
+        snapshot_bytes=fixed,
+        layouts=layouts,
+    )
+
+
+def describe(spec, plan, budget):
+    lines = [
+        f"{spec.alias} · {plan.context:,} total positions · {plan.output:,} output cap",
+        f"With full output reserved, plan a handoff near {budget['compact_hint']:,} input "
+        f"positions. Input ceiling {budget['prompt_limit']:,}.",
+        "",
+        "Attention       KiB/pos   Paged MiB   --kv-mib   One idle prefix*",
+    ]
+    for row in budget["layouts"]:
+        marker = "*" if row["bits"] == plan.kv_bits else " "
+        n = row["one_parked_prefix"]
+        prefix = f"{n:,}" if n is not None else "unknown"
+        lines.append(
+            f"{marker} {row['bits']:2}-bit     {row['bytes_per_token'] / 1024:9.2f} "
+            f"{row['window_bytes'] / MIB:11.2f} {row['target_mib']:10} {prefix:>18}"
+        )
+    fixed = budget["snapshot_bytes"]
+    cost = f"{fixed / MIB:.2f} MiB" if fixed is not None else "unknown"
+    lines.extend(
+        [
+            "",
+            f"* Selected precision {plan.kv_bits} bits. Idle pool {plan.hot_mib} MiB. "
+            f"One GDN snapshot {cost}.",
+            "Idle estimate assumes one free pool and a matching checkpoint. Packed KV is lossy.",
+            "The KV target adds one page. Excludes GDN, weights, images, drafts and workspace.",
+            "This is a capacity estimate. No weights loaded.",
+        ]
+    )
+    return "\n".join(lines)

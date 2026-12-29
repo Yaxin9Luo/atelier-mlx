@@ -21,6 +21,7 @@ import zlib
 from collections import OrderedDict
 from pathlib import Path
 
+from .capacity import estimate
 from .config import home, private_dir, save
 from .context import preview_budget
 from .engine import Engine
@@ -114,6 +115,7 @@ class Gateway:
             dict(
                 model=spec.public(),
                 policy=policy.public(),
+                budget=estimate(spec, policy),
                 hardware=hw.public(),
                 mode=mode,
                 capacity=capacity,

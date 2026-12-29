@@ -12,6 +12,8 @@ from collections import OrderedDict
 from dataclasses import dataclass
 
 from .cache import common
+from .capacity import compact_at
+from .config import attention_stride
 from .protocol import compact
 
 
@@ -31,10 +33,7 @@ def preview_budget(turn, n, policy, spec, *, stats=None):
         action = "rotate_at_boundary"
     else:
         action = "continue"
-    # Logical full-attention payload at this input length. A group of 64
-    # packed values also stores a 16-bit affine scale and a 16-bit bias.
-    bits = policy.kv_bits
-    stride = spec.kv_bytes if bits == 16 else spec.kv_bytes * (64 * bits + 32) // 1024
+    stride = attention_stride(spec.kv_bytes, policy.kv_bits)
     report = dict(
         context=policy.context,
         output_limit=policy.output,
@@ -180,7 +179,7 @@ class ToolWindows:
         # Reserve the configured output even on count-only requests. Compact
         # in batches before the hard limit instead of changing one item per turn.
         ceiling = policy.context - policy.output
-        trigger = ceiling * 4 // 5
+        trigger = compact_at(policy.context, policy.output)
         if end and len(ids) >= trigger and (not old or old.end < end):
             prior = stats.copy()
             before = msgs.copy()

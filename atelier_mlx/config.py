@@ -137,6 +137,37 @@ def weights(path):
     return cfg, sum(files.values())
 
 
+PAGE_ROWS = 256
+
+
+def attention_stride(native_bytes, bits):
+    """Payload across all full-attention layers, per position, for one stream."""
+    if type(bits) is not int or bits not in (4, 8, 16):
+        raise ValueError("Expected a 4, 8 or 16 bit attention cache")
+    # One pair of half-precision affine parameters per group of 64 values.
+    return native_bytes if bits == 16 else native_bytes * (64 * bits + 32) // 1024
+
+
+def recurrent_bytes(text, count):
+    """Estimate one independent GDN checkpoint in the pinned hybrid runtime."""
+    if count == 0:
+        return 0
+    keys = (
+        "linear_num_key_heads",
+        "linear_num_value_heads",
+        "linear_key_head_dim",
+        "linear_value_head_dim",
+        "linear_conv_kernel_dim",
+    )
+    if count < 0 or any(type(text.get(k)) is not int or text[k] <= 0 for k in keys):
+        return None
+    if text.get("dtype", text.get("torch_dtype")) not in ("bfloat16", "float16"):
+        return None
+    kh, vh, kd, vd, kernel = (text[k] for k in keys)
+    # fp32 recurrent state + the preceding kernel-1 rows of half-precision QKV
+    return count * (4 * vh * kd * vd + 2 * (kernel - 1) * (2 * kh * kd + vh * vd))
+
+
 @dataclass(frozen=True)
 class Model:
     alias: str
@@ -149,6 +180,7 @@ class Model:
     kv_bytes: int
     identity: str
     draft_kind: str = "mtp"
+    snapshot_bytes: int | None = None
 
     @property
     def widths(self):
@@ -168,6 +200,7 @@ class Model:
             weights_gib=round(self.size / GIB, 2),
             context=self.limit,
             kv_bytes=self.kv_bytes,
+            snapshot_bytes=self.snapshot_bytes if self.vision else 0,
             vision=self.vision,
             draft=bool(self.draft),
             **({"draft_kind": "dflash"} if self.draft and self.draft_kind == "dflash" else {}),
@@ -254,6 +287,7 @@ class Model:
             kv_bytes,
             identity,
             kind,
+            recurrent_bytes(text, int(text["num_hidden_layers"]) - layers),
         )
 
 
@@ -361,7 +395,9 @@ class Policy:
         return data
 
 
-def policy(spec, hw, context=None, output=None, block=None, prefill=None, *, hot_mib=0):
+def policy(
+    spec, hw, context=None, output=None, block=None, prefill=None, *, hot_mib=0, kv_mib=None, kv_bits=16
+):
     # Reserve space for the OS, MLX temporaries, vision and fixed recurrent states.
     # Only full-attention layers contribute to the per-token slope.
     if type(hot_mib) is not int or not 0 <= hot_mib <= 4096:
@@ -372,6 +408,18 @@ def policy(spec, hw, context=None, output=None, block=None, prefill=None, *, hot
     limit = min(spec.limit, (available // spec.kv_bytes // 256) * 256, 114688 if spec.vision else 65536)
     if limit < 1024:
         raise ValueError("Insufficient estimated unified memory for this model")
+    stride = attention_stride(spec.kv_bytes, kv_bits)
+    if kv_mib is not None:
+        if type(kv_mib) is not int or not 1 <= kv_mib <= 32768:
+            raise ValueError("Active KV target must be between 1 and 32768 MiB")
+        # Leave one extra page for lookahead and alignment. Do not raise
+        # the native admission ceiling when the stored KV is quantized.
+        pages = kv_mib * MIB // (stride * PAGE_ROWS)
+        limit = min(limit, (pages - 1) * PAGE_ROWS)
+        if limit < 512 or (context is not None and context > limit):
+            raise ValueError(
+                f"--kv-mib too small for this window (needs >=512, allows {max(0, limit)} positions)"
+            )
     context = min(limit, 32768) if context is None else context
     if not 512 <= context <= limit:
         raise ValueError(f"Requested context outside the estimated budget (512–{limit})")
@@ -389,4 +437,5 @@ def policy(spec, hw, context=None, output=None, block=None, prefill=None, *, hot
         block or (5 if spec.draft_kind == "dflash" else spec.widths[-1]),
         block or (spec.widths[1] if spec.draft else 1),
         hot_mib=hot_mib,
+        kv_bits=kv_bits,
     )
