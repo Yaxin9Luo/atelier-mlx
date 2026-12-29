@@ -150,6 +150,71 @@
     <p class="note">冷算 → 复用，模型已预热。用时和配对速度比分别取中位数。输出 token 有差异、数量不足或未命中时隐藏加速比。</p>`,
     );
   }
+  const decodeName = (v) =>
+    v === 1 ? "单步" : v ? (data.info.model.draft_kind === "dflash" ? "DFlash 2 × " : "MTP ") + number(v) : "—";
+  function meter(total, amounts) {
+    const fields = amounts.map((v) => {
+      const w = Number.isFinite(v) && total > 0 ? Math.max(0, Math.min(100, (100 * v) / total)) : 0;
+      return '<i style="width:' + w.toFixed(3) + '%"></i>';
+    });
+    return '<span class="mem-meter" aria-hidden="true">' + fields.join("") + "</span>";
+  }
+  function memoryView() {
+    const plan = data.info.policy, rows = runningRows(), ctx = plan.context;
+    const completed = data.rows.filter((r) => r.status === 200);
+    const r = rows.findLast((v) => Number.isFinite(v.input));
+    const cache = completed.findLast((v) => Number.isFinite(v.cache_mib));
+    const MiB = (v) => fmt(v, " MiB", 1);
+    const used = r && r.input, cap = r && r.requested_output;
+    const prefilled = sum(completed, "input") - sum(completed, "reused");
+    html("windowUse",
+      "<h2>输入与输出预算" + (r ? " · " + label(Number(r.id)) : "") + "</h2>" +
+      '<div class="amount">' + number(used) + '<span class="unit"> / ' + number(ctx) + " token</span></div>" +
+      meter(ctx,[r?.reused, used - (r?.reused || 0), cap]) +
+      kv([
+        ["精确复用 · 新计算", number(r?.reused) + " · " + number(used - (r?.reused || 0))],
+        ["预留输出 · 剩余位置", number(cap) + " · " + number(r?.headroom)],
+        ["工具摘录策略", plan.compact_tools ? "已启用" : "关闭"],
+        ["记录内摘录次数 · 当次节省合计", number(sum(completed, "compacted")) + " · " + number(sum(completed, "saved_tokens"))],
+        ["记录内实际预填充", number(prefilled) + " token"],
+        ["窗口不足", number(sum(data.rows, "context_full")) + " 次"],
+      ]));
+    const active = cache?.cache_mib, idle = cache?.idle_mib || 0;
+    const resets = data.info.cache_resets || 0;
+    const freed = (data.info.expiry_evicted_mib || 0) + (data.info.pressure_evicted_mib || 0);
+    html("residentUse",
+      "<h2>缓存分配" + (cache ? " · " + label(Number(cache.id)) + " 完成时" : "") + "</h2>" +
+      '<div class="amount">' + number(active + idle, 1) + '<span class="unit"> MiB</span></div>' +
+      meter(active + idle, [cache?.kv_mib, cache?.recurrent_mib, idle]) +
+      kv([
+        ["注意力 KV · 已分配位置", MiB(cache?.kv_mib) + " · " + number(cache?.kv_capacity)],
+        ["循环状态 · 快照数", MiB(cache?.recurrent_mib) + " · " + number(cache?.checkpoints)],
+        ["闲置分支 · 预算", plan.hot_mib ? MiB(idle) + " / " + MiB(plan.hot_mib) : "关闭"],
+        ["分支命中 · 驱逐", number(sum(completed,"hot_hit")) + " · " + number(cache?.evictions || 0)],
+        ["SSD 恢复位置", data.info.ssd_mib ? number(sum(completed, "disk_hits")) : "关闭"],
+        ["进程内清空 · 退让及过期回收", number(resets) + " · " + MiB(freed)],
+      ]));
+    const recent = rows.slice(-40).reverse();
+    $("memoryRange").textContent = "最近 " + recent.length + " 次 · 点击查看明细";
+    const markup = recent.map((q) => {
+      const id = Number(q.id), known = Number.isFinite(q.input);
+      const notes = [];
+      if (q.context_full) notes.push("超窗");
+      else if (q.status >= 400) notes.push("未完成");
+      if (q.compacted) notes.push("摘录 −" + number(q.saved_tokens));
+      if (q.hot_hit) notes.push("热命中");
+      if (q.disk_hits) notes.push("SSD");
+      if (q.reclaimed_mib) notes.push("回收 " + MiB(q.reclaimed_mib));
+      const newTokens = known ? q.input - (q.reused || 0) : null;
+      const text = label(id) + "，输入 " + number(q.input) + "，复用 " + number(q.reused) +
+        "，新计算 " + number(newTokens) + "，余量 " + number(q.headroom) + "。" + notes.join(" ");
+      return '<button class="mem-flow" data-focus="' + id + '" aria-label="' + safe(text) + '" title="' + safe(text) + '">' +
+        '<b>' + label(id) + "</b>" + meter(ctx,[q.reused, newTokens, q.requested_output]) +
+        '<span class="mem-n">' + number(q.input) + '</span><span class="mem-note">' +
+        (notes.join(" · ") || (known ? "新算 " + number(newTokens) : stages[q.phase] || "—")) + "</span></button>";
+    }).join("");
+    html("flows", markup || '<div class="empty">等待第一条请求</div>');
+  }
   function profile() {
     const { model: m, policy: p, calibration: c } = data.info;
     const summary = [
@@ -158,6 +223,9 @@
       ["预填充分块上限", number(p.prefill)],
       ["每个位置的 KV 估算", fmt(m.kv_bytes / 1024, " KiB", 1)],
       ["本地磁盘缓存", data.info.ssd_mib ? number(data.info.ssd_mib) + " MiB" : "关闭"],
+      ["闲置分支预算", p.hot_mib ? number(p.hot_mib) + " MiB" : "关闭"],
+      ["缓存闲置回收", data.info.cache_idle ? fmt(data.info.cache_idle, " s", 0) : "关闭"],
+      ["旧工具结果摘录", p.compact_tools ? "启用 · 有损" : "关闭"],
       ["默认思考档位", data.info.mode],
     ];
     const startup = data.info.startup;
@@ -168,11 +236,11 @@
         ["加载至可接单", fmt(startup.ready_s, " s", 2)],
       );
     }
-    const width = (v) => (v === 1 ? "单步" : "MTP " + v);
+    const width = decodeName;
     const model = [
       ["模型架构", m.family],
       ["视觉输入", m.vision ? "支持" : "关闭"],
-      ["草稿头", m.draft ? "已加载" : "未加载"],
+      ["草稿头", m.draft ? (m.draft_kind === "dflash" ? "DFlash 2" : "MTP") : "未加载"],
       ...(m.vision ? [["末尾改写缓存", p.cache_edits ? "已启用" : "关闭"]] : []),
       ["短上下文", width(p.block)],
       ["≥ " + number(p.threshold) + " 位置", p.context > p.threshold ? width(p.long_block) : "超出当前窗口"],
@@ -222,7 +290,7 @@
       ["缓存 · 分块", (nameOf[r.cache] || "—") + " · " + number(r.step)],
       [
         "验证块 · 草稿采纳",
-        (r.block === 1 ? "单步" : r.block ? "MTP " + r.block : "—") +
+        decodeName(r.block) +
           " · " +
           fmt(r.proposed ? (100 * r.accepted) / r.proposed : null, "%", 1),
       ],
@@ -237,6 +305,13 @@
         ["磁盘用时 · 异常", fmt(r.disk_s, " s", 3) + " · " + number(r.disk_errors || 0)],
       );
     if (selected) {
+      if (Number.isFinite(r.headroom)) stats.push(["输出预算 · 空余位置", number(r.requested_output) + " · " + number(r.headroom)]);
+      if (Number.isFinite(r.cache_mib)) stats.push(["注意力 KV · 循环状态", fmt(r.kv_mib, " MiB", 1) + " · " + fmt(r.recurrent_mib, " MiB", 1)]);
+      if (r.root_anchor || r.tool_anchor) stats.push([r.tool_anchor ? "工具快照目标" : "共享快照目标", number(r.tool_anchor || r.root_anchor)]);
+      if (r.hot_hit) stats.push(["命中来源", "闲置分支"]);
+      if (r.parked_prefix) stats.push(["缩存位置 · 释放", number(r.parked_prefix) + " · " + fmt(r.park_saved_mib, " MiB", 1)]);
+      if (r.excerpts) stats.push(["摘录条数 · 本次新省", number(r.excerpts) + " · " + number(r.saved_tokens || 0) + " token"]);
+      if (r.context_full) stats.push(["窗口不足", "请先压缩历史或减小输出预算"]);
       if (Number.isFinite(r.common) && Number.isFinite(r.reused)) {
         stats.push(["公共前缀 · 重算", number(r.common) + " · " + number(r.common - r.reused) + " token"]);
       }
@@ -277,6 +352,8 @@
       tool: (r) => r.calls || r.tool_results,
       image: (r) => r.images,
       rewind: (r) => r.cache === "rewind",
+      compact: (r) => r.compacted,
+      hot: (r) => r.hot_hit,
       failed: (r) => r.status >= 400,
     };
     const rows = runningRows().filter(filter[$("filter").value]);
@@ -395,7 +472,7 @@
       " GiB · " +
       number(data.info.policy.context) +
       " 上下文 · " +
-      (data.info.policy.block > 1 ? "MTP " + data.info.policy.block : "单步解码");
+      (data.info.policy.block > 1 ? decodeName(data.info.policy.block) : "单步解码");
     $("fresh").textContent =
       data.state === "demo"
         ? "示例会话 · 非实测"
@@ -426,7 +503,8 @@
       focusRow();
       table("recent", data.rows.slice(-5));
       plot();
-    } else if (page === "history") history();
+    } else if (page === "memory") memoryView();
+    else if (page === "history") history();
     else profile();
   }
   function screen(name) {
@@ -450,6 +528,7 @@
       tr = e.target.closest("tr[data-id]");
     if (tr) selectRow(Number(tr.dataset.id));
     if (!btn) return;
+    if (btn.dataset.focus) selectRow(Number(btn.dataset.focus));
     if (btn.dataset.screen) screen(btn.dataset.screen);
     if (btn.dataset.metric) {
       signal = btn.dataset.metric;

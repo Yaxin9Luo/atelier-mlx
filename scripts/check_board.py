@@ -14,6 +14,25 @@ def run():
     with TemporaryDirectory() as temp, sync_playwright() as api:
         fixture = demo()
         fixture["info"]["startup"] = dict(load_s=3.72, warmup_s=1.12, ready_s=4.91)
+        fixture["info"]["policy"].update(compact_tools=True, hot_mib=768)
+        last = fixture["rows"][-1]
+        last.update(
+            headroom=32768 - last["input"] - 512,
+            requested_output=512,
+            compacted=1,
+            excerpts=2,
+            saved_tokens=600,
+            tool_anchor=180,
+            cache_mib=622.5,
+            kv_mib=182.5,
+            recurrent_mib=440,
+            kv_capacity=2920,
+            checkpoints=3,
+            hot_hit=1,
+            idle_mib=271,
+            park_saved_mib=120,
+            parked_prefix=1536,
+        )
         archive = export(fixture, Path(temp) / "preview.html")
         fixture["rows"] = fixture["rows"][:4]
         for row, case in zip(fixture["rows"], ("cold", "repeat", "suffix", "control"), strict=True):
@@ -62,6 +81,20 @@ def run():
             fits()
             page.locator("#table tr[data-id] button").first.click()
             page.locator("#latest").click()
+            page.locator("[data-screen=memory]").click()
+            assert page.locator(".mem-flow").count() == 21
+            assert "622" not in page.locator("#residentUse .amount").inner_text()
+            assert "893.5" in page.locator("#residentUse .amount").inner_text()
+            assert "摘录" in page.locator(".mem-flow").first.inner_text()
+            assert "精确复用" in page.locator("#windowUse").inner_text()
+            fits()
+            page.screenshot(path=files / f"memory-{w}.png")
+            page.locator(".mem-flow").first.click()
+            assert "工具快照目标" in page.locator("#detail").inner_text()
+            page.locator("[data-screen=history]").click()
+            for option in ("hot", "compact"):
+                page.locator("#filter").select_option(option)
+                assert page.locator("#table tr[data-id]").count() == 1
             page.locator("[data-screen=tuning]").click()
             assert "MTP" in page.locator("#config").inner_text()
             assert "4.91 s" in page.locator("#config").inner_text()
