@@ -29,6 +29,101 @@ PNG = "data:image/png;base64,dGVzdA=="
 
 
 class RequestTests(unittest.TestCase):
+    def test_parallel_results_keep_identity_across_all_transports(self):
+        expected = None
+        for seq in (("a", "b"), ("b", "a")):
+            calls = [dict(ARGS, id=k, input={"file": k}) for k in ("a", "b")]
+            results = [dict(type="tool_result", tool_use_id=k, content=f"file {k}") for k in seq]
+            msg = dict(
+                messages=[
+                    *BODY["messages"],
+                    dict(role="assistant", content=calls),
+                    dict(role="user", content=results),
+                ]
+            )
+            chat = dict(
+                messages=[
+                    *BODY["messages"],
+                    dict(
+                        role="assistant",
+                        content=None,
+                        tool_calls=[
+                            dict(id=k, function=dict(name="measure", arguments={"file": k}))
+                            for k in ("a", "b")
+                        ],
+                    ),
+                    *[dict(role="tool", tool_call_id=k, content=f"file {k}") for k in seq],
+                ]
+            )
+            resp = dict(
+                input=[
+                    *BODY["messages"],
+                    *[
+                        dict(type="function_call", name="measure", arguments={"file": k}, call_id=k)
+                        for k in ("a", "b")
+                    ],
+                    *[dict(type="function_call_output", call_id=k, output=f"file {k}") for k in seq],
+                ]
+            )
+            for route, payload in ((MESSAGE, msg), (CHAT, chat), (RESPONSES, resp)):
+                actual = parse(route, payload, TEXT, PLAN)
+                self.assertEqual([m["content"] for m in actual.messages[-2:]], ["file a", "file b"])
+                if expected is None:
+                    expected = actual
+                self.assertEqual(expected, actual)
+                for item in actual.messages:
+                    self.assertFalse(any(k.startswith("_") for k in item))
+
+    def test_reordered_media_moves_with_its_result_and_preserves_siblings(self):
+        def image(value):
+            return dict(type="image", source=dict(type="base64", media_type="image/png", data=value))
+
+        before, first, second, third, after = "YQ==", "Yg==", "Yw==", "ZA==", "ZQ=="
+        msg = dict(
+            messages=[
+                dict(role="user", content=[image(before)]),
+                dict(role="assistant", content=[dict(ARGS, id=k) for k in ("a", "b", "c")]),
+                dict(
+                    role="user",
+                    content=[
+                        dict(type="tool_result", tool_use_id="b", content=[image(third)]),
+                        dict(type="tool_result", tool_use_id="c", content="done"),
+                        dict(type="tool_result", tool_use_id="a", content=[image(first), image(second)]),
+                        image(after),
+                    ],
+                ),
+            ]
+        )
+        turn = parse(MESSAGE, msg, HYBRID, PLAN)
+        self.assertEqual([m["data"] for m in turn.images], [before, first, second, third, after])
+        self.assertEqual(
+            [m["content"] for m in turn.messages[-4:]], [IMAGE + "\n" + IMAGE, IMAGE, "done", IMAGE]
+        )
+
+    def test_ambiguous_or_invalid_parallel_joins_fail_closed(self):
+        for ids, replies in (
+            (["a"], ["b"]),
+            (["a", "a"], ["a", "b"]),
+            (["a", "b"], ["a", "a"]),
+            (["a", "b"], ["b"]),
+            (["a", "b"], ["b", None]),
+            (["a", "b"], ["b", {}]),
+            ([None, None], [None]),
+            ([None], [None, None]),
+        ):
+            data = dict(
+                messages=[
+                    *BODY["messages"],
+                    dict(role="assistant", content=[dict(ARGS, id=k) for k in ids]),
+                    dict(
+                        role="user",
+                        content=[dict(type="tool_result", tool_use_id=k, content="r") for k in replies],
+                    ),
+                ]
+            )
+            with self.assertRaises(Invalid):
+                parse(MESSAGE, data, TEXT, PLAN)
+
     def test_compatible_requests_normalize_to_one_conversation(self):
         msg = dict(
             messages=[

@@ -167,6 +167,52 @@ def tools_for(body, route):
     return [] if choice == "none" else tools
 
 
+def _join_tools(messages, images):
+    """Qwen's tool template pairs by order, while clients can return by ID.
+
+    Only permute a contiguous group of results. Its media must travel with
+    the result that owns it. Never carry protocol-specific IDs into a prefix.
+    """
+    for i, msg in enumerate(messages):
+        order = msg.pop("_calls", None)
+        if not order:
+            continue
+        start = i + 1
+        stop = start
+        while stop < len(messages) and messages[stop]["role"] == "tool":
+            stop += 1
+        if stop == start:
+            # A count probe can end at an unanswered call.
+            continue
+        group = messages[start:stop]
+        replies = [m["_reply"] for m in group]
+        # Legacy single results do not always have both IDs. Entirely
+        # positional batches are also legal. A partially keyed batch is not.
+        if len(order) == len(replies) == 1 and None in (order[0], replies[0]):
+            continue
+        if all(k is None for k in order + replies):
+            check(len(replies) == len(order), "Wrong number of positional tool results")
+            continue
+        check(
+            len(replies) == len(order)
+            and all(isinstance(k, str) and k for k in order + replies)
+            and len(set(order)) == len(order)
+            and set(replies) == set(order),
+            "Missing, duplicate or unmatched tool result",
+        )
+        if replies == order:
+            continue
+        by_id = dict(zip(replies, group, strict=True))
+        ordered = [by_id[k] for k in order]
+        lo, hi = group[0]["_media"][0], group[-1]["_media"][1]
+        if hi > lo:
+            images[lo:hi] = [image for m in ordered for image in images[slice(*m["_media"])]]
+        messages[start:stop] = ordered
+    for msg in messages:
+        if msg["role"] == "tool":
+            del msg["_reply"], msg["_media"]
+
+
 def normalized(route, body):
     system = body.get("instructions") if route == RESPONSES else body.get("system")
     seq = body["input"] if route == RESPONSES else body["messages"]
@@ -175,6 +221,12 @@ def normalized(route, body):
     check(isinstance(seq, list) and 0 < len(seq) <= 10000, "Expected a nonempty message list")
     msgs = []
     images = []
+
+    def result(identifier, content):
+        start = len(images)
+        text = text_blocks(content, images)
+        msgs.append(dict(role="tool", content=text, _reply=identifier, _media=(start, len(images))))
+
     if system:
         msgs.append(dict(role="system", content=text_blocks(system)))
     for item in seq:
@@ -183,11 +235,14 @@ def normalized(route, body):
             call = function(dict(item, name=qualified(item.get("namespace"), item["name"])))
             if msgs and msgs[-1]["role"] == "assistant":
                 msgs[-1].setdefault("tool_calls", []).append(call)
+                msgs[-1].setdefault("_calls", []).append(item.get("call_id"))
             else:
-                msgs.append(dict(role="assistant", content="", tool_calls=[call]))
+                msgs.append(
+                    dict(role="assistant", content="", tool_calls=[call], _calls=[item.get("call_id")])
+                )
             continue
         if route == RESPONSES and kind == "function_call_output":
-            msgs.append(dict(role="tool", content=text_blocks(item["output"], images)))
+            result(item.get("call_id"), item["output"])
             continue
         if route == RESPONSES and kind == "reasoning":
             continue
@@ -196,7 +251,9 @@ def normalized(route, body):
             role = "system"
         check(role in ("system", "assistant", "user", "tool"), "Unsupported role")
         content = blocks(item.get("content"))
-        if role == "assistant":
+        if role == "tool":
+            result(item.get("tool_call_id"), content)
+        elif role == "assistant":
             calls = [function(b) for b in content if b.get("type") == "tool_use"]
             calls.extend(function(c["function"]) for c in (item.get("tool_calls") or []))
             msg = dict(
@@ -211,6 +268,8 @@ def normalized(route, body):
             )
             if calls:
                 msg["tool_calls"] = calls
+                msg["_calls"] = [b.get("id") for b in content if b.get("type") == "tool_use"]
+                msg["_calls"].extend(c.get("id") for c in (item.get("tool_calls") or []))
             msgs.append(msg)
         else:
             pending = []
@@ -219,7 +278,7 @@ def normalized(route, body):
                     if pending:
                         msgs.append(dict(role=role, content=text_blocks(pending, images)))
                         pending = []
-                    msgs.append(dict(role="tool", content=text_blocks(b.get("content"), images)))
+                    result(b.get("tool_use_id"), b.get("content"))
                 else:
                     pending.append(b)
             if pending or not content:
@@ -227,6 +286,7 @@ def normalized(route, body):
                     dict(role=role, content=text_blocks(pending, images if role != "system" else None))
                 )
     check(any(m["role"] == "user" for m in msgs), "Expected at least one user turn")
+    _join_tools(msgs, images)
     return standard_messages(msgs), tools_for(body, route), images
 
 
