@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from ..cache import attention_format, common, state_position
 from ..config import MIB
-from ..resident import Prompt, shrink
+from ..resident import Prompt, grow_text, shrink
 from .lookup import enabled
 
 
@@ -85,9 +85,17 @@ class Text:
         update(**stats)
         mx.random.seed(turn.seed)
         generated = []
+        max_positions = len(ids) + turn.cap
+        reserved = 0
 
         def progress(done, total):
+            nonlocal reserved
             update(phase="prefill", prefill_done=done)
+            # Native append normally grows every 256 positions, and every
+            # layer can hold the old and new rows at once. Reserve a known
+            # long input once we know the actual KV geometry and dtype.
+            if not reserved and (used or done) and len(ids) >= 2048:
+                reserved = grow_text(self.state, min(max_positions, len(ids) + 256))
             if self.disk and (not used or self.disk.interval) and done == total - 1:
                 # A changed message often replaces the template's trailing
                 # assistant opener. Keep that tail out of a durable parent.
@@ -130,6 +138,16 @@ class Text:
                 part = step if use_lookup else (int(step.token), step.text, step.finish_reason)
                 generated.append(part[0])
                 yield part
+                # Leave room for pipelined lookahead and a verified copy.
+                # Never reserve the entire advertised output up front.
+                pos = len(ids) + len(generated)
+                if (
+                    not part[2]
+                    and pos >= 2048
+                    and reserved < max_positions
+                    and pos + max(2, policy.lookup) >= reserved
+                ):
+                    reserved = grow_text(self.state, min(max_positions, pos + 1024))
         finally:
             seq.close()
         mx.synchronize()

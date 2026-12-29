@@ -11,8 +11,10 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from atelier_mlx.backends.lookup_text import _trim, compatible, verify
+from atelier_mlx.cache import attention_format, capacity
 from atelier_mlx.config import Hardware, pressure, require_runtime, resolve
 from atelier_mlx.memory import WorkerGuard
+from atelier_mlx.resident import grow_text, shrink
 from atelier_mlx.telemetry import device_lock
 
 
@@ -141,6 +143,44 @@ def sampled(model):
         )
 
 
+def growth():
+    """Check live rows, including affine scales and biases, over a fork."""
+    import mlx.core as mx
+    from mlx_lm.models.cache import KVCache
+
+    def rows(layer):
+        for tree in (layer.keys, layer.values):
+            for a in tree if isinstance(tree, (list, tuple)) else (tree,):
+                yield a[..., : layer.offset, :]
+
+    for bits in (16, 8, 4):
+        reference, reserved = attention_format([KVCache(), KVCache()], bits)
+        if grow_text([reserved], 1024) != 0:
+            raise RuntimeError("Cannot guess the geometry of an empty cache")
+        for i, length in enumerate((251, 257, 1925, 42, 1025)):
+            if i == 3:
+                for layer in (reference, reserved):
+                    layer.trim(layer.offset - 195)
+                if not shrink([reserved], 300):
+                    raise RuntimeError("Expected a physical rewind")
+            data = [mx.random.normal((1, 2, length, 128), dtype=mx.bfloat16) for _ in range(2)]
+            for layer in (reference, reserved):
+                layer.update_and_fetch(*data)
+            if i in (0, 3):
+                limit = 3031 if not i else 2200
+                amount = grow_text([reserved], limit)
+                if not limit <= amount < limit + 256 or capacity(reserved) != amount:
+                    raise RuntimeError("Bad text reservation")
+                identity = reserved.keys
+                if grow_text([reserved], 8) != amount or reserved.keys is not identity:
+                    raise RuntimeError("Unexpected copy")
+            if reference.offset != reserved.offset or not all(
+                mx.array_equal(a, b).item() for a, b in zip(rows(reference), rows(reserved), strict=True)
+            ):
+                raise RuntimeError("Text KV storage changed after reserve, trim or append")
+        print(f"reserve, append, rewind and branch matched at {bits} bits")
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("model", nargs="?")
@@ -151,6 +191,7 @@ def main():
         import mlx.core as mx
 
         mx.random.seed(4432)
+        growth()
         if args.model:
             from mlx_lm import load
 

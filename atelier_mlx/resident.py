@@ -275,6 +275,23 @@ class Branches:
         )
 
 
+def grow_text(caches, wanted):
+    """Reserve native or packed text KV without one deep copy per chunk.
+
+    The pinned MLX-LM caches expose the layout only after the first chunk.
+    Copy only live positions, materializing one layer before the next. An
+    ordinary update_and_fetch remains legal for a partially reserved batch.
+    """
+    if not caches or caches[0].keys is None:
+        return 0
+    for layer in caches:
+        page = layer.step
+        target = ((wanted + page - 1) // page) * page
+        if target > capacity(layer):
+            layer.keys, layer.values = _copy_kv(layer, layer.offset, target)
+    return min(capacity(layer) for layer in caches)
+
+
 def shrink(caches, wanted, *, force=False):
     """Physically release excess capacity after a large rewind, one layer at
     a time. Slicing alone leaves the old allocation alive. Never touch GDN.
