@@ -49,6 +49,8 @@ class AgentResultsTests(TestCase):
         self.assertEqual(a["lookup4"]["0/rewrite"], [125.77, 177.32, 180.19])
         self.assertLess(max(v["completed"] for v in a["phases4"].values()), 4)
         self.assertEqual(a["phases4"]["feedback"]["refused"], 1)
+        self.assertEqual(a["edits"]["qwen27"]["prepend"], [75.604, 3.943, 14, 89975])
+        self.assertEqual(a["edits"]["qwen4"]["replace"][-2:], [45001, 84153])
 
     def test_invalid_counters_rejected(self):
         with tempfile.TemporaryDirectory() as d:

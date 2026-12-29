@@ -59,3 +59,17 @@ Run `python -m scripts.measure_roots qwen27 --tokenize-only` for the real tokeni
 In this fixture a fresh handoff preserves 766 positions. A rewritten log preserves 841, and the prefill retry can restore 2,763. At each precision, the check compares five restored states against cold recomputation with identical partitions, including the last hidden vector. Native KV passed 45 tensor comparisons and packed 8/4-bit each passed 65. Peak MLX allocations for this check were 2,190, 2,093 and 2,081 MiB. Packing keeps all GDN arrays at their original precision. A packed cache need not reproduce native outputs. The dedicated temporary directory is removed on exit.
 
 On a machine with room for the full target, `python -m scripts.measure_roots qwen27` compares the old one-anchor policy to the dual policy. It checks both log cuts and handoffs, exact retry, policy changes and scope isolation. It stops on an output mismatch. For the RAM bound and SSD trade-off see [the memory guide](../docs/agent-memory.md).
+
+## Edits inside one file
+
+CPU only. We put a 3,000-row synthetic code manifest in a single message. The control caches at message boundaries. The new path checks the exact tokenizer configuration, splits large messages at isolated newlines, caches lexical blocks and indexes intact messages. Six interleaved repetitions per input. Elapsed is the median for rendering, tokenization and commit in milliseconds. All token IDs matched the original full-template path, including 128 randomized boundary tests per tokenizer. The fixtures exceed typical serving windows and were never submitted to a model.
+
+| 27B tokenizer | Message ms | Indexed ms | Common prefix | Lexical positions reused |
+| --- | ---: | ---: | ---: | ---: |
+| Unchanged | 0.757 | 0.756 | 92,980 | 92,980 |
+| Insert near top | 75.604 | 3.943 | 14 | 89,975 |
+| Replace middle row | 82.190 | 6.919 | 46,503 | 86,965 |
+| Drop 25 rows | 84.381 | 15.763 | 46,487 | 75,527 |
+| Move two halves | 87.345 | 19.241 | 15 | 72,701 |
+
+An unchanged suffix can save tokenization, even when causal model state cannot be reused. The first implementation rescanned identical messages and added ~0.56 ms on the 27B retry. The final version keeps an ordered list of block hashes so an unchanged file skips that scan. System load varied across trials. Compare only paired measurements. [All 4B and 27B rows](agent/files.csv) · run `python -m scripts.measure_file_edits qwen4 qwen27 --rows 3000 --repeats 6 --fuzz 128` for the indexed comparison.

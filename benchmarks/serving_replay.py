@@ -172,6 +172,28 @@ def phases(root):
     return result
 
 
+def file_edits(root):
+    trials = table("files", "version model case", root)
+    require(len(trials) == 28, "Missing file edit measurements")
+    results = {}
+    for model in ("qwen4", "qwen27"):
+        summary = results[model] = {}
+        for case in ("retry", "prepend", "replace", "insert", "delete", "append", "move"):
+            row = trials["indexed", model, case]
+            original = trials["blocks", model, case]
+            for r in (row, original):
+                require(r["same"] and r["repeats"] == 6, "Tokenizer mismatch")
+                require(0 <= r["message_hits"] <= r["line_hits"] <= r["input"], "Invalid CPU reuse")
+                require(0 <= r["unchanged"] <= r["input"], "Invalid causal prefix")
+                require(r["line_ms"] > 0 and r["message_ms"] > 0, "Invalid edit timing")
+            require(
+                all(row[k] == original[k] for k in ("input", "unchanged", "line_hits", "message_hits")),
+                "Unmatched file workload",
+            )
+            summary[case] = [row["message_ms"], row["line_ms"], row["unchanged"], row["line_hits"]]
+    return results
+
+
 def analyze(root=EVIDENCE):
     return dict(
         windows=cost_windows(root),
@@ -180,6 +202,7 @@ def analyze(root=EVIDENCE):
         lookup4=lookup("4", root),
         ops4=operations("4", root),
         phases4=phases(root),
+        edits=file_edits(root),
     )
 
 

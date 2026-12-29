@@ -93,9 +93,9 @@ def benchmark(name, repeats):
                     out = qwen_tokens(tok, case, tools, "off", encoding=enc)
                     if cached:
                         # Keep the same previous turn for every timed comparison.
-                        old = bank.spans
+                        old = bank.spans, bank.files
                         enc.commit(out, stats)
-                        bank.spans = old
+                        bank.spans, bank.files = old
                     times[cached].append((time.perf_counter() - t) * 1000)
                     if out != ref:
                         raise RuntimeError("Full and incremental IDs disagree")
