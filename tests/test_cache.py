@@ -138,6 +138,23 @@ class BoundaryTests(TestCase):
         self.assertEqual(self.bank.close([1]), [])
         self.assertIsNone(self.bank.state)
 
+    def test_stop_mid_block_releases_unreachable_recurrence_and_rewinds_attention(self):
+        state = self.bank.begin(self.owner, self.ids, [], blank).cache
+        for n in (4, 8, 13):
+            advance(state, n)
+            self.bank.progress(n, len(self.ids))
+        advance(state, len(self.ids) + 3)
+        before = self.bank.bytes()
+        self.assertEqual(self.bank.close([99], lookahead=2), [4, 8, 13])
+        self.assertEqual(self.bank.bytes(), before - 3)
+        self.assertEqual(self.bank.ids, self.ids[:13])
+        self.assertEqual(state_position(state), 13)
+        self.assertEqual(state[1].cache[0].position, 13)
+        self.assertIs(state[1].cache[0], self.bank.marks[13][0][1][0])
+        replay = self.bank.begin(self.owner, self.ids, [], blank)
+        self.assertEqual(replay.n, 13)
+        self.assertEqual(replay.cache[1].cache[1].position, 13)
+
     def test_chunked_common_boundary(self):
         seq = list(range(9100))
         for cut in (0, 1, 1023, 1024, 1025, 4500, 9099, 9100):

@@ -16,6 +16,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from atelier_mlx.backends.vision import Vision
+from atelier_mlx.cache import state_position
 from atelier_mlx.config import Policy, pressure
 from atelier_mlx.resident import Branches
 from atelier_mlx.snapshots import Page, Snapshots, files, pack, prefix_key
@@ -148,6 +149,27 @@ def exercise(path):
         fresh, _ = window(seq[:-5] + [6] * 5, width)
         assert edit == fresh
     print("single, MTP 2, MTP 3: exact replays and suffix edits match cold tokens")
+    for bits in (16, 8, 4):
+        backend.reset()
+        finish = backend.bank.close
+
+        def mid_round_stop(tokens, *, lookahead, finish=finish):
+            # Simulate a stop inside a committed target block using actual
+            # recurrent tensors. Hide exactly one already-evaluated position.
+            bank = backend.bank
+            visible = state_position(bank.state) - len(seq) - 1
+            assert 0 < visible < len(tokens)
+            size = bank.bytes()
+            marks = finish(tokens[:visible], lookahead=lookahead)
+            assert state_position(bank.state) == len(bank.ids) == max(marks)
+            assert bank.bytes() < size
+            return marks
+
+        with patch.object(backend.bank, "close", mid_round_stop):
+            expected, _ = window(seq, 3, bits=bits)
+        replayed, row = window(seq, 3, bits=bits)
+        assert expected == replayed and row["reused"] == len(seq) - 1
+    print("post-stop state released and exact retry preserved at all three precisions")
     for length, step in ((76, 32), (128, 128), (129, 512), (254, 64), (255, 128), (256, 128), (257, 32)):
         backend.reset()
         sample = seq[:length]

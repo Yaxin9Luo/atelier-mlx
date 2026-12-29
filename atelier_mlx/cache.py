@@ -201,6 +201,28 @@ class Checkpoints:
             # Speculation can leave an unseen suffix past EOS, never index it.
             self.clear()
             return []
+        else:
+            # The speculative round committed beyond the first stop token.
+            # Its live GDN state has no matching visible prefix. Release the
+            # otherwise stranded extra copy, keeping the newest complete
+            # checkpoint and its exact attention boundary for the next turn.
+            pos = max(self.marks)
+            if pos > end:
+                self.clear()
+                raise ValueError("Checkpoint beyond visible output")
+            linear = (c for c in self.state if not hasattr(c, "offset"))
+            for c, (kind, buf, pad, lengths) in zip(linear, self.marks[pos], strict=True):
+                if type(c) is not kind or pad is not None or lengths is not None:
+                    self.clear()
+                    raise ValueError("Invalid checkpoint after speculative stop")
+                c.cache = list(buf)
+                c.left_padding = c.lengths = None
+            for c in self.state:
+                if hasattr(c, "offset"):
+                    c.offset = pos
+            self.images = [pair for pair in self.images if pair[0] < pos]
+            if self.pin and self.pin[0] > pos:
+                self.pin = None
         self.ids = (self.ids + list(generated))[:pos]
         return sorted(self.marks)
 
