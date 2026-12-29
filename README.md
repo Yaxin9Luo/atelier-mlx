@@ -50,6 +50,8 @@ python3 -m benchmarks.replay27 --open
 
 Switch among all five measured 27B runs in this file. Select **上下文** to locate each handoff. The original 4B replay uses `python3 -m benchmarks.replay --open`. If the system Python is older, [uv](https://docs.astral.sh/uv/) can select or install a compatible interpreter with `uv run --no-project --python 3.12 -m benchmarks.replay27 --open`.
 
+To inspect [native Claude Code](benchmarks/serving.md#when-native-compaction-loses-the-task), run `python3 -m benchmarks.replay_native --open`. Switch between the two 27B runs and click a request to see the time spent on summaries, Read and Edit calls, and whether the ticket was present. The offline report covers 132 requests across 12 runs.
+
 **Run your own model** in a native arm64 terminal on an Apple silicon Mac with uv or CPython 3.12. The installer creates `.venv`. The explicit `fetch` downloads about 2.3 GB. If you already have the [text checkpoint](https://huggingface.co/mlx-community/Qwen3-4B-Instruct-2507-4bit), replace `fetch` with `./atelier link qwen4 /path/to/model`.
 
 ```sh

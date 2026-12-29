@@ -97,6 +97,8 @@ To exercise the line check run `.venv/bin/python -m scripts.check_native_repair 
 
 ### When native compaction loses the task
 
+Run `python3 -m benchmarks.replay_native --open` from the checkout for an offline replay. The two 27B runs contain 14 requests, the ten 4B runs 118. Click a point to inspect a request. Vertical markers show a client summary or a new session. The chart uses engine time. The run note uses wall time including the client. The 4B records give total time and time to first token, so their decode interval is the difference. They lack per-request cache sizes. Summary detection uses the wording of the test client's request after a tool result. Ticket flags indicate literal presence. Neither signal is inferred for live traffic.
+
 We gave local **4B** the [four-file release](agent27.md#native-claude-code) through Claude Code with Read and Edit only. A separate test process checked the comparison operators and ticket. Each row is one fresh, sandboxed session on the same Mac. The enforced context includes a 1,536-token reply cap. The client hint uses a 100,000-position reference. It does not change the server limit.
 
 | Window | Client hint | Summaries | Summary seconds | New input | Files passed | Exact ticket | Total seconds |
@@ -120,10 +122,11 @@ We checked the edited directory using only the fixture's public tests to decide 
 | Reopen the rules and failed files from a checkpoint | 12 | 4,960 | 2 → 3 | 19.218 |
 | Also show the public assertions | 12 | 5,007 | 2 → 3 | 21.994 |
 | Attach the `handoff brief` note to the task | 12 | 4,982 | 2 → 3 | 43.850 |
+| Same note, request a minimal literal edit | 12 | 5,027 | 2 → 3 | 54.660 |
 
-Shipping and quota passed initially. All three targeted requests repaired renewal while booking still failed. In the last run the first booking edit changed the comparison but failed the final check. The next edit violated the permitted syntax structure. The same local formatter as `handoff brief` supplied the note from a live manifest. The benchmark also supplied its own task constraints and filenames, with no generated summary. The CLI's on-disk verification has separate tests.
+Shipping and quota passed initially. All four targeted requests repaired renewal while booking still failed. In the brief run the first booking edit changed the comparison but failed the final check. The next edit violated the permitted syntax structure. Asking for the smallest complete expression preserved the permitted structure but did not fix the comparison. It produced 2,308 output tokens across both clients, up from 1,066, and failed the ticket-only format. The same local formatter as `handoff brief` supplied the note from a live manifest. The benchmark also supplied its own task constraints and filenames, with no generated summary. The CLI's on-disk verification has separate tests.
 
-Returning the ticket alone did not imply completion. These are separate development runs with different temporary directories and background load. The first pass reached the same file outcomes. Its exact tokens could differ. In the last run even the initial client took 23.84 seconds. Fewer processed tokens need not mean a faster run under contention. None of these runs measures 27B performance.
+Returning the ticket alone did not imply completion. These are separate development runs with different temporary directories and background load. The first pass reached the same file outcomes. Its exact tokens could differ. In the brief run even the initial client took 23.84 seconds. Fewer processed tokens need not mean a faster run under contention. None of these runs measures 27B performance.
 
 The [session counters](agent/native4.csv) encode passed files in a bit mask with shipping = 1, booking = 2, quota = 4 and renewal = 8. The [request counters](agent/native4_turns.csv) include input, actual reuse and summary costs. The replay checks their arithmetic.
 

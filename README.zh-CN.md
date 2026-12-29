@@ -50,6 +50,8 @@ python3 -m benchmarks.replay27 --open
 
 点「上下文」查看每次交接后的复用和重算。4B 实测可用 `python3 -m benchmarks.replay --open` 打开。系统自带的 Python 版本较旧时，可以用 [uv](https://docs.astral.sh/uv/) 选择或安装合适的解释器，运行 `uv run --no-project --python 3.12 -m benchmarks.replay27 --open`。
 
+想看原生 Claude Code 在哪里花了时间，可以运行 `python3 -m benchmarks.replay_native --open`。[四文件任务回放](docs/verification.md#native-replay)提供 12 次实验、132 条请求。切换「27B 常规」和「27B 提前摘要」，再点曲线上的请求，查看摘要耗时、Read 和 Edit 次数以及工单号是否还留在输入里。
+
 **在自己的 Mac 上推理**，请使用 Apple 芯片的 Mac、原生 arm64 终端和 uv 或 CPython 3.12。安装脚本在仓库下创建 `.venv`。`fetch` 显式下载约 2.3 GB。已有[文本权重](https://huggingface.co/mlx-community/Qwen3-4B-Instruct-2507-4bit)时，将下载命令换成 `./atelier link qwen4 /path/to/model`。
 
 ```sh

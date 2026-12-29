@@ -59,10 +59,12 @@
     cancelled: "已取消",
     error: "失败",
   };
+  const phaseLabel = r => r.phase === "done" && r.output_limit ? "输出达上限" : stages[r.phase] || "—";
   const levels = { 1: "正常", 2: "警告", 4: "高压" };
   const axes = {
     decode_tps: ["解码速度", "tok/s", 1],
     ttft_s: ["首 token 等待", "s", 2],
+    seconds: ["引擎耗时", "s", 2],
     reuse: ["复用率", "%", 1],
     new_input: ["新算输入", "token", 0],
     peak_mib: ["峰值内存", "GiB", 2],
@@ -104,7 +106,7 @@
     const sec = sum(rows, "decode_s"),
       rate = sec ? (count - rows.length) / sec : null;
     const memory = rows.length ? Math.max(...rows.map((x) => x.peak_mib || 0)) / 1024 : null;
-    const ok = rows.length;
+    const ok = rows.length, capped = sum(rows, "output_limit");
     const queued = hasWait(rows);
     html(
       "summary",
@@ -114,7 +116,8 @@
           queued ? "首字中位 · 含排队" : "首字中位 · 引擎",
           number(median(rows.map((x) => firstToken(x, queued))), 2),
           "s",
-          number(ok) + " 次请求成功 · " + number(data.rows.length - ok) + " 次未完成",
+          number(ok) + " 次正常返回" + (capped ? " · " + number(capped) + " 次达上限" : "") +
+            (data.rows.length !== ok ? " · " + number(data.rows.length - ok) + " 次未完成" : ""),
         ) +
         stat(
           "cache",
@@ -186,6 +189,7 @@
     open: "主任务", isolated: "其他项目", return: "回到原项目", side: "临时任务",
     resume: "恢复主任务", retry: "重试", shrink: "缩短输入",
     stage1: "阶段一", stage2: "阶段二", stage3: "阶段三", stage4: "阶段四",
+    read: "读取文件", edit: "编辑文件", reply: "回复", summary: "客户端摘要",
   };
   function comparison() {
     const items = data.info.benchmark;
@@ -335,6 +339,8 @@
       const notes = [];
       if (data.info.study && scenarios[q.scenario]) notes.push(scenarios[q.scenario]);
       if (q.handoff) notes.push("交接后");
+      if (q.restart) notes.push("新会话");
+      if (data.info.study?.native) notes.push(q.has_ticket ? "输入有工单号" : "输入无工单号");
       if (q.context_full) notes.push("超窗");
       else if (q.memory_refused) notes.push("内存余量不足");
       else if (q.status >= 400) notes.push("未完成");
@@ -454,8 +460,8 @@
     const rows = runningRows();
     const r = rows.find((r) => r.id === selected) || rows.at(-1);
     if (!r) selected = null;
-    $("phase").textContent = r ? stages[r.phase] || "—" : "等待中";
-    $("phase").className = "tag" + (r && r.status >= 400 ? " warn" : "");
+    $("phase").textContent = r ? phaseLabel(r) : "等待中";
+    $("phase").className = "tag" + (r && (r.status >= 400 || r.output_limit) ? " warn" : "");
     $("currentTitle").textContent = r
       ? (selected ? "查看" : data.current ? "当前" : "最近") + "请求 " + label(r.id)
       : "请求明细";
@@ -471,10 +477,16 @@
         : fmt(r.decode_tps, " tok/s", 1);
     const stats = [
       ...(data.info.study && scenarios[r.scenario] ? [["实验步骤", scenarios[r.scenario] + (r.handoff ? " · 交接后" : "")]] : []),
+      ...(data.info.study?.native ? [
+        ["客户端", r.restart ? "Claude Code · 新会话" : "Claude Code"],
+        ["工单号 · 输入 / 输出", (r.has_ticket ? "有" : "无") + " / " + (r.output_ticket ? "有" : "无")],
+        ["调用 · Read / Edit", number(r.read_calls) + " / " + number(r.edit_calls)],
+      ] : []),
       ["输入 · 复用", number(r.input) + " · " + percent(pct(r)).replace("&lt;", "<")],
       ["复用 · 需计算", number(r.reused) + " · " + number(r.input - r.reused) + " token"],
       ["输出 · " + (r.phase === "prefill" ? "预填充进度" : "解码"), number(r.output) + " · " + speed],
-      ["缓存 · 分块", (nameOf[r.cache] || "—") + " · " + number(r.step)],
+      data.info.study?.native ? ["缓存合计 · 预填充分块", MiB(r.cache_mib) + " · " + number(r.step)] :
+        ["缓存 · 分块", (nameOf[r.cache] || "—") + " · " + number(r.step)],
       [
         "验证块 · 草稿采纳",
         decodeName(r.block) +
@@ -494,7 +506,7 @@
       );
     if (selected) {
       if (Number.isFinite(r.headroom)) stats.push(["输出预算 · 空余位置", number(r.requested_output) + " · " + number(r.headroom)]);
-      if (Number.isFinite(r.cache_mib)) stats.push(["注意力 KV · 循环状态", fmt(r.kv_mib, " MiB", 1) + " · " + fmt(r.recurrent_mib, " MiB", 1)]);
+      if (Number.isFinite(r.kv_mib) || Number.isFinite(r.recurrent_mib)) stats.push(["注意力 KV · 循环状态", MiB(r.kv_mib) + " · " + MiB(r.recurrent_mib)]);
       if (r.tool_anchor) stats.push(["工具快照目标", number(r.tool_anchor)]);
       if (r.trim_anchor) stats.push(["旧摘录快照目标", number(r.trim_anchor)]);
       if (r.disk_trim_saved) stats.push(["SSD 旧摘录前缀写入", number(r.disk_trim_saved)]);
@@ -586,7 +598,7 @@
       const kind = scenarios[r.scenario] || (r.images ? "图文" : r.calls || r.tool_results ? "工具" : "文本");
       s += `<tr data-id="${Number(r.id)}" class="${r.id === selected ? "view" : ""}"><td><button>${label(Number(r.id))}</button><time>${local(r.at)}</time></td>
    <td>${kind}</td><td>${number(r.input)}</td><td>${percent(pct(r))}</td><td>${fmt(r.ttft_s)}</td><td>${number(r.output)}</td><td>${number(r.decode_tps, 1)}</td><td>${fmt(r.seconds)}</td>
-   <td class="status ${r.status >= 400 ? "bad" : ""}"><i class="dot"></i>${stages[r.phase] || "—"}</td></tr>`;
+   <td class="status ${r.status >= 400 || r.output_limit ? "bad" : ""}"><i class="dot"></i>${phaseLabel(r)}</td></tr>`;
     }
     html(id, s + "</tbody></table></div>");
   }
@@ -685,10 +697,15 @@
       }
       out += `<path data-series="${fresh ? "input" : "engine"}" d="${path}" fill="none" stroke="var(--mid)" stroke-width="1.5" stroke-dasharray="4 4"/>`;
     }
-    if (fresh) {
+    const markers = data.info.study?.native;
+    if (markers && all.some(r => r.restart || r.scenario === "summary")) {
+      $("chartNote").textContent = (fresh ? "虚线为总输入 · " : "") + "竖线为摘要或新会话";
+    }
+    if (fresh || markers) {
       for (const pt of mapped) {
-        if (!Number.isFinite(pt.v) || !(pt.r.handoff || pt.r.compacted)) continue;
-        const name = pt.r.handoff ? "交接" : "摘录";
+        const name = markers ? (pt.r.restart ? "新会话" : pt.r.scenario === "summary" ? "摘要" : "") :
+          (pt.r.handoff ? "交接" : pt.r.compacted ? "摘录" : "");
+        if (!Number.isFinite(pt.v) || !name) continue;
         out += `<path data-change="${name}" d="M${pt.x},${top} V${bottom}" stroke="var(--mid)" opacity=".5" stroke-dasharray="2 3"/>`;
       }
     }
@@ -704,6 +721,7 @@
           tip.innerHTML = label(Number(pt.r.id)) + (when ? " · " + when : "");
           if (fresh && pt.r.compacted) tip.innerHTML += " · 摘录";
           if (fresh && pt.r.handoff) tip.innerHTML += " · 交接";
+          if (markers) tip.innerHTML += (pt.r.restart ? " · 新会话" : "") + " · " + safe(scenarios[pt.r.scenario]);
           tip.innerHTML += `<br><b>${fmt(pt.v, " " + unit, d)}</b>`;
           if (queued) tip.innerHTML += ` · 引擎 ${fmt(pt.r.ttft_s)}`;
           if (fresh) tip.innerHTML += `<br>总输入 ${number(pt.r.input)}`;
@@ -916,6 +934,7 @@
   if (snap && data.info.study && Array.isArray(data.alternatives)) {
     const trials = [data, ...data.alternatives];
     const runs = $("runs");
+    runs.classList.toggle("native", Boolean(data.info.study.native));
     $("study").hidden = false;
     function switchRun(i) {
       data = trials[i];

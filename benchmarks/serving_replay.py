@@ -687,7 +687,7 @@ def native_projects(root):
     runs = table("native4", "arm", root)
     steps = groups(table("native4_turns", "arm request", root))
     short = {"hint3": 3, "hint4": 4, "hint5": 5, "hint5ex": 5}
-    restarts = {"retry", "handoff", "examples", "brief"}
+    restarts = {"retry", "handoff", "examples", "brief", "minimal"}
     require(set(steps) == set(short) | restarts | {"wide"}, "Missing local client arm")
     require({k[0] for k in runs} == set(steps), "Session mix")
     result = {}

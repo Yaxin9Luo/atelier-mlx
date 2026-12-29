@@ -11,6 +11,7 @@ from atelier_mlx.bench import summarize
 from atelier_mlx.capacity import layouts_for
 from atelier_mlx.report import demo, export
 from benchmarks.replay27 import snapshot as agent_runs
+from benchmarks.replay_native import snapshot as native_runs
 
 
 def run():
@@ -136,6 +137,7 @@ def run():
         )
         noisy = export(fixture, Path(temp) / "noisy.html")
         measured = export(agent_runs(), Path(temp) / "measured.html")
+        native = export(native_runs(), Path(temp) / "native.html")
         browser = api.chromium.launch(executable_path=os.environ.get("ATELIER_BROWSER"))
         files = Path(".local")
         files.mkdir(exist_ok=True)
@@ -339,6 +341,43 @@ def run():
             page.locator("#runs button").nth(4).click()
             assert "13.973 秒" in page.locator("#finding").inner_text()
             assert "回到原项目" in page.locator("#detail").inner_text()
+            fits()
+            page.goto(native.as_uri())
+            buttons = page.locator("#runs button")
+            assert buttons.count() == 12
+            assert "109.13" in page.locator("#finding").inner_text()
+            assert "引擎耗时" in page.locator("#scale").inner_text()
+            assert "最近 7 次请求" in page.locator("#chartNote").inner_text()
+            fits()
+            buttons.nth(1).click()
+            assert "131.59" in page.locator("#finding").inner_text()
+            assert "竖线" in page.locator("#chartNote").inner_text()
+            assert page.locator('#chart [data-change="摘要"]').count() == 2
+            assert "输出达上限" in page.locator("#phase").inner_text()
+            assert "1 次达上限" in page.locator("#summary").inner_text()
+            assert "缓存合计" in page.locator("#detail").inner_text()
+            assert "客户端摘要" in page.locator("#detail").inner_text()
+            assert "工单号" in page.locator("#detail").inner_text()
+            fits()
+            page.screenshot(path=files / f"native-{w}.png")
+            buttons.nth(3).click()
+            assert page.locator('#chart [data-change="摘要"]').count() == 3
+            assert "未返回工单号" in page.locator("#finding").inner_text()
+            page.locator("[data-screen=memory]").click()
+            assert page.locator(".mem-flow").filter(has_text="输入无工单号").count() == 5
+            assert "NaN" not in page.locator("body").inner_text()
+            fits()
+            buttons.nth(10).click()
+            assert page.locator(".mem-flow").filter(has_text="新会话").count() == 1
+            page.locator("[data-screen=overview]").click()
+            assert "2/4 → 3/4" in page.locator("#finding").inner_text()
+            assert "新会话" in page.locator("#detail").inner_text()
+            assert page.locator('#chart [data-change="新会话"]').count() == 1
+            page.locator('[data-metric="new_input"]').click()
+            assert "新算输入" in page.locator("#scale").inner_text()
+            page.locator('[data-metric="seconds"]').click()
+            assert "引擎耗时" in page.locator("#scale").inner_text()
+            assert "undefined" not in page.locator("body").inner_text()
             fits()
             assert not problems, problems
             page.close()

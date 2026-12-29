@@ -11,6 +11,30 @@ from scripts.measure_tools import verify_pair
 
 
 class AgentResultsTests(TestCase):
+    def test_native_dashboard_separates_client_events_and_avoids_logging_source(self):
+        from atelier_mlx.report import standalone
+        from benchmarks.replay_native import snapshot
+
+        data = snapshot()
+        runs = [data, *data["alternatives"]]
+        self.assertEqual(len(runs), 12)
+        self.assertEqual(sum(r["total"] for r in runs), 132)
+        self.assertEqual(sum(r["total"] for r in runs[:2]), 14)
+        self.assertEqual([r["info"]["id"] for r in runs[:2]], ["native-normal", "native-stress"])
+        self.assertFalse(any(r["scenario"] == "summary" for r in runs[0]["rows"]))
+        self.assertEqual({r["info"]["policy"]["output"] for r in runs}, {1536})
+        summary = [r for r in runs[1]["rows"] if r["scenario"] == "summary"]
+        self.assertEqual([r["id"] for r in summary], [3, 5])
+        self.assertEqual(sum(r["output_limit"] for r in summary), 1)
+        self.assertTrue(all(not r["has_ticket"] for r in runs[3]["rows"][7:]))
+        self.assertEqual([r["id"] for r in runs[10]["rows"] if r["restart"]], [10])
+        self.assertTrue(all("cache_mib" not in r for r in runs[10]["rows"]))
+        self.assertTrue(all(r["seconds"] > 0 for t in runs for r in t["rows"]))
+        html = standalone(data)
+        self.assertNotIn("CORMORANT-417", html)
+        self.assertNotIn("shipping.py", html)
+        self.assertNotIn("/Users/", html)
+
     def test_native_summary_timing_and_fresh_followups_are_charged_to_the_release(self):
         data = serving()["native4"]
         for pct, count, strict in [(3, 3, 0), (4, 1, 1), (5, 0, 1)]:
@@ -22,6 +46,7 @@ class AgentResultsTests(TestCase):
         self.assertEqual(data["handoff"]["after"], 3)
         self.assertEqual(data["examples"]["after"], 3)
         self.assertEqual((data["brief"]["after"], data["brief"]["extra_positions"]), (3, 1585))
+        self.assertEqual((data["minimal"]["after"], data["minimal"]["ticket"]), (3, 0))
         self.assertGreater(data["retry"]["extra_positions"], data["handoff"]["extra_positions"])
 
     def test_inline_test_report_is_not_counted_as_a_tool_read_or_a_pass(self):

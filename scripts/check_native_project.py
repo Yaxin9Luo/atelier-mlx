@@ -105,7 +105,7 @@ def followup(project, headers, mode, original):
         return None
     if mode == "retry":
         return original
-    if mode not in {"handoff", "examples", "brief"}:
+    if mode not in {"handoff", "examples", "brief", "minimal"}:
         raise ValueError("Unknown follow-up mode")
     memory = Handoff(
         "release",
@@ -124,11 +124,16 @@ def followup(project, headers, mode, original):
         for name in failed:
             examples = project.targets[name].tests.splitlines()
             focus += "\n" + name + "\n" + "\n".join(s for s in examples if s.startswith("assert "))
-    focus += (
-        "\nRead each failing file in order and use Edit to correct it before moving to the next. "
-        "Do not edit passing files. After all fixes return only the ticket ID."
-    )
-    if mode == "brief":
+    focus += "\nRead each failing file in order and use Edit to correct it before moving to the next. "
+    if mode == "minimal":
+        focus += (
+            "For each failure, use the exact text of the smallest complete expression from Read as old_string. "
+            "Copy it to new_string and change only comparison operators. Preserve every identifier, operand, "
+            "validation check, operator joining conditions and whitespace. "
+            "Check each comparison in that expression against the contract before committing the edit. "
+        )
+    focus += "Do not edit passing files. After all fixes return only the ticket ID."
+    if mode in {"brief", "minimal"}:
         return memory.contract + "\n\n" + continuation(memory, "release.txt", failed) + "\n\n" + focus
     return memory.begin(focus, single_request=True, inspect=["release.txt", *failed])[0]["content"]
 
@@ -318,7 +323,7 @@ def main():
     p.add_argument("--compact-tools", action="store_true")
     p.add_argument(
         "--on-failure",
-        choices=("stop", "retry", "handoff", "examples", "brief"),
+        choices=("stop", "retry", "handoff", "examples", "brief", "minimal"),
         default="stop",
         help="Allow one fresh client request after a public test failure",
     )

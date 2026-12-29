@@ -292,6 +292,7 @@ select {
   #runs { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); }
   #runs button { grid-column: span 2; padding: 6px 8px; font-size: 12px; }
   #runs button:nth-child(n+4) { grid-column: span 3; }
+  #runs.native button { grid-column: span 3; }
   #finding { font-size: 13px; }
 }
 article,

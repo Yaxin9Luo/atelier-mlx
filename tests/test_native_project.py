@@ -23,7 +23,7 @@ class NativeProjectTests(unittest.TestCase):
         s.write_text(s.read_text().replace("> 5000", ">= 5000"))
         self.assertTrue(check(self.project, self.headers)["shipping.py"])
         with patch.object(self.project, "test", wraps=self.project.test) as test:
-            for mode in ("retry", "handoff", "examples", "brief"):
+            for mode in ("retry", "handoff", "examples", "brief", "minimal"):
                 msg = followup(self.project, self.headers, mode, "literal control")
                 if mode == "retry":
                     self.assertEqual(msg, "literal control")
@@ -35,8 +35,9 @@ class NativeProjectTests(unittest.TestCase):
                 self.assertIn('"booking":"fail"', msg)
                 self.assertIn("booking.py", msg)
                 self.assertEqual("assert not conflicts(" in msg, mode == "examples")
+                self.assertEqual("old_string" in msg, mode == "minimal")
                 self.assertNotIn("for a in range(7)", msg)
-            self.assertEqual(test.call_count, 16)
+            self.assertEqual(test.call_count, 20)
             self.assertTrue(all(c.kwargs["final"] is False for c in test.call_args_list))
 
     def test_no_extra_client_on_success_or_untrusted_tree(self):
