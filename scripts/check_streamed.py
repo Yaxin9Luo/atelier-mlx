@@ -43,6 +43,7 @@ class Trial:
     bits: int = 16
     group: int = 64
     shape: str = "plain"
+    forks: tuple[int, ...] = ()
 
 
 def candidate(q, indent=False):
@@ -139,8 +140,13 @@ def spans(trial):
     # between these controls, so differences here cannot come from stale KV.
     end = prefix if trial.shape == "plain" else max(0, prefix - 127)
     step = 256 if trial.shape == "small" else 512
-    for i in range(0, end, step):
-        yield i, min(i + step, end)
+    pos = 0
+    for limit in (*trial.forks, end):
+        if limit < pos or (trial.forks and limit == pos):
+            raise ValueError("Forks must be strictly inside the prefill, in order")
+        for i in range(pos, limit, step):
+            yield i, min(i + step, limit)
+        pos = limit
     if trial.shape == "fork":
         if prefix - end < 75:
             raise ValueError("Short input for the last-chunk split")
@@ -152,17 +158,23 @@ def spans(trial):
         yield i, i + 1
 
 
-def forward(lm, x, z, trial, check, *, sliced, state=None):
+def forward(lm, x, z, trial, check, *, sliced, state=None, resume=0, checkpoint=None):
     import mlx.core as mx
 
     if state is None:
         state = attention_format(lm.make_cache(), trial.bits, trial.group)
-    offset = state_position(state)
+    offset = state_position(state) - resume
+    if resume and (offset or not 0 < resume < len(trial.prompt)):
+        raise ValueError("Resume offset must match the restored state and leave a query")
     xyz = mx.broadcast_to(
         mx.arange(offset, offset + x.shape[1], dtype=mx.int32)[None, None, :], (3, 1, x.shape[1])
     )
     outputs = []
     for start, end in spans(trial):
+        if end <= resume:
+            continue
+        if start < resume:
+            raise ValueError("Restored prefix must end on a control partition")
         check()
         captured = []
         hidden = lm.model(
@@ -177,13 +189,15 @@ def forward(lm, x, z, trial, check, *, sliced, state=None):
         mx.eval(value, [layer.state for layer in state])
         if state_position(state) != offset + end:
             raise ValueError("Unexpected cache offset in layer diagnostic")
+        if checkpoint:
+            checkpoint(end, state)
         outputs.append(value)
     join = mx.concatenate(outputs, axis=1)
     mx.eval(join)
     return join
 
 
-def walk(lm, trials, check, *, verify=8, report=None, caches=None):
+def walk(lm, trials, check, *, verify=8, report=None, caches=None, audit=None):
     """Consume this private lazy model and release each group on its last use."""
     import mlx.core as mx
 
@@ -197,6 +211,8 @@ def walk(lm, trials, check, *, verify=8, report=None, caches=None):
         raise ValueError("Expected repeating Qwen3.5 groups of three GDN and one attention layer")
     inputs = [mx.array([q.prompt + q.target[:-1]]) for q in trials]
     if caches is not None:
+        if audit:
+            raise ValueError("A layer audit manages its own caches")
         if len(caches) != len(trials) or any(len(c) != depth for c in caches):
             raise ValueError("Mismatched per-trial state")
         if verify and any(state_position(c) != 0 for c in caches):
@@ -211,9 +227,12 @@ def walk(lm, trials, check, *, verify=8, report=None, caches=None):
                 references[q.bits, q.group] = (i, forward(lm, inputs[i], None, q, check, sliced=False))
     for end in range(4, depth + 1, 4):
         lm.model.layers = [remaining.pop() for _ in range(4)]
-        for i, q in enumerate(trials):
-            live = caches[i][end - 4 : end] if caches is not None else None
-            hidden[i] = forward(lm, inputs[i], hidden[i], q, check, sliced=True, state=live)
+        if audit:
+            hidden = audit(lm, end, inputs, hidden, trials, check)
+        else:
+            for i, q in enumerate(trials):
+                live = caches[i][end - 4 : end] if caches is not None else None
+                hidden[i] = forward(lm, inputs[i], hidden[i], q, check, sliced=True, state=live)
         if end == verify:
             for i, ref in references.values():
                 if not mx.array_equal(lm.model.norm(hidden[i]), ref).item():

@@ -10,6 +10,16 @@ from .support import HYBRID, PLAN
 
 
 class PrecisionProbeTests(TestCase):
+    def test_second_log_fork_is_a_real_partition(self):
+        q = Trial("log", [7] * 3260, [2, 3], 13, shape="tail", forks=(1947, 2303))
+        chunks = list(spans(q))
+        self.assertIn((1947, 2303), chunks)
+        self.assertEqual(chunks[-3:], [(3132, 3259), (3259, 3260), (3260, 3261)])
+        self.assertEqual([i for a, b in chunks for i in range(a, b)], list(range(3261)))
+        for bad in ((0,), (-1,), (512, 512), (2303, 1947), (1947, 3132), (3300,)):
+            with self.assertRaises(ValueError):
+                list(spans(replace(q, forks=bad)))
+
     def test_shape_controls_repartition_only_the_prompt(self):
         baseline = Trial("tiny", [8] * 963, [1, 2, 3], 0)
         for name, shape in (

@@ -11,6 +11,9 @@ from scripts.measure_tools import verify_pair
 
 
 class AgentResultsTests(TestCase):
+    def test_full_hybrid_log_fork_and_rollback_checks(self):
+        self.assertEqual(memory()["fork_layers"], {16: 640, 8: 960, 4: 960})
+
     def test_real_27b_wakes_after_source_excerpts(self):
         self.assertEqual(
             memory()["field_wakes"],

@@ -851,6 +851,28 @@ def paired_forks(root):
     return report
 
 
+def fork_layers(root):
+    rows = table("fork_layers27", "bits", root)
+    require(set(rows) == {(16,), (8,), (4,)}, "Missing fork format")
+    checks = {}
+    for (bits,), r in rows.items():
+        require(r["depth"] == 4 * r["groups"] == 64, "Incomplete layer walk")
+        require(
+            [r[k] for k in ("leaf_input", "append_input", "trim_input")] == [3260, 3465, 3542],
+            "Changed fork inputs",
+        )
+        require([r[k] for k in ("leaf", "append", "trim")] == [3132, 2303, 1947], "Unexpected prefix")
+        require(
+            r["positions"] == sum(r[k] for k in ("leaf_input", "append_input", "trim_input")),
+            "Missing input",
+        )
+        tensors = r["groups"] * (8 if bits == 16 else 12)
+        require(r["tensors"] == 3 * tensors and r["rollback"] == 2 * tensors, "Incomplete tensor checks")
+        require(r["answers"] == 3 and not r["swap_mib"], "Target mismatch or swap")
+        checks[bits] = r["tensors"] + r["rollback"]
+    return checks
+
+
 def field_wakes(root):
     rows = table("field_wakes27", "index", root)
     require(len(rows) == 3, "Incomplete 27B unload cycle")
@@ -908,6 +930,7 @@ def analyze(root=EVIDENCE):
         symbol_answers=symbol_answers(root),
         growth_wakes=growth_wakes(root),
         paired_forks=paired_forks(root),
+        fork_layers=fork_layers(root),
         field_wakes=field_wakes(root),
         trim_answers=trim_answers(root),
     )

@@ -1,0 +1,4 @@
+bits,depth,groups,leaf_input,append_input,trim_input,leaf,append,trim,tensors,rollback,positions,answers,peak_mib,swap_mib
+16,64,16,3260,3465,3542,3132,2303,1947,384,256,10267,3,3336,0
+8,64,16,3260,3465,3542,3132,2303,1947,576,384,10267,3,3208,0
+4,64,16,3260,3465,3542,3132,2303,1947,576,384,10267,3,3197,0

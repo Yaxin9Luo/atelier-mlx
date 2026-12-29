@@ -245,6 +245,24 @@ python -m scripts.check_tool_forks qwen4
 python -m scripts.check_standby qwen4 --start-standby --keep-symbols --trim-excerpts --growth --ssd
 ```
 
+### Does a recovered branch still work after two more edits?
+
+For [three synthetic 27B requests](agent/fork_layers27.csv) of 3,260, 3,465 and 3,542 positions, a retry restored 3,132 positions from a three-part chain. We continued from that live state, rewinding to 2,303 for the next log, then to 1,947 for an older excerpt change. Each rollback was compared with an independent disk read before computing the suffix. We checked every hidden position after each group and every valid attention and recurrent tensor against fresh forwards at the same partitions. Each group had three recurrent layers and one attention layer. The first eight layers also matched an unsliced reference.
+
+| KV | Comparisons at both rewinds | After the three forwards | Matched fixed answers through EOS |
+| --- | ---: | ---: | ---: |
+| Native | 256 | 384 | 3/3 |
+| 8-bit | 384 | 576 | 3/3 |
+| 4-bit | 384 | 576 | 3/3 |
+
+All 2,560 tensor comparisons passed. Packed formats include scale and bias tensors. Each format was checked against its own cold control, with no claim of equality across different precisions. This low-memory diagnostic traverses all 64 decoder layers four at a time. It rebuilds the chain separately for each group and scores one known answer to the same setting query at three history lengths. It measures neither full-service memory nor latency or general coding ability.
+
+```sh
+for bits in 16 8 4; do
+  python -m scripts.check_fork_layers qwen27 --bits "$bits"
+done
+```
+
 ### Releasing weights without losing the endpoint
 
 Six [native-KV 4B sessions](agent/standby4.csv) each made three local generations through an authenticated HTTP endpoint. The test configuration uses a one-second idle timer to force two unloads per session. The last two sessions also start with a CPU-only counter. All 18 replies matched the expected two project names. All 42 counts while idle agreed with generation. At the 12 unloads, the MLX active allocator dropped by 2,411.78–2,555.78 MiB, ending at zero. This measures MLX buffers, not system RAM or the Python process footprint.
