@@ -24,6 +24,7 @@ def run():
             requested_output=512,
             compacted=1,
             excerpts=2,
+            indexed_excerpts=1,
             saved_tokens=600,
             tool_anchor=180,
             cache_mib=622.5,
@@ -120,6 +121,7 @@ def run():
             page.screenshot(path=files / f"memory-{w}.png")
             page.locator(".mem-flow").first.click()
             assert "工具快照目标" in page.locator("#detail").inner_text()
+            assert "沿用摘录位置" in page.locator("#detail").inner_text()
             page.locator("[data-screen=history]").click()
             for option in ("hot", "compact"):
                 page.locator("#filter").select_option(option)

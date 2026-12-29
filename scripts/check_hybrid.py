@@ -615,9 +615,9 @@ def exercise(path):
     # The layer-stream diagnostic consumes its private module. Validate it
     # against ordinary single-token greedy decoding on an eight-layer fixture.
     if __package__:
-        from .check_streamed import Trial, probe, walk
+        from .check_streamed import Trial, greedy, probe, walk
     else:
-        from check_streamed import Trial, probe, walk
+        from check_streamed import Trial, greedy, probe, walk
 
     from atelier_mlx.cache import attention_format
 
@@ -645,6 +645,15 @@ def exercise(path):
         outputs = walk(lm, trials, lambda: None)
         checked = list(probe(lm, trials, outputs, lambda: None))
         assert len(checked) == 4 and all(x["verified"] for x in checked)
+
+        def reload_tiny():
+            lm.model.layers = original_layers * 2
+            return lm
+
+        # Deliberately remove all target IDs before free generation.
+        bare = [Trial(x.case, x.prompt, [], x.excerpts, x.bits, x.group) for x in trials]
+        generated = greedy(reload_tiny, bare, lambda: None, stops=set(), limit=8)
+        assert generated == [x.target for x in trials]
         print("four streamed paths matched the full greedy decode on the tiny hybrid")
     finally:
         lm.model.layers = original_layers

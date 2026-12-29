@@ -238,7 +238,7 @@
       meter(active + idle, [cache?.kv_mib, cache?.recurrent_mib, idle, visual]) +
       '<div class="mem-key"><span>注意力 KV</span><span>循环状态</span><span>闲置分支</span>' + (visual ? '<span>图像特征</span>' : '') + '</div>' +
       kv([
-        ["注意力精度", plan.kv_bits ? number(plan.kv_bits) + " 位 · 有损 · 每组 " + number(plan.kv_group || 64) + (plan.grouped_kv ? " · 共享读 K" : "") : "模型原生精度"],
+        ["注意力精度", plan.kv_bits && plan.kv_bits < 16 ? number(plan.kv_bits) + " 位 · 有损 · 每组 " + number(plan.kv_group || 64) + (plan.grouped_kv ? " · 共享读 KV" : "") : "模型原生精度"],
         ["注意力 KV · 已分配位置", MiB(cache?.kv_mib) + " · " + number(cache?.kv_capacity)],
         ["循环状态 · 快照数", MiB(cache?.recurrent_mib) + " · " + number(cache?.checkpoints)],
         ...(visual ? [["图像特征及网格", MiB(visual)]] : []),
@@ -265,6 +265,7 @@
       if (q.retained_input) notes.push("中断后保留输入 " + number(q.retained_input));
       if (q.fork_prefix) notes.push("保留主任务");
       if (q.compacted) notes.push("摘录 −" + number(q.saved_tokens));
+      if (q.indexed_excerpts && !q.compacted) notes.push("沿用摘录 " + number(q.indexed_excerpts));
       if (q.cut_deferred) notes.push("暂缓摘录");
       if (q.hot_hit) notes.push("热命中");
       if (q.disk_hits) notes.push("SSD");
@@ -392,11 +393,12 @@
       if (r.idle_trim_mib) stats.push(["分支间腾出空间", fmt(r.idle_trim_mib, " MiB", 1)]);
       if (r.tokenizer_reused) stats.push(["CPU 跳过分词", number(r.tokenizer_reused) + " token"]);
       if (r.tokenizer_local) stats.push(["同次试算复用分词", number(r.tokenizer_local) + " token"]);
-      if (r.grouped_calls) stats.push(["分组读取 K · 各层调用", number(r.grouped_calls)]);
+      if (r.grouped_calls) stats.push(["共享读取 · 各层调用", number(r.grouped_calls)]);
       if (r.stop_trim) stats.push(["停止符后丢弃的草稿位置", number(r.stop_trim)]);
       if (r.park_anchor) stats.push(["切换时可保留边界", number(r.park_anchor) + " token"]);
       if (r.visual_mib) stats.push(["图像特征及网格", fmt(r.visual_mib, " MiB", 2)]);
       if (r.excerpts) stats.push(["摘录条数 · 本次新省", number(r.excerpts) + " · " + number(r.saved_tokens || 0) + " token"]);
+      if (r.indexed_excerpts) stats.push(["沿用摘录位置", number(r.indexed_excerpts) + " 条 · 跳过重新筛选"]);
       if (r.cut_suffix != null) stats.push(["新摘录前后 · 相同开头 / 变化后缀", number(r.cut_prefix) + " / " + number(r.cut_suffix) + " token"]);
       if (r.cut_deferred) stats.push(["本次保留前缀", "窗口仍够用，暂缓摘录"]);
       if (r.context_full) stats.push(["窗口不足", "请先压缩历史或减小输出预算"]);

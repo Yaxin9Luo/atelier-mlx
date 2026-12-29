@@ -1,10 +1,11 @@
-"""Low-memory diagnostic of fixed *candidate* paths through a full Qwen hybrid.
+"""Low-memory diagnostic of short paths through a full Qwen hybrid.
 
 Process all positions of each probe in four-layer groups. The original
 prefill token order, single-token suffix forwards, layer order and hidden
 dtype stay fixed. No weights are edited, no draft model or service runs.
 Only the teacher-forced next-token decisions through the first disagreement
-test the greedy path. Never report task accuracy or serving throughput here.
+test the greedy path. --free-log instead decodes two answers without a
+candidate, reopening weights for each token. Never time this as serving.
 """
 
 from __future__ import annotations
@@ -23,8 +24,10 @@ from atelier_mlx.telemetry import device_lock
 
 if __package__:
     from .measure_precision import edits, retention
+    from .measure_receipts import CASES, render
 else:
     from measure_precision import edits, retention
+    from measure_receipts import CASES, render
 
 
 @dataclass(frozen=True)
@@ -94,6 +97,27 @@ def prepare(spec, hw, cases, formats, indent=False):
     return trials
 
 
+def receipts(spec, hw, batch):
+    """Fixed candidates for two sets of four pairs, using native KV."""
+    from mlx_lm.utils import load_tokenizer
+
+    tok = load_tokenizer(spec.path)
+    small = replace(policy(spec, hw, 4096, 512, block=1), compact_tools=True)
+    full = policy(spec, hw, 16384, 512, block=1)
+    trials = []
+    for case in CASES[batch * 4 : batch * 4 + 4]:
+        target = tok.encode(case.exact, add_special_tokens=False) + [int(tok.eos_token_id)]
+        for arm in ("first", "selected"):
+            turn, row = render(case, spec, small, full, tok, arm)
+            ids = qwen_tokens(tok, turn.messages, turn.tools, turn.mode)
+            if len(ids) != row["input"] or row["cuts"] < 2:
+                raise ValueError("Mismatched tool window")
+            trials.append(Trial(f"{case.name}/{arm}", ids, target, row["excerpts"]))
+    if len(trials) != 8 or sum(len(t.prompt) + len(t.target) for t in trials) > 36000:
+        raise ValueError("Unexpected number of probes or combined positions")
+    return trials
+
+
 def spans(trial):
     prefix = len(trial.prompt) - 1
     for i in range(0, prefix, 512):
@@ -102,11 +126,15 @@ def spans(trial):
         yield i, i + 1
 
 
-def forward(lm, x, z, trial, check, *, sliced):
+def forward(lm, x, z, trial, check, *, sliced, state=None):
     import mlx.core as mx
 
-    state = attention_format(lm.make_cache(), trial.bits, trial.group)
-    xyz = mx.broadcast_to(mx.arange(x.shape[1], dtype=mx.int32)[None, None, :], (3, 1, x.shape[1]))
+    if state is None:
+        state = attention_format(lm.make_cache(), trial.bits, trial.group)
+    offset = state_position(state)
+    xyz = mx.broadcast_to(
+        mx.arange(offset, offset + x.shape[1], dtype=mx.int32)[None, None, :], (3, 1, x.shape[1])
+    )
     outputs = []
     for start, end in spans(trial):
         check()
@@ -121,7 +149,7 @@ def forward(lm, x, z, trial, check, *, sliced):
         )
         value = captured[0] if sliced else hidden
         mx.eval(value, [layer.state for layer in state])
-        if state_position(state) != end:
+        if state_position(state) != offset + end:
             raise ValueError("Unexpected cache offset in layer diagnostic")
         outputs.append(value)
     join = mx.concatenate(outputs, axis=1)
@@ -129,7 +157,7 @@ def forward(lm, x, z, trial, check, *, sliced):
     return join
 
 
-def walk(lm, trials, check, *, verify=8, report=None):
+def walk(lm, trials, check, *, verify=8, report=None, caches=None):
     """Consume this private lazy model and release each group on its last use."""
     import mlx.core as mx
 
@@ -142,6 +170,11 @@ def walk(lm, trials, check, *, verify=8, report=None):
     ):
         raise ValueError("Expected repeating Qwen3.5 groups of three GDN and one attention layer")
     inputs = [mx.array([q.prompt + q.target[:-1]]) for q in trials]
+    if caches is not None:
+        if len(caches) != len(trials) or any(len(c) != depth for c in caches):
+            raise ValueError("Mismatched per-trial state")
+        if verify and any(state_position(c) != 0 for c in caches):
+            raise ValueError("Initial control requires an empty state")
     hidden = [lm.model.embed_tokens(x) for x in inputs]
     mx.eval(hidden)
     references = {}
@@ -153,7 +186,8 @@ def walk(lm, trials, check, *, verify=8, report=None):
     for end in range(4, depth + 1, 4):
         lm.model.layers = [remaining.pop() for _ in range(4)]
         for i, q in enumerate(trials):
-            hidden[i] = forward(lm, inputs[i], hidden[i], q, check, sliced=True)
+            live = caches[i][end - 4 : end] if caches is not None else None
+            hidden[i] = forward(lm, inputs[i], hidden[i], q, check, sliced=True, state=live)
         if end == verify:
             for i, ref in references.values():
                 if not mx.array_equal(lm.model.norm(hidden[i]), ref).item():
@@ -165,6 +199,47 @@ def walk(lm, trials, check, *, verify=8, report=None):
         if report:
             report(end)
     return [lm.model.norm(z[:, len(t.prompt) - 1 :]) for z, t in zip(hidden, trials, strict=True)]
+
+
+def greedy(make, trials, check, *, stops, limit, report=None):
+    """Independent low-memory cross-check. Reload the decoder per step.
+
+    No candidate token reaches the forward pass. Keep all layers' evaluated
+    KV and recurrent buffers. Reopen only immutable weights. I/O deliberately
+    trades throughput for a small live allocation. Only for very short probes.
+    """
+    import mlx.core as mx
+
+    tokens = [[] for _ in trials]
+    caches = {}
+    for step in range(limit):
+        check()
+        active = [i for i, seq in enumerate(tokens) if not seq or seq[-1] not in stops]
+        if not active:
+            break
+        lm = make()
+        items = []
+        for i in active:
+            q = trials[i]
+            if not step:
+                caches[i] = attention_format(lm.make_cache(), q.bits, q.group)
+            elif state_position(caches[i]) != len(q.prompt) + step - 1:
+                raise ValueError("Inconsistent greedy state")
+            # The zero indicates one next-token prediction. walk uses only
+            # target[:-1], so this sends exactly the prompt or one new token.
+            items.append(replace(q, prompt=tokens[i][-1:] if step else q.prompt, target=[0]))
+        outputs = walk(lm, items, check, verify=0 if step else 8, caches=[caches[i] for i in active])
+        project = lm.model.embed_tokens.as_linear if lm.args.tie_word_embeddings else lm.lm_head
+        for i, hidden in zip(active, outputs, strict=True):
+            choice = mx.argmax(project(hidden).astype(mx.float32)).item()
+            tokens[i].append(choice)
+            if choice in stops:
+                del caches[i]
+        del project, lm, outputs, hidden
+        mx.clear_cache()
+        if report:
+            report(step + 1)
+    return tokens
 
 
 def probe(lm, trials, outputs, check):
@@ -196,7 +271,27 @@ def probe(lm, trials, outputs, check):
         )
 
 
-def run(model, cases, formats, indent=False):
+def score_free(trial, tokens, tok):
+    name, arm = trial.case.split("/")
+    expected = next(c.exact for c in CASES if c.name == name)
+    target, status = expected.split("/")
+    ended = bool(tokens) and tokens[-1] == int(tok.eos_token_id)
+    reply = tok.decode(tokens[:-1] if ended else tokens)
+    return dict(
+        case=name,
+        arm=arm,
+        input=len(trial.prompt),
+        output=len(tokens),
+        eos=ended,
+        token_match=tokens == trial.target,
+        exact=ended and reply.strip() == expected,
+        folded=ended and reply.strip().casefold() == expected.casefold(),
+        contains_target=target in reply.upper(),
+        contains_status=status in reply.upper(),
+    )
+
+
+def run(model, cases, formats, indent=False, receipt_batch=None, free_log=None):
     import mlx.core as mx
     from mlx_vlm.utils import load_model
 
@@ -205,7 +300,18 @@ def run(model, cases, formats, indent=False):
     if not spec.vision:
         raise ValueError("Requires the local hybrid checkpoint")
     with device_lock():
-        trials = prepare(spec, hw, cases, formats, indent)
+        if free_log is not None:
+            from mlx_lm.utils import load_tokenizer
+
+            tok = load_tokenizer(spec.path)
+            batch = [c.name for c in CASES].index(free_log) // 4
+            trials = [t for t in receipts(spec, hw, batch) if t.case.startswith(free_log + "/")]
+            if len(trials) != 2:
+                raise ValueError("Expected both log arms")
+        elif receipt_batch is not None:
+            trials = receipts(spec, hw, receipt_batch)
+        else:
+            trials = prepare(spec, hw, cases, formats, indent)
         before = read_vm()
         if not before or before.pressure != 1 or before.reclaimable < 8192:
             raise RuntimeError("Require normal pressure and at least 8 GiB of free + file-backed memory")
@@ -225,12 +331,12 @@ def run(model, cases, formats, indent=False):
             ):
                 raise RuntimeError("Memory guard interrupted layer diagnostic")
 
-        def report(depth):
+        def report(index):
             check()
             print(
                 json.dumps(
                     dict(
-                        layers=depth,
+                        **({"steps": index} if free_log else {"layers": index}),
                         active_mib=mx.get_active_memory() // MIB,
                         peak_mib=mx.get_peak_memory() // MIB,
                         elapsed=round(time.monotonic() - start, 3),
@@ -239,11 +345,22 @@ def run(model, cases, formats, indent=False):
                 flush=True,
             )
 
-        lm = load_model(spec.path, lazy=True).language_model
-        depth = len(lm.layers)
-        outputs = walk(lm, trials, check, report=report)
-        for r in probe(lm, trials, outputs, check):
-            print(json.dumps(dict(r, indent=indent), allow_nan=False), flush=True)
+        def make():
+            nonlocal depth
+            lm = load_model(spec.path, lazy=True).language_model
+            depth = len(lm.layers)
+            return lm
+
+        depth = 0
+        if free_log is not None:
+            tokens = greedy(make, trials, check, stops={int(tok.eos_token_id)}, limit=10, report=report)
+            for trial, seq in zip(trials, tokens, strict=True):
+                print(json.dumps(score_free(trial, seq, tok)), flush=True)
+        else:
+            lm = make()
+            outputs = walk(lm, trials, check, report=report)
+            for r in probe(lm, trials, outputs, check):
+                print(json.dumps(dict(r, indent=indent), allow_nan=False), flush=True)
         check()
         print(
             json.dumps(
@@ -263,18 +380,34 @@ def run(model, cases, formats, indent=False):
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("model")
+    source = p.add_mutually_exclusive_group()
+    source.add_argument(
+        "--receipt-batch", type=int, choices=(0, 1), help="Check one native-KV log cohort"
+    )
+    source.add_argument(
+        "--free-log",
+        choices=[c.name for c in CASES],
+        help="Greedy decode for one log pair, max 10 tokens. Reads the checkpoint once per step.",
+    )
     p.add_argument("--indent", action="store_true", help="Test a replacement including leading spaces")
     p.add_argument(
         "--cases",
         nargs="+",
         choices=[q.case for q in (*retention(), *edits())],
-        default=["retention-1", "edit-1"],
     )
     p.add_argument(
         "--formats",
         nargs="+",
         choices=("16g64", "8g64", "8g32", "4g64", "4g32"),
-        default=("16g64", "8g64", "4g64", "4g32"),
     )
     a = p.parse_args()
-    run(a.model, a.cases, [tuple(map(int, v.split("g"))) for v in a.formats], a.indent)
+    if (a.receipt_batch is not None or a.free_log) and (a.cases or a.formats or a.indent):
+        p.error("Use --receipt-batch or --free-log on its own")
+    run(
+        a.model,
+        a.cases or ["retention-1", "edit-1"],
+        [tuple(map(int, v.split("g"))) for v in a.formats or ("16g64", "8g64", "4g64", "4g32")],
+        a.indent,
+        a.receipt_batch,
+        a.free_log,
+    )

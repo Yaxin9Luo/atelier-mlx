@@ -2,6 +2,57 @@
 
 These development checks use the same [36 GiB M4 Max](agent27.md). Recompute the numbers with `python -m benchmarks.memory_replay` from the repository root. The replay checks counters captured at collection. It cannot reconstruct text, tokens or tensors. The [serving results](serving.md) cover long requests, prompt lookup and switching clients.
 
+## Changing decisions in repeated tool logs
+
+In eight constructed build histories a warning, an obsolete decision or an old test report can precede a final target and suite status. Each history contains eight tool exchanges. The two excerpt policies replay successive requests in a 4,096-token window and make three cuts, shortening six older results. We decode the last question once from a cold cache per arm, without relying on earlier answers. A separate 16,384-token window fits the uncut reference.
+
+| History supplied | Both lines present | 4B exact answers | 4B total input | 27B total input |
+|---|---:|---:|---:|---:|
+| Whole log | 8/8 | 5/8 | 63,454 | 65,451 |
+| First diagnostic line | 0/8 | 0/8 | 26,150 | 28,188 |
+| Last labeled decision and test line | 8/8 | 7/8 | 26,222 | 28,275 |
+
+The last two columns sum eight final prompts. [4B runs](agent/receipts4.csv) score exact answers including case and punctuation. [27B input counts](agent/loglayout27.csv) use its tokenizer. The failed 4B revision in Chinese still contained both correct lines. These cases stress one particular failure. Shortening arbitrary logs can discard critical information and remains opt-in. Where the result matters, inspect the original source and rerun the relevant checks.
+
+For a repeated request, the service can now reconstruct excerpts from ranges in the supplied text. It verifies the complete earlier prefix first. The [CPU-only experiment](agent/rangeindex.csv) compares two ways of rebuilding 18 old results. It checks every character, excludes tokenization and inference, and times 11 alternating pairs. Background activity varied on this Mac. These times do not measure model latency.
+
+```sh
+python -m scripts.measure_receipts qwen4
+python -m scripts.measure_receipts qwen27 --render-only
+python -m scripts.measure_receipts qwen27 --indexes
+```
+
+### Does the 27B decoder follow that evidence?
+
+For each shortened input, we tested the exact answer and stop token through all 64 layers using native KV. Each next-token argmax must agree through EOS. [The path checks](agent/logpaths27.csv) matched 0 of 8 for the first diagnostic and 7 of 8 for the selected lines. After the first disagreement a forced sequence no longer tells us what the model would actually say. Different tokenizations can also produce identical text.
+
+On the remaining mixed-language case, [a separate greedy decode](agent/bilingual27.csv) supplied only the prompt and the model's own prior tokens. The selected version contained both expected strings. The earlier version contained only the status. Both stopped on their own and **both failed exact text comparison**. Substring presence alone does not establish a correct decision.
+
+These probes use one local model and no draft head. Four layers at a time stay live, with a check against an unsliced eight-layer prefix. The free decode reopens the weights for each step to keep allocation bounded. It is an offline correctness check with heavy disk reads. A small hybrid separately compares eight steps of this procedure with in-memory greedy decoding for four KV formats. The failed first attempt at cohort 1 hit the system swap guard before any complete result. The two complete cohorts and the short decode recorded zero additional swap-outs.
+
+```sh
+python -m scripts.check_hybrid
+python -m scripts.check_streamed qwen27 --receipt-batch 0
+python -m scripts.check_streamed qwen27 --receipt-batch 1
+python -m scripts.check_streamed qwen27 --free-log bilingual
+```
+
+### A short side question and a long client session
+
+With [4B and a 512 MiB idle budget](agent/turnback4.csv), a client grows a log, asks an unrelated question in the same session and returns to its previous question. A single saved cut lost the earlier rendering despite a RAM hit. Keeping matching cuts restored the original 2,527 positions. Both strategies passed all ten requests each, including a final retry. Two alternating laps give a latency example, with other work active on the Mac.
+
+| On return | Reused / input | New positions | First token, both laps |
+|---|---:|---:|---:|
+| One saved cut | 595 / 1,748 | 1,153 | 993 / 1,259 ms |
+| Branch history | 2,526 / 2,527 | 1 | 16.5 / 17.6 ms |
+
+The [512-phase simulation](agent/mixed512.csv) uses both tokenizers, parallel tool groups, 31 manifest reloads and 15 injected file changes per row. All six rows fit an 8,192-position window with 1,024 reserved. On 27B, client handoffs alone changed 468,014 suffix positions over 94 handoffs. Eager excerpts changed 603,179 over 63 handoffs. The guarded combination changed 472,165 over 92. The simple handoff is competitive. Suffix counts estimate work from text boundaries. No model, GPU cache, client restart latency or real test outcome is simulated.
+
+```sh
+python -m scripts.measure_receipts qwen4 --branch
+python -m scripts.measure_windows qwen4 qwen27 --context 8192 --output 1024 --restart-every 16 --shape mixed --compare-cuts --phases 512
+```
+
 ## Precision under repeated compaction
 
 [Full Qwen3-4B observations](agent/precision4.csv), greedy decoding, 4,096 total positions with 512 reserved for replies, three excerpt advances in one growing build history. The eight recalls ask about the **same target**. The eight separate edit inputs vary names, distractors, constants and log lengths in one synthetic task family. Each requires a single valid tool call that changes only the requested condition, preserving an audit function. Five of these edit inputs cause an excerpt. No patches are executed.

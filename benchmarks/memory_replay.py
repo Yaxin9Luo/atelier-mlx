@@ -169,6 +169,102 @@ def streamed(root):
     return result
 
 
+def receipts(root):
+    runs = table("receipts4", "case arm", root)
+    layout = table("loglayout27", "case arm", root)
+    paths = table("logpaths27", "case arm", root)
+    generated = table("bilingual27", "case arm", root)
+    require(len(generated) == 2, "Missing free generation")
+    require(len(paths) == 16, "Missing hybrid paths")
+    indexes = table("rangeindex", "lines", root)
+    cases = {name for name, _ in runs}
+    require(len(cases) == 8 and len(runs) == 24 and runs.keys() == layout.keys(), "Missing log arms")
+    for r in indexes.values():
+        require(r["identical"] and r["excerpts"] == 18 and r["laps"] == 11, "Cursor mismatch")
+    require(set(indexes) == {(25,), (250,), (1000,)}, "Missing cursor test")
+    result = {}
+    for arm in ("full", "first", "selected"):
+        a = [runs[k, arm] for k in cases]
+        b = [layout[k, arm] for k in cases]
+        for x, y in zip(a, b, strict=True):
+            for field in ("decision", "result", "cuts", "excerpts"):
+                require(x[field] == y[field], "Different log layout")
+            require(x["cuts"] == (0 if arm == "full" else 3), "Unexpected cut")
+            require(x["excerpts"] == 2 * x["cuts"], "Unexpected excerpt count")
+            require(x["output"] > 0 and x["exact"] in (0, 1), "Missing output")
+        result[arm] = dict(
+            both=sum(x["decision"] and x["result"] for x in a),
+            answers4=sum(x["exact"] for x in a),
+            tokens4=sum(x["input"] for x in a),
+            tokens27=sum(x["input"] for x in b),
+        )
+        if arm == "full":
+            continue
+        n = 0
+        for row in b:
+            path = paths[row["case"], arm]
+            peer = paths[row["case"], "first"]
+            require(all(path[k] == row[k] for k in ("input", "excerpts")), "Wrong probe input")
+            require(all(path[k] == peer[k] for k in ("batch", "candidate")), "Unpaired probe")
+            require(path["depth"] == 64 and path["prefix_control"] == 8, "Missing hybrid controls")
+            require(path["bits"] == 16 and not path["swap_mib"], "Invalid native probe")
+            require(0 <= path["greedy_prefix"] <= path["candidate"] and path["nll"] >= 0, "Invalid path")
+            require(path["verified"] == (path["greedy_prefix"] == path["candidate"]), "Wrong match")
+            n += path["verified"]
+        result[arm]["paths27"] = n
+        free = generated["bilingual", arm]
+        fixed = paths["bilingual", arm]
+        require(free["eos"] and 0 < free["output"] <= 10 and free["paths"] == 2, "Missing EOS")
+        require(all(free[k] == fixed[k] for k in ("input", "depth", "prefix_control")), "Wrong model")
+        require(free["token_match"] == fixed["verified"] and not free["swap_mib"], "Decode mismatch")
+        result[arm]["bilingual"] = [free[k] for k in ("contains_target", "contains_status", "exact")]
+    return result
+
+
+def turnback(root):
+    data = table("turnback4", "lap keep phase", root)
+    require(len(data) == 20, "Missing turnback comparison")
+    result = {}
+    for keep in (0, 1):
+        new, first = [], []
+        for lap in (0, 1):
+            for phase in ("cut", "open", "side", "return", "retry"):
+                r = data[lap, keep, phase]
+                require(r["exact"] and 0 <= r["idle_mib"] <= 512, "Invalid answer or idle allocation")
+                require(0 < r["ttft_s"] <= r["seconds"], "Inconsistent decode")
+                if phase in ("return", "retry"):
+                    require(r["same"], "Return answer changed")
+                else:
+                    ref = data[lap, 0, phase]
+                    require(all(r[k] == ref[k] for k in ("input", "excerpts")), "Unpaired history")
+            back = data[lap, keep, "return"]
+            require(back["hot_hit"] and data[lap, keep, "retry"]["reused"] == back["input"] - 1, "Miss")
+            if keep:
+                require(back["input"] == data[lap, keep, "open"]["input"], "Changed rendering")
+            new.append(back["input"] - back["reused"])
+            first.append(back["ttft_s"])
+        result["saved" if keep else "single"] = dict(new=new, first=first)
+    return result
+
+
+def mixed(root):
+    rows = table("mixed512", "model mode eager", root)
+    require(len(rows) == 6, "Incomplete 512-phase replay")
+    result = {}
+    for model in ("qwen4", "qwen27"):
+        suffixes, cuts = [], []
+        for mode, eager in (("handoff", 0), ("combined", 1), ("combined", 0)):
+            r = rows[model, mode, eager]
+            require(r["phases"] == r["requested"] == 512 and r["rounds"] == 1024, "Lost a phase")
+            require(r["restarts"] == 31 and r["invalidated"] == 15 and r["restart_every"] == 16, "Drift")
+            require(0 < r["peak"] <= r["max_input"] == 7168 and not r["overflow"], "Oversized input")
+            require(0 < r["changed_suffix"] <= r["input_positions"], "Invalid suffix")
+            cuts.append(r["cuts"])
+            suffixes.append(r["changed_suffix"])
+        result[model] = dict(suffixes=suffixes, cuts=cuts)
+    return result
+
+
 def analyze(root=EVIDENCE):
     return dict(
         branches=branches(root),
@@ -177,6 +273,9 @@ def analyze(root=EVIDENCE):
         terminal=terminal(root),
         precision=precision(root),
         streamed=streamed(root),
+        receipts=receipts(root),
+        turnback=turnback(root),
+        mixed=mixed(root),
     )
 
 

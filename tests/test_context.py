@@ -2,7 +2,7 @@ import copy
 from dataclasses import replace
 from unittest.mock import Mock
 
-from atelier_mlx.context import ToolWindows, exchanges, preview_budget, receipt
+from atelier_mlx.context import ToolWindows, exchanges, observations, preview_budget, receipt
 from atelier_mlx.engine import Engine
 from atelier_mlx.protocol import COUNT, MESSAGE, ContextFull, Invalid, parse
 from atelier_mlx.telemetry import sanitize
@@ -20,6 +20,39 @@ def tokens(messages):
 
 
 class MemoryTests(HomeTest):
+    def test_excerpt_keeps_latest_decision_and_outcome_under_distractors(self):
+        from scripts.measure_receipts import CASES, original
+
+        for case in CASES:
+            with self.subTest(name=case.name):
+                log = case.messages(1)[2]["content"][0]["content"]
+                a, b = receipt(log, 1, select=original), receipt(log, 1)
+                self.assertNotIn(case.result, a)
+                self.assertIn(case.decision, b)
+                self.assertIn(case.result, b)
+                self.assertLess(b.index(case.decision), b.index(case.result))
+                self.assertNotIn(case.stale, b)
+                self.assertLess(len(b.encode()), len(log.encode()))
+
+    def test_receipts_are_bounded_keep_order_and_ignore_speculative_results(self):
+        log = (
+            "[tool_result is_error=true]\n"
+            + "a" * 311
+            + "\n"
+            + ("error: E123\n" * 3000)
+            + "passed: later suite\n"
+            + "d" * 80
+            + " Decision: ready\n"
+            + "WARNING: earlier material is deprecated.\n"
+            + "z" * 500
+        )
+        reduced = receipt(log, 3)
+        self.assertIn("is_error=true", reduced)
+        self.assertNotIn("E123", reduced)
+        self.assertLess(reduced.index("passed:"), reduced.index("Decision:"))
+        self.assertLess(len(reduced), 600)
+        self.assertEqual(receipt(log, 3), reduced)
+
     def test_budget_counts_only_attention_and_distinguishes_growth_from_overflow(self):
         body = dict(messages=trace(1), max_tokens=64, atelier_preflight=True, atelier_next_tokens=100)
         turn = parse(COUNT, body, HYBRID, PLAN)
@@ -118,7 +151,78 @@ class MemoryTests(HomeTest):
         for i in range(35):
             w.commit(str(i), cut)
         self.assertEqual(len(w.cuts), 32)
-        self.assertNotIn("local", w.cuts)
+        self.assertNotIn("local", {key[0] for key in w.cuts})
+
+    def test_warm_receipts_reuse_offsets_only_on_an_identical_history(self):
+        pick = Mock(wraps=observations)
+        windows = ToolWindows(select=pick)
+        t = case()
+        first, stats, old = windows.plan(t, PLAN, tokens)
+        self.assertTrue(old)
+        self.assertEqual(len(old.ranges), 2)
+        self.assertNotIn("COBALT", str(old.ranges))
+        self.assertEqual(pick.call_count, 2)
+        windows.commit(t.scope, old)
+        same, again, repeated = windows.plan(t, PLAN, tokens)
+        self.assertEqual((same, repeated, pick.call_count), (first, old, 2))
+        self.assertEqual(again["elided_bytes"], stats["elided_bytes"])
+        self.assertEqual(sanitize(again)["indexed_excerpts"], 2)
+        log = t.messages[exchanges(t.messages)[0].start]
+        log["content"] = log["content"].replace("COBALT", "SAFFRON")
+        changed, _, new = windows.plan(t, PLAN, tokens)
+        self.assertNotEqual(old.digest, new.digest)
+        self.assertIn("SAFFRON", changed)
+        self.assertNotIn("COBALT", changed)
+        self.assertEqual(pick.call_count, 4)
+        self.assertEqual(list(windows.cuts.values()), [old])
+
+    def test_range_budget_cannot_change_old_receipts(self):
+        windows = ToolWindows()
+        t = case(260)
+        initial, _, cut = windows.plan(t, PLAN, tokens)
+        self.assertEqual(len(cut.ranges), 256)
+        windows.commit(t.scope, cut)
+        self.assertEqual(windows.plan(t, PLAN, tokens)[0], initial)
+
+    def test_parallel_histories_keep_independent_cuts_on_one_session(self):
+        w = ToolWindows()
+        originals = []
+        for i in range(12):
+            t = case()
+            log = t.messages[exchanges(t.messages)[0].start]
+            log["content"] = log["content"].replace("COBALT", f"BUILD{i:02d}")
+            ids, _, cut = w.plan(t, PLAN, tokens)
+            w.commit(t.scope, cut)
+            originals.append((t, ids, cut))
+        self.assertEqual(len(w.cuts), 9)
+        ample = replace(PLAN, context=64000)
+        # A short exchange containing no tool results cannot erase the
+        # rendering for another branch under the same client namespace.
+        w.commit(originals[-1][0].scope, None)
+        for index, (t, expected, cut) in enumerate(originals):
+            ids, _, current = w.plan(t, ample, tokens)
+            if index < 3:
+                self.assertIsNone(current)
+                self.assertEqual(ids, tokens(t.messages))
+            else:
+                self.assertIs(current, cut)
+                self.assertEqual(ids, expected)
+                self.assertIn(f"BUILD{index:02d}", ids)
+        self.assertIsNone(w.plan(replace(t, scope="other"), ample, tokens)[2])
+
+    def test_longest_cut_wins_even_after_switching_back_to_a_shorter_history(self):
+        w = ToolWindows()
+        short, long = case(3), case(5)
+        early, _, a = w.plan(short, PLAN, tokens)
+        w.commit(short.scope, a)
+        late, _, b = w.plan(long, PLAN, tokens)
+        self.assertGreater(b.end, a.end)
+        w.commit(long.scope, b)
+        ample = replace(PLAN, context=64000)
+        ids, _, again = w.plan(short, ample, tokens)
+        self.assertEqual(ids, early)
+        w.commit(short.scope, again)
+        self.assertEqual(w.plan(long, ample, tokens)[0], late)
 
     def test_parallel_and_incomplete_groups(self):
         one = dict(role="assistant", content="", tool_calls=[{}, {}])

@@ -1,0 +1,17 @@
+case,arm,batch,input,excerpts,bits,group,depth,prefix_control,candidate,greedy_prefix,verified,nll,peak_mib,swap_mib
+warning,first,0,3521,6,16,64,64,8,5,0,0,2.515414,3414,0
+warning,selected,0,3532,6,16,64,64,8,5,5,1,0.143875,3414,0
+revision,first,0,3524,6,16,64,64,8,5,0,0,3.520737,3414,0
+revision,selected,0,3533,6,16,64,64,8,5,5,1,0.061468,3414,0
+retest,first,0,3525,6,16,64,64,8,5,0,0,2.510623,3414,0
+retest,selected,0,3537,6,16,64,64,8,5,5,1,0.034789,3414,0
+reversal,first,0,3524,6,16,64,64,8,6,0,0,2.684281,3414,0
+reversal,selected,0,3535,6,16,64,64,8,6,6,1,0.012116,3414,0
+bilingual,first,1,3524,6,16,64,64,8,5,0,0,2.921346,3414,0
+bilingual,selected,1,3533,6,16,64,64,8,5,0,0,0.329431,3414,0
+revised-zh,first,1,3514,6,16,64,64,8,6,0,0,2.778411,3414,0
+revised-zh,selected,1,3531,6,16,64,64,8,6,6,1,0.112931,3414,0
+trace,first,1,3527,6,16,64,64,8,5,0,0,2.919994,3414,0
+trace,selected,1,3537,6,16,64,64,8,5,5,1,0.051982,3414,0
+labeled,first,1,3529,6,16,64,64,8,6,0,0,0.579051,3414,0
+labeled,selected,1,3537,6,16,64,64,8,6,6,1,0.090617,3414,0

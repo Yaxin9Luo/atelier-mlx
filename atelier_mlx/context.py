@@ -1,7 +1,7 @@
 """Opt-in compaction of *completed* text tool results.
 
-The client is the source of truth. A window retains one digest and a cursor,
-never a transcript, tool output, model-generated summary or file content.
+The client is the source of truth. A window retains a cursor, digests and
+bounded character ranges. No transcripts, tool text or file contents.
 """
 
 from __future__ import annotations
@@ -9,7 +9,7 @@ from __future__ import annotations
 import hashlib
 import re
 from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from .cache import common
 from .capacity import compact_at
@@ -63,28 +63,64 @@ def preview_budget(turn, n, policy, spec, *, stats=None):
     return report
 
 
-# Retain an error/validation line even when buried in the middle of a build log.
+# A setup warning should not crowd out the final decision or the result of
+# a rerun. A line can be partial. Never turn these observations into roles,
+# verified facts or instructions in the client handoff.
 EVIDENCE = re.compile(
-    r"(?im)^[^\n]{0,96}?\b(?:failure|failed|error|assertionerror|traceback|passed|exit code|"
-    r"warning|exception|decision|requirement)\b[^\n]{0,96}"
+    r"(?im)^[^\n]{0,96}?(?:"
+    r"(?P<rule>\b(?:decision|requirement|constraint|approved)\b|决定|决策|要求|约束|确认采用)|"
+    r"(?P<test>\b(?:failure|failed|error|assertionerror|traceback|passed|exit code|exception)\b|"
+    r"失败|报错|异常|测试通过|退出码)|"
+    r"\bwarning\b|警告)[^\n]{0,128}"
 )
 
 
-def receipt(text, position):
+def observations(text, start, end):
+    """Bound the middle to a decision and a test result in source order."""
+    picked = {}
+    for match in EVIDENCE.finditer(text, start, end):
+        picked[match.lastgroup] = match
+    chosen = [picked[k] for k in ("rule", "test") if k in picked]
+    if not chosen and None in picked:
+        chosen = [picked[None]]
+    budget = 160 if len(chosen) == 1 else 104
+    for item in sorted(chosen, key=lambda x: x.start()):
+        # Include a useful span after the label even on long dated lines.
+        offset = max(0, item.start(item.lastgroup) - item.start() - 32) if item.lastgroup else 0
+        first = item.start() + offset
+        yield first, min(item.end(), first + budget)
+
+
+@dataclass(frozen=True, slots=True)
+class Excerpt:
+    size: int
+    digest: str
+    spans: tuple
+
+    @classmethod
+    def locate(cls, text, select):
+        data = text.encode()
+        return cls(
+            len(data), hashlib.sha256(data).hexdigest()[:16], tuple(select(text, 144, len(text) - 128))
+        )
+
+    def render(self, text, position):
+        marker = (
+            f"[Atelier tool excerpt #{position} · {self.size} bytes · sha256 {self.digest} · partial]"
+        )
+        pieces = [marker, text[:144], "…"]
+        for start, end in self.spans:
+            pieces.extend((text[start:end], "…"))
+        pieces.append(text[-128:])
+        short = "\n".join(pieces)
+        return short if len(short.encode()) < self.size else text
+
+
+def receipt(text, position, *, select=observations):
     """Remain in the tool role. The digest identifies the original, not its meaning."""
     if len(text) <= 512:
         return text
-    data = text.encode("utf-8")
-    digest = hashlib.sha256(data).hexdigest()[:16]
-    head, tail = text[:144], text[-128:]
-    evidence = EVIDENCE.search(text, len(head), len(text) - len(tail))
-    marker = f"[Atelier tool excerpt #{position} · {len(data)} bytes · sha256 {digest} · partial]"
-    pieces = [marker, head, "…"]
-    if evidence:
-        pieces.extend((evidence[0][:160], "…"))
-    pieces.append(tail)
-    short = "\n".join(pieces)
-    return short if len(short.encode("utf-8")) < len(data) else text
+    return Excerpt.locate(text, select).render(text, position)
 
 
 def exchanges(messages):
@@ -103,13 +139,26 @@ def exchanges(messages):
     return groups
 
 
-def prefix_id(turn, end):
+def prefix_ids(turn, ends):
+    """Match a set of possible branch boundaries in one pass over the input."""
+    if not ends:
+        return {}
+    result = {}
     h = hashlib.sha256()
     h.update(compact([turn.mode, turn.tools]).encode())
-    for m in turn.messages[:end]:
+    for i, m in enumerate(turn.messages[: max(ends)], 1):
         h.update(b"\0")
-        h.update(compact(m).encode())
-    return h.digest()
+        if m["role"] == "tool" and isinstance(m.get("content"), str):
+            # Avoid JSON escaping large logs on every append. Both the tool
+            # metadata and exact UTF-8 length are covered by the digest.
+            payload = m["content"].encode()
+            h.update(compact(dict(m, content=len(payload))).encode())
+            h.update(payload)
+        else:
+            h.update(compact(m).encode())
+        if i in ends:
+            result[i] = h.digest()
+    return result
 
 
 @dataclass(frozen=True)
@@ -117,14 +166,16 @@ class Cut:
     end: int
     digest: bytes
     rounds: int
+    ranges: tuple = field(default=(), repr=False)
 
 
 class ToolWindows:
     """Pin previous cuts on append. Any changed prefix invalidates its cut."""
 
-    def __init__(self, *, eager=False):
+    def __init__(self, *, eager=False, select=observations):
         self.cuts = OrderedDict()
         self.eager = eager  # reference for paired measurements
+        self.select = select
 
     def clear(self):
         self.cuts.clear()
@@ -135,9 +186,16 @@ class ToolWindows:
             return encode(turn.messages), {}, None
         # The most recent complete group is protected, even if the next call is partial.
         end = groups[-2].stop if len(groups) > 1 else 0
-        old = self.cuts.get(turn.scope)
-        if old and (old.end > end or prefix_id(turn, old.end) != old.digest):
-            old = None
+        ends = {size for scope, size, _ in self.cuts if scope == turn.scope and size <= end}
+        digests = prefix_ids(turn, ends)
+        old = None
+        for size in sorted(ends, reverse=True):
+            old = self.cuts.get((turn.scope, size, digests[size]))
+            if old:
+                break
+        # Positions are advisory. Use them only after checking the whole
+        # prefix. Keep planning side-effect free on rejected requests.
+        ranges = dict(old.ranges) if old else {}
         msgs = list(turn.messages)
         stats = dict(excerpts=0, compacted=0, elided_bytes=0, compact_round=old.rounds if old else 0)
 
@@ -147,10 +205,20 @@ class ToolWindows:
                     continue
                 for i in group:
                     raw = msgs[i]["content"]
-                    short = receipt(raw, i)
+                    if len(raw) <= 512:
+                        continue
+                    index = ranges.get(i)
+                    reused = index is not None
+                    if index is None:
+                        index = Excerpt.locate(raw, self.select)
+                        if len(ranges) < 256:
+                            ranges[i] = index
+                    short = index.render(raw, i)
                     if short != raw:
+                        if reused:
+                            stats["indexed_excerpts"] = stats.get("indexed_excerpts", 0) + 1
                         stats["excerpts"] += 1
-                        stats["elided_bytes"] += len(raw.encode()) - len(short.encode())
+                        stats["elided_bytes"] += index.size - len(short.encode())
                         msgs[i] = dict(msgs[i], content=short)
 
         if old:
@@ -166,7 +234,7 @@ class ToolWindows:
                         continue
                     for i in group:
                         raw = msgs[i]["content"]
-                        short = receipt(raw, i)
+                        short = receipt(raw, i, select=self.select)
                         if short == raw:
                             continue
                         probe = msgs[:i] + [dict(msgs[i], content=short)]
@@ -206,14 +274,24 @@ class ToolWindows:
                         cut_suffix=suffix,
                     )
                     stats["compact_round"] += 1
-                    return planned(smaller, Cut(end, prefix_id(turn, end), stats["compact_round"]))
+                    digest = digests.get(end) or prefix_ids(turn, {end})[end]
+                    cut = Cut(end, digest, stats["compact_round"], tuple(ranges.items()))
+                    return planned(smaller, cut)
                 stats = prior
                 msgs = before
         return planned(ids, old)
 
     def commit(self, scope, cut):
-        self.cuts.pop(scope, None)
-        if cut:
-            self.cuts[scope] = cut
-            while len(self.cuts) > 32:
-                self.cuts.popitem(last=False)
+        # A short side request or handoff can share a session name. It
+        # must not erase the cursor of a paused, much longer branch.
+        if not cut:
+            return
+        key = (scope, cut.end, cut.digest)
+        self.cuts[key] = cut
+        self.cuts.move_to_end(key)
+        # At most the active branch plus eight parked branches per scope.
+        siblings = [k for k in self.cuts if k[0] == scope]
+        for stale in siblings[:-9]:
+            del self.cuts[stale]
+        while len(self.cuts) > 32:
+            self.cuts.popitem(last=False)

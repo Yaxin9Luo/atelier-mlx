@@ -31,6 +31,24 @@ class AgentResultsTests(TestCase):
         self.assertEqual(a["streamed"]["1/edit-8"], [49] * 4)
         self.assertEqual(a["streamed"]["1/retention-8"], [8, 8, 8, 0])
 
+    def test_changing_decisions(self):
+        runs = memory()["receipts"]
+        full, old, chosen = (runs[x] for x in ("full", "first", "selected"))
+        self.assertEqual([old["paths27"], chosen["paths27"]], [0, 7])
+        self.assertEqual(old["bilingual"], [0, 1, 0])
+        self.assertEqual(chosen["bilingual"], [1, 1, 0])
+        self.assertEqual([r["both"] for r in (full, old, chosen)], [8, 0, 8])
+        self.assertEqual([r["answers4"] for r in (full, old, chosen)], [5, 0, 7])
+        self.assertEqual(chosen["tokens4"] - old["tokens4"], 72)
+        self.assertEqual(chosen["tokens27"] - old["tokens27"], 87)
+
+    def test_return_and_restart(self):
+        a = memory()
+        self.assertEqual(a["turnback"]["single"]["new"], [1153, 1153])
+        self.assertEqual(a["turnback"]["saved"]["new"], [1, 1])
+        self.assertEqual(a["mixed"]["qwen27"]["suffixes"], [468014, 603179, 472165])
+        self.assertEqual(a["mixed"]["qwen4"]["cuts"], [93, 63, 90])
+
     def test_replay(self):
         a = analyze()
         self.assertEqual(
