@@ -134,7 +134,7 @@ def parser():
         "--cache-idle",
         type=number(0, 86400),
         default=0,
-        help="release all RAM prefix caches after N idle seconds, retaining the model (0 disables)",
+        help="expire parked branches individually and clear RAM prefixes after N idle seconds (0 disables)",
     )
     launch.add_argument(
         "--queue", type=number(1, 12), default=3, help="FIFO wait slots, not parallel GPUs"

@@ -6,6 +6,7 @@ same storage. A hybrid entry carries matching recurrent checkpoints with it.
 
 from __future__ import annotations
 
+import time
 from copy import copy
 from dataclasses import dataclass
 
@@ -54,6 +55,7 @@ class Prompt:
     payload: object
     size: int
     marks: tuple | None = None
+    parked_at: float = 0
 
     @property
     def charge(self):
@@ -198,6 +200,18 @@ class Branches:
         self.used = 0
         return freed
 
+    def expire(self, seconds, now=None):
+        """Other clients' activity must not refresh a parked branch's TTL."""
+        if not seconds or not self.idle:
+            return 0
+        threshold = (time.monotonic() if now is None else now) - seconds
+        before = self.used
+        while self.idle and self.idle[0][1].parked_at <= threshold:
+            _, victim = self.idle.pop(0)
+            self.used -= victim.charge
+            self.evictions += 1
+        return before - self.used
+
     def park(self, scope, entry, stats=None):
         if not self.budget or scope is None or not entry or not entry.ids:
             return
@@ -215,6 +229,7 @@ class Branches:
             _, victim = self.idle.pop(0)
             self.used -= victim.charge
             self.evictions += 1
+        entry.parked_at = time.monotonic()
         self.idle.append((scope, entry))
         self.used += entry.charge
 

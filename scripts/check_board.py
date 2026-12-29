@@ -38,6 +38,12 @@ def run():
             tokenizer_reused=2500,
         )
         archive = export(fixture, Path(temp) / "preview.html")
+        fixture["info"].update(
+            resident=dict(cache_mib=0, idle_mib=0, checkpoints=0, kv_mib=0, recurrent_mib=0),
+            expiry_evicted_mib=899,
+            cache_resets=1,
+        )
+        expired = export(fixture, Path(temp) / "expired.html")
         fixture["rows"] = fixture["rows"][:4]
         for row, case in zip(fixture["rows"], ("cold", "repeat", "suffix", "control"), strict=True):
             row.update(scenario=case, input=4096, output=96, exact=1)
@@ -110,6 +116,12 @@ def run():
             fits()
             page.locator("[data-screen=overview]").click()
             page.screenshot(path=files / f"dark-{w}.png")
+            page.goto(expired.as_uri())
+            page.locator("[data-screen=memory]").click()
+            assert "记录结束时" in page.locator("#residentUse").inner_text()
+            assert page.locator("#residentUse .amount").inner_text().startswith("0")
+            assert "899" in page.locator("#residentUse").inner_text()
+            fits()
             page.goto(noisy.as_uri())
             page.locator("#warning").wait_for()
             assert "不报告加速比" in page.locator("#warning").inner_text()

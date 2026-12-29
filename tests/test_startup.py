@@ -57,6 +57,18 @@ class StartupTests(HomeTest):
         self.assertEqual(app.monitor.info["expiry_evicted_mib"], 22)
         self.assertFalse(app.stopping.is_set())
 
+    def test_expire_older_branches_during_traffic_without_expiring_live_prefix(self):
+        plan = replace(PLAN, hot_mib=512)
+        app = Gateway(HYBRID, plan, MAC, record=False, cache_idle=30)
+        self.worker.shed_idle.return_value = 33 * 1024**2
+        app.last_inference = 98
+        with patch("atelier_mlx.server.time.monotonic", return_value=100):
+            app.maintain(self.worker)
+        self.worker.shed_idle.assert_called_once_with(30)
+        self.worker.release_prefixes.assert_not_called()
+        self.assertEqual(app.monitor.info["expiry_evicted_mib"], 33)
+        self.assertEqual(app.last_inference, 98)
+
     def setUp(self):
         super().setUp()
         self.read = self.enterContext(patch("atelier_mlx.telemetry.sample"))

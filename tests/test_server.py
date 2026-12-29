@@ -153,6 +153,17 @@ class HTTPTests(HomeTest):
         self.assertFalse(self.worker.seen)
         self.assertEqual(self.app.monitor.total, 0)
 
+    def test_invalid_and_count_only_traffic_does_not_renew_a_prefix(self):
+        self.assertIsNone(self.app.last_inference)
+        self.assertEqual(self.call(MESSAGE, BODY)[0], 200)
+        stamp = self.app.last_inference
+        self.assertIsNotNone(stamp)
+        self.assertEqual(self.call(COUNT, BODY)[0], 200)
+        self.assertEqual(
+            self.call(MESSAGE, dict(messages=[dict(role="user", content="invalid")]))[0], 400
+        )
+        self.assertEqual(self.app.last_inference, stamp)
+
     def test_count_gzip_invalid_and_live_stream(self):
         code, data = self.call(
             COUNT, gzip.compress(json.dumps(BODY).encode()), {"Content-Encoding": "gzip"}

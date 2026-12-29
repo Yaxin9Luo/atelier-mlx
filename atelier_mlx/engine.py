@@ -80,13 +80,29 @@ class Engine:
         self.windows.clear()
         self.branches.clear()
 
-    def shed_idle(self):
-        freed = self.branches.clear()
+    def shed_idle(self, older_than=0):
+        freed = self.branches.expire(older_than) if older_than else self.branches.clear()
         if freed:
             import mlx.core as mx
 
             mx.clear_cache()
         return freed
+
+    def residency(self):
+        """Read at a worker boundary only. Never inspect arrays on an HTTP thread."""
+        stats = dict(cache_mib=0, kv_mib=0, kv_capacity=0, recurrent_mib=0, checkpoints=0)
+        if self.spec.vision and self.backend.bank.images:
+            stats.update(self.backend.picture_memory())
+        elif active := self.backend.prompt():
+            stats["cache_mib"] = round(active.size / MIB, 2)
+            stats.update(active.layout())
+            if self.spec.vision:
+                bank = self.backend.bank
+                if bank.parking and bank.parking in bank.marks:
+                    stats["park_anchor"] = bank.parking
+        if self.policy.hot_mib:
+            stats.update(self.branches.metrics())
+        return stats
 
     def trim_working_set(self):
         """React once within a long request. Never evict its live prefix."""
@@ -235,13 +251,7 @@ class Engine:
             parts = visible.finish(limited=finish == "length")
             stats["prefill_done"] = stats["input"] - stats["reused"]
             end = time.monotonic()
-            if self.spec.vision and turn.images:
-                stats.update(self.backend.picture_memory())
-            elif active := self.backend.prompt():
-                stats["cache_mib"] = round(active.size / MIB, 2)
-                stats.update(active.layout())
-            if self.policy.hot_mib:
-                stats.update(self.branches.metrics())
+            stats.update(self.residency())
             stats.update(
                 phase="done",
                 output_limit=int(finish == "length"),

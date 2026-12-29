@@ -1,6 +1,7 @@
 import unittest
 from dataclasses import replace
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from atelier_mlx.config import MIB, policy
 from atelier_mlx.resident import Branches, Prompt, parking_limit
@@ -28,6 +29,23 @@ def entry(tag, num=320, kib=384, marks=None):
 
 
 class BranchTests(unittest.TestCase):
+    def test_branch_clock_is_independent_of_other_traffic(self):
+        pool = Branches(1)
+        a, b = entry(3, kib=20), entry(4, kib=23)
+        with patch("atelier_mlx.resident.time.monotonic", side_effect=(10, 13, 16)):
+            pool.park("first", a)
+            pool.park("second", b)
+            self.assertEqual(pool.expire(0, now=15), 0)
+            self.assertEqual(pool.expire(5, now=14.99), 0)
+            self.assertEqual(pool.expire(5, now=15), a.charge)
+            self.assertEqual(pool.used, b.charge)
+            pool.park("first", a)
+            self.assertEqual(pool.expire(5, now=18), b.charge)
+            self.assertEqual(pool.idle, [("first", a)])
+            self.assertEqual(pool.expire(5, now=21), a.charge)
+        self.assertEqual(pool.used, 0)
+        self.assertEqual(pool.evictions, 3)
+
     def test_parking_counts_one_actual_recurrence_and_whole_pages(self):
         # Approximate a 27B branch, then a lower precision with metadata.
         layer = SimpleNamespace(

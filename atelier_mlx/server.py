@@ -206,9 +206,13 @@ class Gateway:
             # Standalone fixture backends may only have reset().
             if not isinstance(engine, Engine):
                 engine.reset()
+            else:
+                mon.info["resident"] = engine.residency()
             mon.finalize(499)
         except Exception as exc:
             engine.reset()
+            if isinstance(engine, Engine):
+                mon.info["resident"] = engine.residency()
             code = (
                 400
                 if isinstance(exc, Invalid)
@@ -221,6 +225,11 @@ class Gateway:
             if code == 503:
                 self.stopping.set()
         else:
+            if isinstance(engine, Engine):
+                mon.info["resident"] = engine.residency()
+            # Count probes, rejections and cancelled jobs cannot keep an
+            # otherwise unused private prefix resident indefinitely.
+            self.last_inference = time.monotonic()
             mon.finalize(200, **result.stats)
             job.send("result", result)
 
@@ -245,7 +254,8 @@ class Gateway:
         )
         # During a transient spike evict speculative branches first. Retire
         # active KV on sustained pressure, or after an explicit idle timeout.
-        if self.last_inference is not None and (expired or (pressure and mon.bad >= 2)):
+        reset = self.last_inference is not None and (expired or (pressure and mon.bad >= 2))
+        if reset:
             released = engine.release_prefixes()
             self.last_inference = None
             reason = "expiry" if expired else "pressure"
@@ -253,9 +263,14 @@ class Gateway:
         elif self.policy.hot_mib and (pressure or swapping):
             released = engine.shed_idle()
             reason = "pressure"
+        elif self.policy.hot_mib and self.cache_idle:
+            released = engine.shed_idle(self.cache_idle)
+            reason = "expiry"
         else:
             return
-        if released:
+        if released or reset:
+            if isinstance(engine, Engine):
+                mon.info["resident"] = engine.residency()
             key = reason + "_evicted_mib"
             mon.info[key] = round(mon.info.get(key, 0) + released / 1048576, 2)
             mon.persist()
@@ -295,8 +310,6 @@ class Gateway:
                     pass
                 finally:
                     self.last = time.monotonic()
-                    if job.route != COUNT:
-                        self.last_inference = self.last
                     self.queue.task_done()
         finally:
             self.stopping.set()

@@ -163,7 +163,8 @@
     const plan = data.info.policy, rows = runningRows(), ctx = plan.context;
     const completed = data.rows.filter((r) => r.status === 200);
     const r = rows.findLast((v) => Number.isFinite(v.input));
-    const cache = completed.findLast((v) => Number.isFinite(v.cache_mib));
+    const snapshot = data.info.resident;
+    const cache = snapshot || completed.findLast((v) => Number.isFinite(v.cache_mib));
     const MiB = (v) => fmt(v, " MiB", 1);
     const used = r && r.input, cap = r && r.requested_output;
     const prefilled = sum(completed, "input") - sum(completed, "reused");
@@ -185,8 +186,10 @@
     const active = cache?.cache_mib + visual, idle = cache?.idle_mib || 0;
     const resets = data.info.cache_resets || 0;
     const freed = (data.info.expiry_evicted_mib || 0) + (data.info.pressure_evicted_mib || 0);
+    const when = snapshot ? (data.current ? "本轮开始前" : (snap ? "记录结束时" : "最近一次空闲")) :
+      (cache ? label(Number(cache.id)) + " 完成时" : "");
     html("residentUse",
-      "<h2>缓存分配" + (cache ? " · " + label(Number(cache.id)) + " 完成时" : "") + "</h2>" +
+      "<h2>缓存分配" + (when ? " · " + when : "") + "</h2>" +
       '<div class="amount">' + number(active + idle, 1) + '<span class="unit"> MiB</span></div>' +
       meter(active + idle, [cache?.kv_mib, cache?.recurrent_mib, idle, visual]) +
       '<div class="mem-key"><span>注意力 KV</span><span>循环状态</span><span>闲置分支</span>' + (visual ? '<span>图像特征</span>' : '') + '</div>' +
