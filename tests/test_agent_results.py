@@ -244,6 +244,11 @@ class AgentResultsTests(TestCase):
         self.assertEqual(a["ops4"]["reused"], [273, 1726, 1853])
         self.assertEqual(a["growth4"][1], [3793.6, 3823.1])
         self.assertEqual(a["lookup4"]["0/rewrite"], [125.77, 177.32, 180.19])
+        large = a["lookup27"]["large"]
+        self.assertEqual(large["widths"], [0, 8, 16])
+        self.assertEqual(large["tps"], [33.54, 29.41, 16.20])
+        self.assertEqual(large["peak"], [15735.6, 16455.1, 17608.4])
+        self.assertEqual(a["lookup27"]["short"]["tps"], [40.74, 39.30])
         self.assertLess(max(v["completed"] for v in a["phases4"].values()), 4)
         self.assertEqual(a["phases4"]["feedback"]["refused"], 1)
         layout = a["layouts4"]

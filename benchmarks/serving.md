@@ -116,6 +116,21 @@ Thirty paired rows including six sampled checks preserved target tokens and tool
 
 In a separate [four-phase coding trial](agent/phases4.csv), none of seven 4B variations completed all phases. Requiring a read of current bytes before writing prevented stale edits, but even the version with actionable tool errors completed only three. One run skipped the policy while passing the public code checks, which still counts as failure. The rows record historical changes to wording, guardrails and feedback, including a rejected extra reminder. They are diagnostics, not independent samples. For the current version, serve with `--context 4096 --max-output 768 --compact-tools`, then run `python -m scripts.check_long_agent --max-tokens 768 --no-restart --focused --verify-reads`. The client owns these decisions. The server neither edits files nor bypasses read checks.
 
+### What happens when the baseline already uses MTP?
+
+The [27B rewrite](agent/lookup27.csv) uses the same single-comparison change as the 4B fixture. Each arm shares 173 of 174 input positions. The reference uses the local MTP head with a block size of three. The experimental arms can also propose copies, falling back to MTP on a miss. All 13 measured outputs matched their respective warm reference in all 127 token IDs and passed the strict file check. Width counts the current token plus proposed tokens.
+
+| Series | MTP only | Lookup 5 | Lookup 8 | Lookup 16 |
+| --- | ---: | ---: | ---: | ---: |
+| Pilot, one lap, tok/s | 42.39 | — | 31.06 | 15.50 |
+| Two opposite orders, tok/s | 33.54 | — | 29.41 | 16.20 |
+| Peak MLX MiB in those two laps | 15,735.6 | — | 16,455.1 | 17,608.4 |
+| Separate short-width pair, tok/s | 40.74 | 39.30 | — | — |
+
+The wide setting accepted 180 of 210 copy proposals over two laps. Verifying those proposals still cost more than using MTP alone. The extra 1,872.8 MiB at width 16 is consistent with thirteen additional steps of recurrent history at roughly 144 MiB per step. This is temporary verification state, separate from the attention cache for the growing conversation. The short-width run had a peak of 16,023.6 MiB. A prior short-width attempt stopped at a system memory warning before producing a timed row. The completed runs recorded normal pressure and no additional swap. Compare methods within each pair because other applications varied across runs.
+
+To reproduce the two paired runs, use `python -m scripts.measure_lookup qwen27 --case rewrite --width 8 16` and `python -m scripts.measure_lookup qwen27 --case rewrite --width 5`. Five is a diagnostic width. The server defaults to MTP without prompt copying on this model. The result is specific to a source rewrite, with no evidence of more successful edits from longer proposals.
+
 ## A tool log can move before the next client summary
 
 Run `python -m scripts.measure_roots qwen27 --tokenize-only` for the real tokenizer and `python -m scripts.check_layers qwen27` for a small offline check with the **first four of 64** actual 27B decoder layers. The latter evaluates an embedding, three gated recurrent layers and one full-attention layer. Its outputs only test correctness of the rollback path. There is no full-model answer or decode rate.

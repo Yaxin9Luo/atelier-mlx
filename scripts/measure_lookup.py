@@ -200,7 +200,7 @@ def benchmark(alias, cases, widths, laps, temperature=0, top_p=1):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("model", nargs="?", default="qwen27")
-    p.add_argument("--width", type=int, choices=(8, 16), nargs="+", default=[8, 16])
+    p.add_argument("--width", type=int, choices=(5, 8, 16), nargs="+", default=[8, 16])
     p.add_argument("--case", choices=tuple(tasks()), nargs="+", default=list(tasks()))
     p.add_argument("--laps", type=int, choices=(1, 2, 4), default=2)
     p.add_argument("--temperature", type=float, default=0)

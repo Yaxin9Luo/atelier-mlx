@@ -129,6 +129,45 @@ def lookup(model, root):
     return result
 
 
+def lookup_hybrid(root):
+    data = table("lookup27", "series lap width", root)
+    design = {"pilot": (1, (0, 8, 16)), "large": (2, (0, 8, 16)), "short": (2, (0, 5))}
+    require(len(data) == sum(n * len(widths) for n, widths in design.values()), "Lookup rows")
+    result = {}
+    for series, (laps, widths) in design.items():
+        rates, peaks = [], []
+        for width in widths:
+            rows = [data[series, lap, width] for lap in range(1, laps + 1)]
+            for row in rows:
+                require(
+                    row["case"] == "rewrite"
+                    and row["temperature"] == 0
+                    and row["top_p"] == 1
+                    and row["input"] == row["reused"] + 1 == 174
+                    and row["output"] == 127
+                    and not row["calls"]
+                    and row["decode_s"] > 0
+                    and row["peak_mib"] > 0
+                    and all(row[k] == 1 for k in ("same", "payload_same", "strict", "syntax")),
+                    "Hybrid lookup changed the file or decode conditions",
+                )
+                proposals, accepted = row["proposed"], row["accepted"]
+                rounds, guessed, kept = (row["lookup_" + k] for k in ("rounds", "proposed", "accepted"))
+                require(0 <= accepted <= proposals and proposals % 2 == 0, "MTP 3 draft count")
+                require(0 <= kept <= guessed and bool(rounds) == bool(width), "Lookup acceptance")
+                require(4 * rounds <= guessed <= rounds * (width - 1), "Lookup width")
+                # This fixture ends with a complete round. Reconstruct the
+                # initial token plus every verifier bonus and accepted guess.
+                require(
+                    1 + proposals // 2 + accepted + rounds + kept == row["output"],
+                    "Lost or double-counted lookup tokens",
+                )
+            rates.append(round((sum_field(rows, "output") - laps) / sum_field(rows, "decode_s"), 2))
+            peaks.append(max(r["peak_mib"] for r in rows))
+        result[series] = dict(widths=list(widths), tps=rates, peak=peaks)
+    return result
+
+
 def operations(model, root):
     interrupts = table("interrupt" + model, "context bits resume edit early", root)
     for r in interrupts.values():
@@ -448,6 +487,7 @@ def analyze(root=EVIDENCE):
         physical4=physical("4", root),
         growth4=growth(root),
         lookup4=lookup("4", root),
+        lookup27=lookup_hybrid(root),
         ops4=operations("4", root),
         phases4=phases(root),
         layouts4=layouts(root),

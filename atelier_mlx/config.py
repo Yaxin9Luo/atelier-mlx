@@ -364,8 +364,8 @@ class Policy:
             raise ValueError("--grouped-kv requires --kv-bits 4 or 8")
         if type(self.resume_input) is not bool:
             raise ValueError("Invalid disconnect policy")
-        if type(self.lookup) is not int or self.lookup not in (0, 8, 16):
-            raise ValueError("Expected lookup width 0, 8 or 16")
+        if type(self.lookup) is not int or self.lookup not in (0, 5, 8, 16):
+            raise ValueError("Expected lookup width 0, 5, 8 or 16")
         if self.lookup and self.kv_bits != 16:
             raise ValueError("Prompt lookup requires native KV precision")
         validate_kv(self.kv_bits, self.kv_group)

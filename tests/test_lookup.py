@@ -14,9 +14,10 @@ class LookupTests(TestCase):
     def test_conditions_and_cache_namespace(self):
         default = PLAN.public()
         self.assertNotIn("lookup", default)
-        for bad in (True, 1, 7, 12, 200):
+        for bad in (True, 1, 4, 7, 12, 200):
             with self.assertRaises(ValueError):
                 replace(PLAN, lookup=bad)
+        self.assertEqual(replace(PLAN, lookup=5).public()["lookup"], 5)
         with self.assertRaises(ValueError):
             replace(PLAN, lookup=8, kv_bits=8)
         p = replace(PLAN, lookup=16)
