@@ -258,6 +258,7 @@
       ["视觉输入", m.vision ? "支持" : "关闭"],
       ["草稿头", m.draft ? (m.draft_kind === "dflash" ? "DFlash 2" : "MTP") : "未加载"],
       ...(m.vision ? [["末尾改写缓存", p.cache_edits ? "已启用" : "关闭"]] : []),
+      ...(p.lookup ? [["复制验证上限", number(p.lookup) + " token · 仅文本"]] : []),
       ["短上下文", width(p.block)],
       ["≥ " + number(p.threshold) + " 位置", p.context > p.threshold ? width(p.long_block) : "超出当前窗口"],
     ];
@@ -315,6 +316,7 @@
         number(r.image_hits || 0) + "/" + number(r.images || 0) + " · " + number(r.calls || 0),
       ],
     ];
+    if (r.lookup_rounds) stats.push(["复制采纳 · 提议", number(r.lookup_accepted) + " / " + number(r.lookup_proposed) + " · " + number(r.lookup_rounds) + " 轮"]);
     if (data.info.ssd_mib)
       stats.push(
         ["磁盘恢复 · 写入", number(r.disk_hits || 0) + " token · " + number(r.disk_saved || 0, 1) + " MiB"],

@@ -86,6 +86,12 @@ def parser():
     launch.add_argument("--max-output", type=int)
     launch.add_argument("--prefill", type=int)
     launch.add_argument(
+        "--lookup",
+        type=int,
+        choices=(8, 16),
+        help="Experimental verified prompt copying on text turns. Requires native KV",
+    )
+    launch.add_argument(
         "--kv-bits",
         type=int,
         choices=(4, 8, 16),
@@ -494,6 +500,13 @@ def execute(a):
                     "Context admission limits are unchanged.",
                     flush=True,
                 )
+            if a.lookup:
+                if spec.bits != 4 or (
+                    spec.vision and (spec.draft_kind != "mtp" or not spec.draft or plan.block < 2)
+                ):
+                    raise ValueError("--lookup requires 4-bit Qwen3 text or a 4-bit hybrid with MTP")
+                plan = replace(plan, lookup=a.lookup)
+                print("Prompt lookup is experimental and applies only to text turns.", flush=True)
             if a.cache_edits:
                 if not spec.vision:
                     raise ValueError("--cache-edits requires a hybrid model. Text KV can already rewind")

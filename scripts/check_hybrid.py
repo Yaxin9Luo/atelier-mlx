@@ -15,6 +15,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from atelier_mlx.backends.lookup import Lookup
 from atelier_mlx.backends.vision import Vision
 from atelier_mlx.cache import state_position
 from atelier_mlx.config import MIB, Policy, pressure
@@ -133,6 +134,7 @@ def exercise(path):
         edits=False,
         anchor=0,
         bits=16,
+        lookup=0,
         hot=0,
         temp=0,
         top_p=1.0,
@@ -141,7 +143,7 @@ def exercise(path):
             images=list(images), temp=temp, seed=77, top_p=top_p, cap=cap, scope="fixture"
         )
         policy = Policy(
-            2048, cap, step, width, width, cache_edits=edits, kv_bits=bits, hot_mib=hot
+            2048, cap, step, width, width, cache_edits=edits, kv_bits=bits, lookup=lookup, hot_mib=hot
         )
         estimated = backend.estimate(ids, turn.images)
         full, anchors = backend.expand(ids, turn.images)
@@ -219,6 +221,30 @@ def exercise(path):
         replayed, row = window(seq, 3, bits=bits)
         assert expected == replayed and row["reused"] == len(seq) - 1
     print("post-stop state released and exact retry preserved at all three precisions")
+    # Deterministically exercise acceptance, rejection and resuming MTP.
+    # Only this fault-injection fixture has access to reference tokens.
+    for temp, top_p in ((0, 1.0), (0.65, 0.92)):
+        backend.reset()
+        baseline, _ = window(seq, 3, cap=48, temp=temp, top_p=top_p)
+        for width in (8, 16):
+            for keep in (0, 1, 5, width - 1):
+                backend.reset()
+
+                def propose(self, remaining, keep=keep, baseline=baseline):
+                    count = len(self.output)
+                    if count < 8 or remaining < 5 or count % 3 == 0:
+                        return []
+                    tokens = baseline[count : count + min(self.width, remaining) - 1]
+                    return [t if j < keep else (t + 1) % 127 for j, t in enumerate(tokens)]
+
+                with patch.object(Lookup, "propose", propose):
+                    for _ in range(2):
+                        replayed, row = window(
+                            seq, 3, cap=len(baseline), lookup=width, temp=temp, top_p=top_p
+                        )
+                        assert replayed == baseline and row.get("lookup_rounds", 0) > 0
+                        assert row["lookup_accepted"] <= row["lookup_proposed"]
+    print("alternating lookup and MTP, including partial rejection and exact retries, passed")
     for length, step in ((76, 32), (128, 128), (129, 512), (254, 64), (255, 128), (256, 128), (257, 32)):
         backend.reset()
         sample = seq[:length]

@@ -5,6 +5,7 @@ from __future__ import annotations
 from ..cache import attention_format, common, state_position
 from ..config import MIB
 from ..resident import Prompt, shrink
+from .lookup import enabled
 
 
 class Text:
@@ -93,20 +94,42 @@ class Text:
                 end = len(ids) - 128 if self.disk.interval else used + done
                 self.disk.write(turn.scope, ids, [], end, self.state, stats)
 
-        seq = stream_generate(
-            self.model,
-            self.tok,
-            ids[used:],
-            prompt_cache=self.state,
-            sampler=make_sampler(temp=turn.temp, top_p=turn.top_p),
-            max_tokens=turn.cap,
-            prefill_step_size=chunk,
-            prompt_progress_callback=progress,
-        )
+        sampler = make_sampler(temp=turn.temp, top_p=turn.top_p)
+        use_lookup = enabled(turn, policy)
+        if use_lookup:
+            from .lookup_text import compatible, stream
+
+            if not compatible(self.model):
+                raise ValueError("Prompt lookup requires affine Qwen3 text weights")
+            seq = stream(
+                self.model,
+                self.tok,
+                ids,
+                used,
+                self.state,
+                turn,
+                chunk,
+                progress,
+                sampler,
+                policy.lookup,
+                stats,
+            )
+        else:
+            seq = stream_generate(
+                self.model,
+                self.tok,
+                ids[used:],
+                prompt_cache=self.state,
+                sampler=sampler,
+                max_tokens=turn.cap,
+                prefill_step_size=chunk,
+                prompt_progress_callback=progress,
+            )
         try:
             for step in seq:
-                generated.append(int(step.token))
-                yield int(step.token), step.text, step.finish_reason
+                part = step if use_lookup else (int(step.token), step.text, step.finish_reason)
+                generated.append(part[0])
+                yield part
         finally:
             seq.close()
         mx.synchronize()

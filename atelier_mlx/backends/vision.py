@@ -5,6 +5,7 @@ from __future__ import annotations
 from ..cache import Checkpoints, attention_format, state_position
 from ..config import MIB, load_json
 from ..resident import Prompt, parking_limit, shrink
+from .lookup import enabled
 from .pixels import Pixels, reserve
 
 MIN_EDIT_REUSE = 64
@@ -276,6 +277,12 @@ class Vision:
             rope_deltas=d,
         )
 
+        if block > 1 and self.draft_kind == "mtp" and enabled(turn, policy):
+            from .lookup_hybrid import stream
+
+            series = stream(
+                series, lm, self.draft, state, ids, turn, self.tok, block, policy.lookup, stats
+            )
         det = self.tok.detokenizer
         generated = []
         last_mark = n_in

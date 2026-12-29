@@ -305,8 +305,13 @@ class Policy:
     compact_tools: bool = False
     hot_mib: int = 0
     kv_bits: int = 16
+    lookup: int = 0
 
     def __post_init__(self):
+        if type(self.lookup) is not int or self.lookup not in (0, 8, 16):
+            raise ValueError("Expected lookup width 0, 8 or 16")
+        if self.lookup and self.kv_bits != 16:
+            raise ValueError("Prompt lookup requires native KV precision")
         if type(self.kv_bits) is not int or self.kv_bits not in (4, 8, 16):
             raise ValueError("Expected a 4, 8 or 16 bit attention cache")
 
@@ -341,6 +346,8 @@ class Policy:
             data.pop("hot_mib")
         if self.kv_bits == 16:
             data.pop("kv_bits")
+        if not self.lookup:
+            data.pop("lookup")
         return data
 
 
