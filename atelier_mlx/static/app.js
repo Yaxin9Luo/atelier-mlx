@@ -23,12 +23,14 @@
   const sum = (rows, k) => rows.reduce((s, r) => s + (r[k] || 0), 0);
   const ratio = (a, b) => (b ? (100 * a) / b : null);
   const local = (t) =>
-    new Date(t * 1000).toLocaleTimeString("zh-CN", {
-      hour12: false,
-      hour: "2-digit",
-      minute: "2-digit",
-      second: "2-digit",
-    });
+    Number.isFinite(t)
+      ? new Date(t * 1000).toLocaleTimeString("zh-CN", {
+          hour12: false,
+          hour: "2-digit",
+          minute: "2-digit",
+          second: "2-digit",
+        })
+      : "";
   const label = (n) => "#" + String(n).padStart(3, "0");
   const median = (vs) => {
     const a = vs.filter(Number.isFinite).sort((a, b) => a - b);
@@ -380,7 +382,9 @@
           ? paused
             ? "已暂停"
             : "同步于 " + local(Date.now() / 1000)
-          : new Date(data.info.since * 1000).toLocaleString("zh-CN");
+          : Number.isFinite(data.info.since)
+            ? new Date(data.info.since * 1000).toLocaleString("zh-CN")
+            : "已移除时间戳";
     $("sid").textContent = data.info.id;
     $("freeze").hidden = !live;
     $("freeze").textContent = paused ? "继续刷新" : "暂停刷新";

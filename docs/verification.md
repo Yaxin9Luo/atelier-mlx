@@ -2,6 +2,10 @@
 
 2026-12-29 · Apple M4 Max · 36 GiB 统一内存 · CPython 3.12.8。使用 [macOS 依赖约束](../constraints-macos-312.txt) 中的 MLX 0.33.0、MLX-LM 0.32.2、MLX-VLM 0.8.6 和 Transformers 5.27.1。以下为单台机器上的工程验收，未做跨机器性能排名。
 
+## 不加载模型复算结果
+
+在仓库根目录运行 `python3 -m benchmarks.replay --open`。Python 3.11+ 即可。脚本从 [12 条计时记录](../benchmarks/m4-max-qwen3-4b.csv) 和[机器与标定配置](../benchmarks/config.json) 重建交互看板，复用正式基准的统计代码。去掉 `--open` 只打印结果。公开样本只提供逐对比对的布尔结果，独立核对 token ID 需要实际重跑。
+
 ## 4B 前缀复用
 
 ```sh

@@ -1,0 +1,100 @@
+{
+  "model": {
+    "alias": "qwen4",
+    "family": "qwen3",
+    "bits": 4,
+    "weights_gib": 2.11,
+    "context": 262144,
+    "kv_bytes": 147456,
+    "vision": false,
+    "draft": false
+  },
+  "hardware": {
+    "chip": "Apple M4 Max",
+    "memory_gib": 36.0,
+    "supported": true
+  },
+  "policy": {
+    "context": 32768,
+    "output": 4096,
+    "prefill": 512,
+    "block": 1,
+    "long_block": 1,
+    "threshold": 65536
+  },
+  "mode": "off",
+  "tuned": true,
+  "calibration": {
+    "axis": "prefill",
+    "pick": 512,
+    "baseline": 512,
+    "report": [
+      {
+        "option": 512,
+        "stable": true,
+        "relative": 1.0,
+        "passed": false,
+        "metrics": [
+          {
+            "load": "table",
+            "relative": 1.0,
+            "seconds": 1.3856,
+            "ttft": 0.9513,
+            "tps": 89.82
+          },
+          {
+            "load": "code",
+            "relative": 1.0,
+            "seconds": 1.3627,
+            "ttft": 0.8121,
+            "tps": 70.83
+          }
+        ]
+      },
+      {
+        "option": 128,
+        "stable": true,
+        "relative": 0.9815,
+        "passed": false,
+        "metrics": [
+          {
+            "load": "table",
+            "relative": 0.9394,
+            "seconds": 1.4751,
+            "ttft": 0.9804,
+            "tps": 78.84
+          },
+          {
+            "load": "code",
+            "relative": 1.0254,
+            "seconds": 1.3289,
+            "ttft": 0.8108,
+            "tps": 75.64
+          }
+        ]
+      },
+      {
+        "option": 1024,
+        "stable": true,
+        "relative": 1.0031,
+        "passed": false,
+        "metrics": [
+          {
+            "load": "table",
+            "relative": 0.9567,
+            "seconds": 1.4484,
+            "ttft": 0.9203,
+            "tps": 73.85
+          },
+          {
+            "load": "code",
+            "relative": 1.0518,
+            "seconds": 1.2956,
+            "ttft": 0.77,
+            "tps": 74.37
+          }
+        ]
+      }
+    ]
+  }
+}

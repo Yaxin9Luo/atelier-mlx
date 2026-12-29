@@ -1,10 +1,12 @@
 # Atelier MLX on Apple Silicon
 
-[中文说明](../README.md) · [Client setup](clients.md) · [Verification](verification.md)
+[Home](../README.md) · [中文说明](../README.zh-CN.md) · [Client setup (中文)](clients.md) · [Benchmark method](../benchmarks/README.md)
 
 Atelier serves one Qwen checkpoint on a Mac and shows where latency and unified memory go. It supports local Messages, Chat Completions and stateless Responses clients, including streaming and function calls. The agent keeps control of tools. The interface is in Chinese.
 
 ## Run
+
+From the repository root, `python3 -m benchmarks.replay --open` recomputes the published 4B measurements and opens the offline dashboard in a browser. Python 3.11+ is sufficient. `./atelier demo --open` is a separate, simulated session with invented 27B timings.
 
 Use an arm64 terminal with [uv](https://docs.astral.sh/uv/) or CPython 3.12. Run these from the checkout. The service binds to `127.0.0.1:8765`. The first explicit download is about 2.3 GB.
 
@@ -15,11 +17,26 @@ Use an arm64 terminal with [uv](https://docs.astral.sh/uv/) or CPython 3.12. Run
 ./atelier serve qwen4 --open --idle 600
 ```
 
-From a second terminal in the same directory, run `./atelier ask 'How does a prefix cache work?'`. Stop with Ctrl+C. The idle timer counts inference traffic only. Visit `http://127.0.0.1:8765/` for the live dashboard. For a synthetic preview without weights, use `./atelier demo --open` with Python 3.11 or newer.
+From a second terminal in the same directory, run `./atelier ask 'How does a prefix cache work?'`. Stop with Ctrl+C. The idle timer counts inference traffic only. Visit `http://127.0.0.1:8765/` for the live dashboard.
 
 For the Qwen3.8-27B vision and MTP path, stop the 4B instance, run `./install.sh vision`, then `./atelier fetch qwen27` and `./atelier serve qwen27 --open --idle 600`. Allow about 16.3 GB for this separate download. For existing trusted MLX files, skip `fetch` and point `./atelier link NAME DIRECTORY [--draft MTP_DIRECTORY]` at local copies.
 
 The small preset is Qwen3-4B-Instruct-2507. The new standalone service was tested end to end with that checkpoint. The hybrid tests use a tiny random model and actual MLX kernels. Full 27B timing, long-context stability and agent task quality still need a separate run.
+
+## Connect a client
+
+For a local Chat Completions call with the Python standard library, run this from the checkout in the second terminal. The subshell limits the temporary environment to the example. Avoid shell tracing, which can print credentials.
+
+```sh
+(
+  set +x
+  settings=$(./atelier env openai) || exit 1
+  eval "$settings"
+  .venv/bin/python examples/local_chat.py
+)
+```
+
+The server accepts `POST /v1/messages`, `POST /v1/chat/completions` and `POST /v1/responses`, including HTTP streaming and declared functions. Include the complete history on every request. Supply an `Authorization: Bearer …` or `x-api-key` header. Remote images, hosted tools, `previous_response_id`, strict structured outputs and WebSockets are outside the supported subset. See [Claude Code and Codex CLI shell examples](clients.md).
 
 ## Measure
 

@@ -1,0 +1,6 @@
+include atelier install.sh constraints-macos-312.txt README.zh-CN.md CONTRIBUTING.md SECURITY.md
+recursive-include benchmarks *.py *.md *.csv *.json
+recursive-include docs *.md *.png *.svg
+recursive-include examples *.py
+recursive-include scripts *.py
+recursive-include tests *.py
