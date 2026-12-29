@@ -845,6 +845,36 @@ def paired_forks(root):
     return report
 
 
+def field_wakes(root):
+    rows = table("field_wakes27", "index", root)
+    require(len(rows) == 3, "Incomplete 27B unload cycle")
+    for i in range(3):
+        r = rows[i,]
+        require(r["bits"] == 16 and r["start_cold"] == r["ssd"] == 1, "Wrong wake conditions")
+        require(r["exact"] == r["symbol_lines"] == 1 and r["excerpts"] == 2, "Recovered answer mismatch")
+        require(
+            r["host_reuses"] == r["reloads"] == i + 1 and r["preflights"] == 3, "Wake or count missing"
+        )
+        require(
+            r["reused"] == (0, 1582, 2565)[i] and r["disk_parts"] == (0, 2, 3)[i],
+            "Unexpected disk chain",
+        )
+        require(0 < r["startup_s"] <= r["queue_s"] < r["wall_s"], "Startup is part of queue")
+        if i:
+            require(r["idle_mib"] == 0 and r["freed_mib"] > 14000, "Model still held between jobs")
+        require(
+            r["timing_unstable"] and r["peak_pressure"] == 2 and r["swap_mib"] == 3,
+            "Missing system note",
+        )
+    require(rows[1,]["input"] == rows[2,]["input"] == 2693, "Retry changed")
+    return dict(
+        correct=sum_field(rows.values(), "exact"),
+        counts=sum_field(rows.values(), "preflights"),
+        recovered=[rows[i,]["reused"] for i in range(3)],
+        stable=False,
+    )
+
+
 def analyze(root=EVIDENCE):
     return dict(
         branches=branches(root),
@@ -871,6 +901,7 @@ def analyze(root=EVIDENCE):
         symbol_answers=symbol_answers(root),
         growth_wakes=growth_wakes(root),
         paired_forks=paired_forks(root),
+        field_wakes=field_wakes(root),
         trim_answers=trim_answers(root),
     )
 

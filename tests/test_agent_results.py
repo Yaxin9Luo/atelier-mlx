@@ -11,6 +11,12 @@ from scripts.measure_tools import verify_pair
 
 
 class AgentResultsTests(TestCase):
+    def test_real_27b_wakes_after_source_excerpts(self):
+        self.assertEqual(
+            memory()["field_wakes"],
+            dict(correct=3, counts=9, recovered=[0, 1582, 2565], stable=False),
+        )
+
     def test_replaying_a_second_trim_with_and_without_weight_unloads(self):
         data = memory()
         for key, n in (("growth_wakes", 3), ("paired_forks", 2)):

@@ -264,11 +264,14 @@ An unloaded worker can serve CPU counts while macOS still reports too little rec
 
 With `--keep-symbols`, 22 text counts on Qwen3-4B and 24 counts on Qwen3.8-27B (including two image requests) matched the rendered reference in CPU-only standby. The ordinary control matched 14 and 16. Each group included one rejected overflow without a model load. In a separate 4B SSD check, three wakes answered the named field correctly, with nine matching counts. The second and third restored 1,411 and 2,378 of 2,506 positions.
 
+A [full 27B wake check](agent/field_wakes27.csv) ran the local server and three real generations with named excerpts and native KV. It read the named setting correctly on all three requests and matched all nine preflight counts. The append restored 1,582 of 2,693 positions from two parts. The retry restored 2,565 of 2,693 from three. Both intervening unloads reported zero active MLX bytes. This run materialized text weights in groups of eight layers with an additional lab memory guard. A system warning and 3 MiB of machine-wide swap-out invalidate a latency comparison. Previous attempts that stopped during loading or lacked headroom supply no successful wake evidence. The command below exercises the same endpoint with the normal loader.
+
 Three initial 27B attempts stopped early. Two encountered a temporary headroom refusal after releasing memory and one observed a 1 MiB increase in system-wide swap-outs. These do not count as completed wake cycles. During one unload the estimate rose from 12,146 to 14,586 MiB, still short of the 17,766 MiB floor.
 
 ```sh
 python -m scripts.check_standby qwen27 --preflight-only --keep-symbols
 python -m scripts.check_standby qwen4 --start-standby --keep-symbols --ssd
+python -m scripts.check_standby qwen27 --start-standby --keep-symbols --ssd
 ```
 
 ### Reusing CPU objects on wake
