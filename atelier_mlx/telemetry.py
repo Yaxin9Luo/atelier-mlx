@@ -30,7 +30,7 @@ cache_mib idle_mib idle_branches evictions hot_hit reclaimed_mib tool_anchor roo
 kv_mib recurrent_mib kv_capacity checkpoints park_saved_mib parked_prefix output_limit tool_rejected
 pressure_step pressure_trim disk_parts disk_rows disk_base disk_skips disk_delta disk_root_saved disk_root_hit
 disk_live disk_avoided_mib disk_skipped_parts
-tokenizer_reused tokenizer_local park_anchor visual_mib grouped_calls idle_trim_mib stop_trim
+tokenizer_reused tokenizer_parked tokenizer_local park_anchor visual_mib grouped_calls idle_trim_mib stop_trim
 lookup_rounds lookup_proposed lookup_accepted retained_input
 """.split()
 )

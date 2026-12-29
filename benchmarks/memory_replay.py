@@ -417,6 +417,23 @@ def standby(root):
     )
 
 
+def branch_encoding(root):
+    rows = table("branch_encoding", "model rows case", root)
+    require(len(rows) == 16, "Missing tokenizer detour measurements")
+    summary = {}
+    for model in ("qwen4", "qwen27"):
+        for size in (144, 620):
+            for case in ("retry", "prepend", "replace", "move"):
+                r = rows[model, size, case]
+                require(r["exact"] and r["repeats"] == 12, "Check full token identity")
+                require(0 < r["skipped"] <= r["input"] and 0 < r["charged"] < 2**20, "Bad index")
+                if case == "retry":
+                    require(r["skipped"] == r["input"], "Missed a retry")
+                require(min(r["original_ms"], r["parked_ms"]) > 0, "Missing CPU timing")
+                summary[f"{model}/{size}/{case}"] = [r["original_ms"], r["parked_ms"]]
+    return summary
+
+
 def analyze(root=EVIDENCE):
     return dict(
         branches=branches(root),
@@ -432,6 +449,7 @@ def analyze(root=EVIDENCE):
         bridges=bridges(root),
         cold_cuts=cold_cuts(root),
         standby=standby(root),
+        branch_encoding=branch_encoding(root),
     )
 
 

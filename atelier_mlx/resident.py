@@ -12,6 +12,7 @@ from dataclasses import dataclass
 
 from .cache import Checkpoints, capacity, common
 from .config import MIB
+from .encoding import TokenIndex
 
 ENTRY_OVERHEAD = 65536
 TOKEN_OVERHEAD = 40
@@ -75,11 +76,13 @@ class Prompt:
     # Length of the original full prompt prefill (excludes the last input
     # token), and its chunk size. Cropping never creates a new partial chunk.
     prefill: tuple[int, int] | None = None
+    tokens: TokenIndex | None = None
 
     @property
     def charge(self):
         # Budget tensor payload, the ID list, and an allowance for Python objects.
-        return self.size + TOKEN_OVERHEAD * len(self.ids) + ENTRY_OVERHEAD
+        extra = self.tokens.charge if self.tokens else 0
+        return self.size + TOKEN_OVERHEAD * len(self.ids) + ENTRY_OVERHEAD + extra
 
     def usable(self, overlap, total, aligned=None):
         limit = min(overlap, total - 1)
@@ -251,9 +254,16 @@ class Branches:
             self.evictions += 1
         return before - self.used
 
-    def park(self, scope, entry, stats=None):
+    def indexes(self, scope):
+        for owner, entry in self.idle:
+            if owner == scope and entry.tokens is not None:
+                yield entry.tokens
+
+    def park(self, scope, entry, stats=None, *, spans=None):
         if not self.budget or scope is None or not entry or not entry.ids:
             return
+        entry.tokens = None
+        original = entry
         if entry.charge > self.budget:
             before = entry.charge
             entry = entry.fit(self.budget)
@@ -271,8 +281,22 @@ class Branches:
         entry.parked_at = time.monotonic()
         self.idle.append((scope, entry))
         self.used += entry.charge
+        # CPU indexes are strictly opportunistic. Never trim a GPU checkpoint
+        # or reject a branch just to keep its tokenizer acceleration.
+        if self.used > self.budget:
+            for _, item in self.idle:
+                if item.tokens is not None:
+                    self.used -= item.tokens.charge
+                    item.tokens = None
+                if self.used <= self.budget:
+                    break
         if self.used > self.budget:
             self._balance(stats)
+        if spans is not None and spans.scope == scope and self.idle and self.idle[-1][1] is original:
+            index = spans.snapshot()
+            if index is not None and self.used + index.charge <= self.budget:
+                original.tokens = index
+                self.used += index.charge
 
     def _balance(self, stats):
         """Keep recent retries first, then use remaining space for a deep prefix.
@@ -311,7 +335,7 @@ class Branches:
         if saved and stats is not None:
             stats["idle_trim_mib"] = round(saved / MIB, 2)
 
-    def switch(self, backend, previous, turn, ids, stats, *, aligned=None):
+    def switch(self, backend, previous, turn, ids, stats, *, aligned=None, spans=None):
         """Activate only a verifiable match in this scope. An ordinary continuation
         keeps its active cache. Preserve unrelated forks without deep-copying KV.
         """
@@ -356,10 +380,11 @@ class Branches:
         if found is not None:
             _, selected = self.idle.pop(found)
             self.used -= selected.charge
+            selected.tokens = None
         elif side:
             selected = current.fork(best)
             stats.update(fork_prefix=best)
-        self.park(previous, current, stats)
+        self.park(previous, current, stats, spans=spans)
         backend.activate(selected)
         stats["hot_hit"] = int(found is not None)
 

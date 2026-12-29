@@ -280,7 +280,10 @@ class Engine:
         return max(0, before - mx.get_active_memory())
 
     def prepare(self, turn, count=False, *, stats=None, accepted=None, wake=None):
-        encoding = self.spans.prepare(turn.scope) if self.spans and not turn.images else None
+        encoding = None
+        if self.spans and not turn.images:
+            parked = self.branches.indexes(turn.scope) if self.policy.hot_mib else ()
+            encoding = self.spans.prepare(turn.scope, parked=parked)
 
         def encode(messages):
             return qwen_tokens(self.backend.tok, messages, turn.tools, turn.mode, encoding=encoding)
@@ -336,6 +339,7 @@ class Engine:
                     ids,
                     stats if stats is not None else {},
                     aligned=self.policy.chunk(n) if self.policy.aligned_prefill else None,
+                    spans=self.spans,
                 )
             elif self.scope != turn.scope:
                 self.backend.reset()

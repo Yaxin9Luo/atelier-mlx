@@ -53,6 +53,16 @@ python -m scripts.measure_receipts qwen4 --branch
 python -m scripts.measure_windows qwen4 qwen27 --context 8192 --output 1024 --restart-every 16 --shape mixed --compare-cuts --phases 512
 ```
 
+### Preserve tokenization on a detour
+
+An idle branch can use spare room in its existing byte budget for the last accepted text index. Reclaim the CPU index before trimming or evicting a model checkpoint. Counts do not refresh the branch lifetime. The index belongs to the same session and is never written to disk.
+
+The [tokenizer-only replay](agent/branch_encoding.csv) uses two real tokenizers, a synthetic Python manifest, and placeholder tensor sizes to exercise the parking policy. It alternates test order for 12 repeats over 16 cells. Full token IDs matched in every comparison. On the 19,223-position 27B retry, the median template and tokenization time after a detour was 9.701 ms with the previous active-only policy and 0.159 ms with the parked index. Moving half the file saved only 1.322 ms. Smaller changed files below the line-split threshold saw little effect. These are CPU milliseconds. They do not predict generation time, usable GPU capacity or KV reuse.
+
+```sh
+.venv/bin/python -m scripts.measure_branch_encoding qwen4 qwen27 --repeats 12
+```
+
 ### Read only the missing segments
 
 In a [two-part 4B checkpoint](agent/bridges4.csv), a restored parent supplied 767 KV rows. The child held the remaining 959. Both paths resumed at 1,726 of 1,854 positions. We alternate reading the whole chain and using the proven in-memory ancestor. The timing is for the child request alone, with the earlier parent request common to both arms. All 12 responses matched the original token IDs within their KV precision. The tiny hybrid check also verifies that the original recurrent root survives the join at each precision.

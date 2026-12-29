@@ -1,4 +1,4 @@
-"""Bounded CPU tokenization reuse for one admitted Qwen text prompt.
+"""Bounded CPU tokenization reuse for admitted Qwen text prompts.
 
 Always render the current template. Reuse at explicit message boundaries
 and certified pre-tokenizer breaks inside large source files. This says
@@ -12,6 +12,7 @@ import json
 import re
 import zlib
 from array import array
+from dataclasses import dataclass
 
 START = "<|im_start|>"
 MAX_SPANS = 1024
@@ -111,6 +112,16 @@ def supports(tok):
         return False
 
 
+@dataclass(frozen=True, slots=True, repr=False)
+class TokenIndex:
+    """One admitted text rendering. No tokenizer, template or MLX references."""
+
+    scope: str
+    spans: dict
+    files: dict
+    charge: int
+
+
 class TextSpans:
     """Retain only token IDs and hashes of the last admitted text prompt."""
 
@@ -125,19 +136,36 @@ class TextSpans:
         self.spans = {}
         self.files = {}
 
-    def prepare(self, scope):
-        return Encoding(self, scope)
+    def snapshot(self):
+        if not self.spans or self.scope is None:
+            return None
+        # Reuse immutable arrays. Budget as if every page had its own copy,
+        # including room for hash keys, containers and array over-allocation.
+        charge = 4096 + sum(512 + 5 * len(v) for v in self.spans.values())
+        charge += sum(512 + 128 * len(v) for v in self.files.values())
+        return TokenIndex(self.scope, self.spans, self.files, charge)
+
+    def prepare(self, scope, *, parked=()):
+        return Encoding(self, scope, parked)
 
 
 class Encoding:
     """A request may render several alternatives including non-committing probes."""
 
-    def __init__(self, owner, scope):
+    def __init__(self, owner, scope, parked=()):
         self.owner = owner
         self.scope = scope
         self.pending = []
         self.previous = owner.spans if scope == owner.scope else {}
         self.files = owner.files if scope == owner.scope else {}
+        self.borrowed = {}
+        for index in parked:
+            if index.scope != scope:
+                continue
+            if not self.borrowed:
+                self.files = self.files.copy()
+            self.borrowed.update(index.spans)
+            self.files.update(index.files)
         self.staged = {}
         self.staged_size = 0
 
@@ -176,10 +204,14 @@ class Encoding:
         spans, index, ids = {}, {}, []
         reused = 0
         local = 0
+        parked = 0
         for key, piece in self.chunks(text, index):
             tokens = self.previous.get(key)
             if tokens is not None:
                 reused += len(tokens)
+            elif self.borrowed and (tokens := self.borrowed.get(key)) is not None:
+                reused += len(tokens)
+                parked += len(tokens)
             elif (tokens := self.staged.get(key)) is not None:
                 local += len(tokens)
             else:
@@ -196,7 +228,7 @@ class Encoding:
                 spans[key] = tokens
         if len(ids) <= self.owner.limit:
             files = {k: group for k, group in index.items() if all(key in spans for key in group)}
-            self.pending.append((ids, spans, files, reused, local))
+            self.pending.append((ids, spans, files, reused, local, parked))
         return ids
 
     def retain(self, ids):
@@ -209,11 +241,13 @@ class Encoding:
         # Count-only requests and failed admission never reach this point.
         # Do not retain full logs when a different, shorter prompt was used.
         self.owner.clear()
-        for rendered, spans, files, reused, local in self.pending:
+        for rendered, spans, files, reused, local, parked in self.pending:
             if ids is rendered:
                 self.owner.scope, self.owner.spans, self.owner.files = self.scope, spans, files
                 if stats is not None:
                     stats["tokenizer_reused"] = reused
+                    if parked:
+                        stats["tokenizer_parked"] = parked
                     if local:
                         stats["tokenizer_local"] = local
                 break

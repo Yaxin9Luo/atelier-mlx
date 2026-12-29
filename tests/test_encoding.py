@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 from atelier_mlx.encoding import MAX_SPANS, START, TextSpans, line_safe, pieces, supports
 from atelier_mlx.protocol import qwen_tokens
+from atelier_mlx.resident import Branches, Prompt
 from atelier_mlx.telemetry import sanitize
 
 
@@ -46,6 +47,52 @@ class EncodingTests(unittest.TestCase):
         self.assertEqual(self.run_turn(self.a, "second"), 0)
         self.assertEqual(self.run_turn("no boundary" + self.a, "second"), 0)
         self.assertFalse(self.cache.spans)
+
+    def test_project_round_trip_never_changes_count_or_borrows_foreign_ids(self):
+        self.run_turn(self.a, "a")
+        pool = Branches(1)
+        p = Prompt(list(self.a.encode()), None, 2048)
+        original = p.charge
+        pool.park("a", p, spans=self.cache)
+        self.assertGreater(pool.used, original)
+        self.assertEqual(pool.used, p.charge)
+        self.run_turn(self.b, "b")
+        self.assertFalse(list(pool.indexes("b")))
+        # Even a mismatched index passed by an over-broad caller is ignored.
+        for scope, hits in (("b", 0), ("new", 0), ("a", len(self.a))):
+            enc = self.cache.prepare(scope, parked=pool.indexes("a"))
+            before = self.tok.encoded
+            self.assertEqual(enc(self.a), list(self.a.encode()))
+            self.assertEqual(self.tok.encoded - before, len(self.a) - hits)
+        self.assertEqual(self.cache.scope, "b")
+        enc = self.cache.prepare("a", parked=pool.indexes("a"))
+        ids = enc(self.a + self.b)
+        stats = {}
+        enc.commit(ids, stats)
+        self.assertEqual(ids, list((self.a + self.b).encode()))
+        self.assertEqual(stats["tokenizer_parked"], len(self.a))
+        self.assertEqual(stats["tokenizer_reused"], len(self.a))
+        self.assertEqual(sanitize(stats), stats)
+        with self.subTest("no lifetime extension from a count"):
+            self.assertEqual(pool.expire(2, now=p.parked_at + 3), p.charge)
+            self.assertEqual(pool.used, 0)
+            self.assertFalse(list(pool.indexes("a")))
+
+    def test_drop_tokenizer_index_before_displacing_a_physical_page(self):
+        self.run_turn(self.a, "a")
+        pool = Branches(1)
+        a = Prompt(list(self.a.encode()), None, 2048)
+        b = Prompt(list(self.b.encode()), None, 2048)
+        pool.budget = a.charge + b.charge
+        pool.park("a", a, spans=self.cache)
+        self.assertIsNotNone(a.tokens)
+        self.run_turn(self.b, "b")
+        pool.park("b", b, spans=self.cache)
+        self.assertEqual(pool.used, pool.budget)
+        self.assertIsNone(a.tokens)
+        self.assertIsNone(b.tokens)
+        self.assertEqual(pool.evictions, 0)
+        self.assertEqual(len(pool.idle), 2)
 
     def test_retains_only_actual_choice(self):
         enc = self.cache.prepare("first")
