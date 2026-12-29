@@ -23,7 +23,7 @@ else:
     from check_context import EXPECTED, INSPECT, trace
 
 
-def run(alias, lines, steps, repeats, prefill=None):
+def run(alias, lines, steps, repeats, prefill=None, formats=(16, 8, 4)):
     hardware = Hardware.detect()
     spec = resolve(alias)
     require_runtime(spec, hardware)
@@ -55,7 +55,7 @@ def run(alias, lines, steps, repeats, prefill=None):
                 raise RuntimeError("Memory guard interrupted the comparison")
 
         for rep in range(repeats):
-            for bits in (16, 8, 4) if not rep % 2 else (4, 8, 16):
+            for bits in formats if not rep % 2 else reversed(formats):
                 engine.reset()
                 engine.policy = replace(plan, kv_bits=bits)
                 for i, turn in enumerate(turns, 1):
@@ -76,7 +76,9 @@ def run(alias, lines, steps, repeats, prefill=None):
                             retry=retry,
                             correct=correct,
                             matched=matched,
-                            agrees_with_dense=outputs[i, 16] == answer.token_ids,
+                            agrees_with_dense=(
+                                outputs[i, 16] == answer.token_ids if (i, 16) in outputs else None
+                            ),
                             **answer.stats,
                         )
                         print(json.dumps(row), flush=True)
@@ -96,7 +98,17 @@ if __name__ == "__main__":
     parser.add_argument("--prefill", type=int)
     parser.add_argument("--steps", type=int, choices=range(1, 5), default=2)
     parser.add_argument("--repeats", type=int, choices=range(1, 5), default=1)
+    parser.add_argument(
+        "--bits",
+        nargs="+",
+        type=int,
+        choices=(16, 8, 4),
+        default=[16, 8, 4],
+        help="Restrict the precision sweep. Dense agreement is null without a dense control.",
+    )
     args = parser.parse_args()
     if not 1 <= args.lines <= 900 or args.lines * args.steps > 900:
         parser.error("Choose 1–900 log lines total")
-    raise SystemExit(0 if run(args.model, args.lines, args.steps, args.repeats, args.prefill) else 1)
+    formats = sorted(set(args.bits), reverse=True)
+    passed = run(args.model, args.lines, args.steps, args.repeats, args.prefill, formats)
+    raise SystemExit(0 if passed else 1)

@@ -132,6 +132,17 @@ class Checkpoints:
                     protected = {self.prompt_end - 1, self.parking, self.anchor or self.boundary}
             del self.marks[min(k for k in self.marks if k not in protected)]
 
+    def _point(self, limit):
+        n = max((pos for pos in self.marks if pos <= limit), default=0)
+        if self.pin and n < self.pin[0] <= limit:
+            return self.pin[0]
+        return n
+
+    def usable(self, ids, images):
+        """Preview the real rollback cursor without changing the current branch."""
+        prefix = compatible(self.ids, ids, self.images, images)
+        return self._point(min(prefix, len(ids) - 1))
+
     def begin(self, owner, ids, images, make_empty):
         if owner is not self.owner or not ids:
             raise ValueError("Changed cache owner or empty input")
@@ -146,7 +157,7 @@ class Checkpoints:
         choices = self.marks.copy()
         if self.pin:
             choices[self.pin[0]] = self.pin[1]
-        n = max((n for n in choices if n <= limit), default=0)
+        n = self._point(limit)
         state = make_empty()
         if n:
             reason = "append" if n == len(self.ids) else "rewind"

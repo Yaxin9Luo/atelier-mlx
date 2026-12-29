@@ -334,6 +334,8 @@
       if (r.hot_hit) stats.push(["命中来源", "闲置分支"]);
       if (r.retained_input) stats.push(["断开后保留的输入", number(r.retained_input) + " token"]);
       if (r.disk_parts) stats.push(["SSD 恢复片段", number(r.disk_parts)]);
+      if (r.disk_delta) stats.push(["SSD 比内存多复用", number(r.disk_delta) + " token"]);
+      if (r.disk_skips) stats.push(["内存保护跳过恢复", number(r.disk_skips) + " 次"]);
       if (r.disk_rows) stats.push(["SSD 新写 KV 行 · 继承位置", number(r.disk_rows) + " · " + number(r.disk_base)]);
       if (r.fork_prefix) stats.push(["分支共享位置", number(r.fork_prefix) + " token"]);
       if (r.pressure_trim) stats.push(["请求中内存退让", r.pressure_step ? "后续分块上限 " + number(r.pressure_step) : "已释放可回收缓存"]);

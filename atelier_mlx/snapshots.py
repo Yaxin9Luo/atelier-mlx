@@ -22,6 +22,7 @@ from pathlib import Path
 
 from .cache import state_position
 from .config import MIB, home, private_dir
+from .memory import read_vm
 from .tune import key as model_key
 
 PATTERN = re.compile(
@@ -29,6 +30,7 @@ PATTERN = re.compile(
 )
 MAX_CHAIN = 8
 MAX_FILES = 24
+MIN_DISK_GAIN = 512  # avoid reading a large snapshot for a few trailing tokens
 CACHE_ERRORS = (KeyError, ValueError, OSError, RuntimeError, TypeError, IndexError)
 
 
@@ -266,20 +268,42 @@ class Snapshots:
             total -= victim.path.stat().st_size
             victim.path.unlink()
 
-    def load(self, scope, ids, anchors, make_empty, stats):
+    def load(self, scope, ids, anchors, make_empty, stats, *, resident=None):
+        """Prefer a substantially deeper exact prefix to a shorter resident fork.
+
+        Keep the live state until the disk chain passes validation. A corrupt
+        leaf or insufficient headroom must not displace a usable RAM prefix.
+        """
+        minimum = 1 if resident is None else resident + MIN_DISK_GAIN
+        if len(ids) <= minimum:
+            return None
         with measured(stats):
             index = {}
+            keys = {}
             for p in files(self.root):
                 page = Page.read(p)
                 if not 0 < page.end < len(ids) or p.stat().st_size > self.limit:
                     continue
-                if page.owner == prefix_key(self.identity, scope, ids, anchors, page.end):
+                if page.end not in keys:
+                    keys[page.end] = prefix_key(self.identity, scope, ids, anchors, page.end)
+                if page.owner == keys[page.end]:
                     index[page.uid] = page
             for page in sorted(index.values(), key=lambda p: p.end, reverse=True):
+                if page.end < minimum:
+                    break
                 try:
                     chain = ancestry(page, index)
                     size = sum(c.path.stat().st_size for c in chain)
                     if size > self.limit:
+                        continue
+                    vm = read_vm()
+                    # Account for loaded parts plus contiguous destinations.
+                    # Their peak overlaps the old branch until validation ends.
+                    floor = 1536 + (2 * size + MIB - 1) // MIB
+                    if (vm is None and resident is not None) or (
+                        vm and (vm.pressure != 1 or vm.reclaimable < floor)
+                    ):
+                        stats["disk_skips"] = stats.get("disk_skips", 0) + 1
                         continue
                     state = _restore(chain, make_empty())
                     for part in chain:
@@ -289,6 +313,8 @@ class Snapshots:
                     stats.update(
                         disk_hits=page.end, disk_mib=round(size / MIB, 2), disk_parts=len(chain)
                     )
+                    if resident is not None:
+                        stats["disk_delta"] = page.end - resident
                     return page.end, state
                 except CACHE_ERRORS:
                     # A corrupt leaf must not hide a usable ancestor.

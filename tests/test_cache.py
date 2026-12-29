@@ -51,6 +51,10 @@ class BoundaryTests(TestCase):
 
     def test_rollback_kv_and_recurrence_use_same_boundary(self):
         prev = self.start()
+        self.assertEqual(self.bank.usable(self.ids[:11] + [90, 91], []), 8)
+        self.assertEqual(self.bank.usable(self.ids, [(6, b"added")]), 4)
+        self.assertEqual(self.bank.usable(self.ids[:8], []), 4)
+        self.assertEqual(state_position(prev), 15)
         fork = self.bank.begin(self.owner, self.ids[:11] + [90, 91], [], blank)
         self.assertEqual((fork.n, fork.common, fork.reason), (8, 11, "rewind"))
         self.assertIs(prev[0], fork.cache[0])
@@ -195,6 +199,38 @@ class BoundaryTests(TestCase):
 
 
 class ColdTierTests(HomeTest):
+    def test_disk_only_supersedes_a_resident_branch_with_safe_headroom_and_gain(self):
+        disk = Snapshots("case", 4)
+        ids = list(range(2200))
+        tag = prefix_key("case", "a", ids, [], 1500)
+        path = disk.root / f"1500-{tag}-{'1' * 64}.safetensors"
+        path.write_bytes(b"stub")
+        vm = SimpleNamespace(pressure=1, reclaimable=4096)
+        with (
+            patch("atelier_mlx.snapshots.read_vm", return_value=vm) as mem,
+            patch("atelier_mlx.snapshots._restore", return_value="marked") as restore,
+        ):
+            self.assertIsNone(disk.load("a", ids, [], blank, {}, resident=989))
+            self.assertIsNone(disk.load("a", ids, [(3, b"changed")], blank, {}, resident=0))
+            self.assertIsNone(disk.load("b", ids, [], blank, {}, resident=0))
+            mem.assert_not_called()
+            for probe in (
+                None,
+                SimpleNamespace(pressure=2, reclaimable=4096),
+                SimpleNamespace(pressure=1, reclaimable=1536),
+            ):
+                mem.return_value = probe
+                stats = {}
+                self.assertIsNone(disk.load("a", ids, [], blank, stats, resident=988))
+                self.assertEqual(stats["disk_skips"], 1)
+            restore.assert_not_called()
+            mem.return_value = vm
+            stats = {}
+            result = disk.load("a", ids, [], blank, stats, resident=988)
+            self.assertEqual(result, (1500, "marked"))
+            self.assertEqual(stats["disk_delta"], 512)
+            restore.assert_called_once()
+
     def test_never_slice_a_mixed_stack_to_an_earlier_position(self):
         state = blank()
         advance(state, 33)

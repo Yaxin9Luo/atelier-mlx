@@ -26,7 +26,7 @@ peak_mib active_mib prefill_done status tools disk_hits disk_mib disk_saved disk
 requested_output headroom context_full excerpts compacted compact_round saved_tokens elided_bytes
 cache_mib idle_mib idle_branches evictions hot_hit reclaimed_mib tool_anchor root_anchor fork_prefix
 kv_mib recurrent_mib kv_capacity checkpoints park_saved_mib parked_prefix output_limit tool_rejected
-pressure_step pressure_trim disk_parts disk_rows disk_base
+pressure_step pressure_trim disk_parts disk_rows disk_base disk_skips disk_delta
 tokenizer_reused park_anchor visual_mib
 lookup_rounds lookup_proposed lookup_accepted retained_input
 """.split()

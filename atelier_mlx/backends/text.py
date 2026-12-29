@@ -65,12 +65,13 @@ class Text:
         def create():
             return attention_format(make_prompt_cache(self.model), policy.kv_bits)
 
-        if self.disk and self.state is None:
-            recovered = self.disk.load(turn.scope, ids, [], create, stats)
+        n = common(self.history, ids)
+        if self.disk:
+            live = min(n, len(ids) - 1) if self.state is not None else None
+            recovered = self.disk.load(turn.scope, ids, [], create, stats, resident=live)
             if recovered:
                 n, self.state = recovered
                 self.history = ids[:n]
-        n = common(self.history, ids)
         used = min(n, len(ids) - 1)
         if self.state is None or not used:
             reason = "cold" if not self.history else "no_match"

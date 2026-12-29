@@ -364,6 +364,15 @@ def exercise(path):
         restored, stats = window(bigger, 3, bits=bits)
         assert stats["disk_hits"] == len(bigger) - 128 and stats["disk_parts"] == 2
         assert restored == previous
+        side = seq[:296] + [5] * 111
+        window(side, 3, bits=bits, anchor=160)
+        ram = backend.bank.usable(bigger, [])
+        assert 0 < ram <= 296, ram
+        recovered, stats = window(bigger, 3, bits=bits)
+        assert stats["disk_delta"] == len(bigger) - 128 - ram and stats["disk_parts"] == 2
+        assert recovered == previous and not any(n <= ram for n in backend.bank.marks)
+        exact, stats = window(bigger, 3, bits=bits)
+        assert exact == previous and "disk_hits" not in stats
         # Damage only this temporary fixture's newest checkpoint. A corrupt
         # descendant must not invalidate its independent, complete ancestor.
         owner = prefix_key(backend.disk.identity, "fixture", bigger, [], len(bigger) - 128)

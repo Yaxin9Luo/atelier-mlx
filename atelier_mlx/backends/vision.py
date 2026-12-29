@@ -134,9 +134,11 @@ class Vision:
         def create():
             return attention_format(lm.make_cache(), policy.kv_bits)
 
-        if self.disk and self.bank.state is None:
-            recovered = self.disk.load(turn.scope, ids, anchors, create, stats)
+        if self.disk:
+            live = self.bank.usable(ids, anchors) if self.bank.state is not None else None
+            recovered = self.disk.load(turn.scope, ids, anchors, create, stats, resident=live)
             if recovered:
+                self.bank.clear()
                 n, self.bank.state = recovered
                 self.bank.ids = ids[:n]
                 self.bank.images = [a for a in anchors if a[0] < n]
