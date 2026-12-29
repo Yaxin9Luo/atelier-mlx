@@ -60,6 +60,9 @@ def parser():
     ref.add_argument("--draft", type=Path)
     ref.add_argument("--replace", action="store_true")
     command("unlink", "Forget a reference, never remove weights").add_argument("name")
+    from .project import register
+
+    register(command("handoff", "Save and verify a local, metadata-only coding checkpoint"))
     cache = command(
         "cache", "Inspect optional SSD snapshots, or explicitly clear all of them while stopped"
     )
@@ -362,6 +365,10 @@ def open_dashboard(port):
 
 
 def execute(a):
+    if a.command == "handoff":
+        from .project import run
+
+        return run(a)
     if a.command == "doctor":
         return doctor(a.json)
     if a.command == "fetch":

@@ -86,6 +86,23 @@ flowchart TD
   O --> A
 ```
 
+### 离线检查点
+
+使用原生客户端时，可以把持续有效的约束、未完成事项、下一步写到自己管理的任务文件里。完成一个阶段后，在本地显式记录这份文件和影响测试结果的源码、配置与测试输入。此命令独立运行，服务可以完全关闭。
+
+```sh
+# 假设 ./work 内已有这些文件，并且你刚刚运行并通过了 unit。
+./atelier handoff save --root ./work --task TASK.md --session order-fix \
+  --edited src/fee.py --watch tests/test_fee.py --watch pyproject.toml --passed unit
+
+# 压缩、重启或切换项目后，恢复前核对
+./atelier handoff check --root ./work --task TASK.md --session order-fix
+```
+
+检查结果的 `reported_checks` 来自调用者。命令不会运行测试，也无法察觉未列出的依赖和外部环境变化。任一文件修改、缺失或无法安全读取时，退出码为 1，隐藏此前全部结果。先读新的任务约束和变动文件，需时重新跑测试。用 `save --replace` 及完整清单更新记录。核对成功也仍要让客户端读取任务文件。服务不会自动把检查点拼进提示词。
+
+检查点按工作目录的实际路径、会话代号和任务文件相对路径隔离。最多 64 个普通文件，每个不超过 8 MiB。只接受以 ASCII 字母、数字或下划线开头的相对路径，后续可含点、横线和斜杠。禁止链接和上级目录。私有记录保存在 `ATELIER_HOME/handoffs`，含文件名、内容指纹和检查标签。使用 `./atelier handoff forget --root ./work --task TASK.md --session order-fix --yes` 只移除该检查点。
+
 ### 客户端交接
 
 已有 Claude Code 或 Codex 用户优先让客户端管理摘要。对于自己实现工具循环的应用，[handoff.py](../atelier_mlx/handoff.py) 提供可选组件，服务不会向原生客户端注入新工具或替它执行编辑。
