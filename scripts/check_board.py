@@ -41,6 +41,7 @@ def run():
         fixture["info"]["policy"].update(
             compact_tools=True,
             keep_symbols=True,
+            follow_lines=True,
             trim_excerpts=True,
             hot_mib=768,
             kv_bits=8,
@@ -68,6 +69,9 @@ def run():
             indexed_excerpts=1,
             symbol_lines=1,
             source_lines=1,
+            recalled_lines=1,
+            recall_tokens=13,
+            recall_suffix=1432,
             tiled_calls=512,
             gdn_blocks=96,
             gdn_replays=48,
@@ -219,6 +223,8 @@ def run():
             assert "沿用摘录位置" in page.locator("#detail").inner_text()
             assert "摘录匹配代码标识符" in page.locator("#detail").inner_text()
             assert "摘录匹配文件行号" in page.locator("#detail").inner_text()
+            assert "追问补回历史源码" in page.locator("#detail").inner_text()
+            assert "相对原摘录变化的后缀" in page.locator("#detail").inner_text()
             assert "3 条在用 · 本次节省 104 token" in page.locator("#detail").inner_text()
             assert "旧摘录快照目标" in page.locator("#detail").inner_text()
             assert "分块投影" in page.locator("#detail").inner_text()
@@ -237,6 +243,7 @@ def run():
             assert "二次缩短旧摘录" in page.locator("#config").inner_text()
             assert "重复往返拦截" in page.locator("#config").inner_text()
             assert "连续报错拦截" in page.locator("#config").inner_text()
+            assert "追问历史行号" in page.locator("#config").inner_text()
             assert "34.0 KiB" in page.locator("#config").inner_text()
             assert "4.91 s" in page.locator("#config").inner_text()
             assert "闲置卸载权重" in page.locator("#config").inner_text()

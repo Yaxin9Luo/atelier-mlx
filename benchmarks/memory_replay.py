@@ -991,8 +991,55 @@ def field_wakes(root):
     )
 
 
+def follow(root):
+    data = table("follow", "model logs follow case phase", root)
+    cases = ("python-line", "js-line", "env-line", "yaml-line")
+    studies = (("qwen4", 4, cases), ("qwen4", 8, cases), ("qwen27", 4, cases[:1]))
+    require(len(data) == 6 * sum(len(s[2]) for s in studies), "Missing follow-up pairs")
+    scores = {}
+    for model, logs, labels in studies:
+        for enabled in (0, 1):
+            asks = []
+            for case in labels:
+                warm, ask, retry = (
+                    data[model, logs, enabled, case, p] for p in ("warm", "ask", "retry")
+                )
+                base = data[model, logs, 0, case, "ask"]
+                require(
+                    warm["input"] == data[model, logs, 0, case, "warm"]["input"] and not warm["reused"],
+                    "Different start",
+                )
+                require(not warm["visible"] and not warm["recalled_lines"], "Visible before citation")
+                require(
+                    ask["input"] == base["input"] + ask["recall_tokens"], "Unaccounted citation cost"
+                )
+                require(retry["input"] == ask["input"] == retry["reused"] + 1, "Unexpected retry")
+                require(retry["same"] == 1 and retry["exact"] == ask["exact"], "Retry answer drift")
+                for r in (warm, ask, retry):
+                    require(
+                        r["excerpts"] == logs - 1 and r["reused"] <= r["common"] <= r["input"],
+                        "Invalid window",
+                    )
+                    require(r["exact"] in (0, 1) and r["output"] > 0, "Missing answer")
+                for r in (ask, retry):
+                    require(r["visible"] == r["recalled_lines"] == enabled, "Changed evidence")
+                    require(
+                        0 <= r["recall_tokens"] <= r["recall_suffix"] <= r["input"], "Unbounded recall"
+                    )
+                    require(bool(r["recall_tokens"]) == bool(enabled), "Unexpected added positions")
+                asks.append(ask)
+            scores[f"{model}/{logs}/{enabled}"] = dict(
+                exact=sum_field(asks, "exact"),
+                new=work(asks),
+                extra=sum_field(asks, "recall_tokens"),
+                ttft=round(mean(r["ttft_s"] for r in asks), 3),
+            )
+    return scores
+
+
 def analyze(root=EVIDENCE):
     return dict(
+        follow=follow(root),
         location_answers=location_answers(root),
         native_locations=native_locations(root),
         branches=branches(root),

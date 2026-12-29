@@ -145,6 +145,26 @@ do
 done
 ```
 
+### Later file citations
+
+What if the user names the line **after** compaction? The first request warms a fixed synthetic history. The follow-up changes only the final question, and the third request repeats it exactly. Both arms use `--compact-tools --keep-symbols`. Only the second enables `--follow-lines`. The current client request still includes the full original file. The optional view copies text into the original tool result only.
+
+| Model and tool history | Exact answers, off → on | Extra prompt positions per question | Total fresh positions, off → on | Mean first token in seconds, off → on |
+|---|---:|---:|---:|---:|
+| 4B, four reads | 0/4 → 4/4 | 13 | 109 → 5,727 | 0.066 → 1.664 |
+| 4B, eight reads | 0/4 → 4/4 | 13 | 109 → 8,711 | 0.061 → 1.969 |
+| 27B, four reads | 0/1 → 1/1 | 14 | 142 → 1,973 | 1.586 → 15.778 |
+
+For the single 27B example the changed text started after 488 shared positions. There was no usable recurrent checkpoint there. An exact retry reused 1,972 of 1,973 positions and reached its first token in 0.102 s. The two 4B histories use the same four questions. The 27B question is also one of those four. The costs are individual development observations under varying background load. These fixtures test access to historical evidence, not the freshness of a file or ability to fix a repository. [Counters for all 54 requests](agent/follow.csv).
+
+```sh
+python -m scripts.measure_follow qwen4 --logs 4
+python -m scripts.measure_follow qwen4 --logs 8
+python -m scripts.measure_follow qwen27 --logs 4 --cases python-line
+```
+
+Append `--render-only` to inspect exposure and the changed suffix without loading the model. All runs above used 4,096 positions, a 512-position reply reserve, a 32-token answer cap, single-token greedy decoding and native KV. The 27B run also used `--cache-edits`.
+
 ### What survives a second shortening?
 
 The [same eight questions with 14 logs](agent/trim_answers.csv) use a 4,096-position window, a 512-position reply reserve and an actual request for 32 output tokens. Both arms retain named fields, take nine cuts and excerpt 13 logs. The ordinary inputs still fit the small requested reply. Only the second arm leaves room for the full configured reply. Every final 4B decode starts with an empty KV stack, alternating order by question.

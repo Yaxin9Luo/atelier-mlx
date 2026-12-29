@@ -11,6 +11,16 @@ from scripts.measure_tools import verify_pair
 
 
 class AgentResultsTests(TestCase):
+    def test_late_citations_report_correctness_and_recalculation_separately(self):
+        data = memory()["follow"]
+        for logs, cost in ((4, 5727), (8, 8711)):
+            base, target = (data[f"qwen4/{logs}/{k}"] for k in (0, 1))
+            self.assertEqual(
+                (base["exact"], target["exact"], target["extra"], target["new"]), (0, 4, 52, cost)
+            )
+        self.assertEqual(data["qwen27/4/1"], dict(exact=1, new=1973, extra=14, ttft=15.778))
+        self.assertEqual(data["qwen27/4/0"]["exact"], 0)
+
     def test_numbered_location_answers_and_greedy_paths(self):
         self.assertEqual(
             memory()["location_answers"],

@@ -1,7 +1,7 @@
-"""Locate bounded, literal source evidence for names in an opening request.
+"""Locate bounded, literal source evidence in client-supplied tool results.
 
 No instructions, reads or retrieval outside the current tool result. Only
-positions can outlive this request. Later turns cannot change an earlier cut.
+positions can outlive this request. Later citations never enter the cut index.
 """
 
 from __future__ import annotations
@@ -50,6 +50,59 @@ def requested_lines(messages):
     return locations
 
 
+def _read_path(call):
+    fn = call.get("function", {})
+    if fn.get("name") != "Read":
+        return ""
+    path = fn.get("arguments", {}).get("file_path")
+    if not isinstance(path, str) or len(path) > 4096:
+        return ""
+    path = path.removeprefix("./")
+    if not path or any(p in ("", "..", ".") for p in path.removeprefix("/").split("/")):
+        return ""
+    return path
+
+
+def _matches(path, filename):
+    return path == filename or (
+        not filename.startswith("/") and "/" in filename and path.endswith("/" + filename)
+    )
+
+
+def later_lines(messages, groups):
+    """One unambiguous historical Read per reference from the latest user.
+
+    A later or second read can represent a different file revision. Give
+    up on that citation even if only one receipt has a matching line.
+    """
+    users = [i for i, msg in enumerate(messages) if msg["role"] == "user"]
+    if len(users) < 2:
+        return {}
+    last = users[-1]
+    requested = requested_lines(messages[last : last + 1])[:2]
+    if not requested:
+        return {}
+    hits = {path: [] for path, _ in requested}
+    for group in groups:
+        calls = messages[group.start - 1]["tool_calls"]
+        for i, call in zip(group, calls, strict=True):
+            path = _read_path(call)
+            for filename, refs in hits.items():
+                if len(refs) < 2 and _matches(path, filename):
+                    refs.append((i, call))
+    result = {}
+    for path, refs in hits.items():
+        if len(refs) != 1:
+            continue
+        i, call = refs[0]
+        if i >= last or i in groups[-1]:
+            continue
+        spans = source_lines(messages[i]["content"], call, [(p, n) for p, n in requested if p == path])
+        if spans:
+            result.setdefault(i, set()).update(spans)
+    return result
+
+
 def source_lines(text, call, locations):
     """Match local Read metadata and numbered output, never open a path.
 
@@ -57,23 +110,13 @@ def source_lines(text, call, locations):
     a stale path, an error or a source line containing a second number cannot
     claim another location. Do not retain text or paths in the excerpt index.
     """
-    fn = call.get("function", {})
-    if fn.get("name") != "Read" or text.startswith("[tool_result is_error=true]"):
+    path = _read_path(call)
+    if not path or text.startswith("[tool_result is_error=true]"):
         return []
-    args = fn.get("arguments", {})
-    path = args.get("file_path")
-    offset = args.get("offset", 1)
-    if not isinstance(path, str) or len(path) > 4096 or type(offset) is not int or offset < 0:
+    offset = call["function"]["arguments"].get("offset", 1)
+    if type(offset) is not int or offset < 0:
         return []
-    path = path.removeprefix("./")
-    if not path or any(p in ("", "..", ".") for p in path.removeprefix("/").split("/")):
-        return []
-    wanted = {
-        n
-        for filename, n in locations
-        if path == filename
-        or (not filename.startswith("/") and "/" in filename and path.endswith("/" + filename))
-    }
+    wanted = {n for filename, n in locations if _matches(path, filename)}
     if not wanted:
         return []
     found = []

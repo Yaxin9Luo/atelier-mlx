@@ -9,13 +9,13 @@ from __future__ import annotations
 import hashlib
 import re
 from collections import OrderedDict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from .cache import common
 from .capacity import compact_at
 from .config import attention_stride
 from .protocol import compact
-from .symbols import BINDING, evidence, requested_lines, requested_names, source_lines
+from .symbols import BINDING, evidence, later_lines, requested_lines, requested_names, source_lines
 
 
 def preview_budget(turn, n, policy, spec, *, stats=None):
@@ -65,6 +65,13 @@ def preview_budget(turn, n, policy, spec, *, stats=None):
             trimmed_excerpts=stats.get("trimmed_excerpts", 0),
             trim_saved=stats.get("trim_saved", 0),
         )
+        if policy.follow_lines:
+            report["tool_window"].update(
+                recalled_lines=stats.get("recalled_lines", 0),
+                recall_tokens=stats.get("recall_tokens", 0),
+                recall_suffix=stats.get("recall_suffix", 0),
+                recall_deferred=bool(stats.get("recall_deferred")),
+            )
     return report
 
 
@@ -96,6 +103,16 @@ def observations(text, start, end):
         yield first, min(item.end(), first + budget)
 
 
+def _merge(spans):
+    merged = []
+    for start, stop in sorted(spans):
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], stop))
+        else:
+            merged.append((start, stop))
+    return tuple(merged)
+
+
 @dataclass(frozen=True, slots=True)
 class Excerpt:
     size: int
@@ -113,13 +130,7 @@ class Excerpt:
         if names and len(cited) < 2:
             extra = evidence(text, 144, end, names, spans + list(cited))[: 2 - len(cited)]
         if extra or cited:
-            merged = []
-            for start, stop in sorted(spans + extra + list(cited)):
-                if merged and start <= merged[-1][1]:
-                    merged[-1] = (merged[-1][0], max(merged[-1][1], stop))
-                else:
-                    merged.append((start, stop))
-            spans = merged
+            spans = _merge(spans + extra + list(cited))
         return cls(
             len(data), hashlib.sha256(data).hexdigest()[:16], tuple(spans), len(extra), len(cited)
         )
@@ -307,7 +318,52 @@ class ToolWindows:
                 old = Cut(old.end, old.digest, old.rounds, tuple(ranges.items()), trim_end)
         ids = encode(msgs)
 
+        def follow(tokens, cut):
+            # A temporary view of original receipts. Never write it into
+            # the pinned index or make an uncited sibling pay its token cost.
+            other = msgs.copy()
+            count = added = 0
+            for i, spans in later_lines(turn.messages, groups).items():
+                if i >= cut.end or msgs[i] is turn.messages[i]:
+                    continue
+                raw = turn.messages[i]["content"]
+                index = ranges.get(i) or locate(i, raw)
+                trim_view = i < cut.trim_end and index.can_trim(raw)
+                head, tail = (48, 48) if trim_view else (144, 128)
+                visible = _merge((*index.spans, (0, head), (len(raw) - tail, len(raw))))
+                new = [(a, b) for a, b in spans if not any(s <= a and b <= e for s, e in visible)]
+                if not new:
+                    continue
+                extended = replace(index, spans=_merge((*index.spans, *new)))
+                content = extended.render(raw, i, trim=trim_view)
+                if content == raw or content == msgs[i]["content"]:
+                    continue
+                added += len(content.encode()) - len(msgs[i]["content"].encode())
+                count += len(new)
+                other[i] = dict(msgs[i], content=content)
+            if not count:
+                return tokens
+            result = encode(other)
+            delta = len(result) - len(tokens)
+            if len(result) > ceiling or (stats["compacted"] and delta >= stats["saved_tokens"]):
+                stats["recall_deferred"] = 1
+                return tokens
+            stats.update(
+                recalled_lines=count,
+                recall_tokens=max(0, delta),
+                recall_suffix=len(result) - common(tokens, result),
+            )
+            stats["elided_bytes"] -= added
+            if stats["compacted"]:
+                stats["saved_tokens"] -= delta
+                stats["cut_prefix"] = common(ids, result)
+                stats["cut_suffix"] = len(result) - stats["cut_prefix"]
+            msgs[:] = other
+            return result
+
         def planned(tokens, cut):
+            if cut and policy.follow_lines:
+                tokens = follow(tokens, cut)
             if anchor:
                 if cut and cut.trim_end:
                     # A later squeeze can rewrite an older excerpt before

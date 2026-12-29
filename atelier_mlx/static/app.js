@@ -316,6 +316,8 @@
       if (q.compacted) notes.push("摘录 −" + number(q.saved_tokens));
       if (q.indexed_excerpts && !q.compacted) notes.push("沿用摘录 " + number(q.indexed_excerpts));
       if (q.disk_cut_restored) notes.push("恢复摘录边界");
+      if (q.recalled_lines) notes.push("追问补回 " + number(q.recalled_lines) + " 处");
+      if (q.recall_deferred) notes.push("补回源码将超预算");
       if (q.cut_deferred) notes.push("暂缓摘录");
       if (q.trim_saved) notes.push("旧摘录再省 " + number(q.trim_saved));
       if (q.hot_hit) notes.push("热命中");
@@ -363,6 +365,7 @@
       ["断开后保留已计算的文本输入", p.resume_input ? "已启用" : "关闭"],
       ["旧工具结果摘录", p.compact_tools ? "启用 · 有损" : "关闭"],
       ...(p.keep_symbols ? [["优先保留首轮点名的代码片段", "每条摘录至多两处"]] : []),
+      ...(p.follow_lines ? [["追问历史行号", "本次至多补回两处"]] : []),
       ...(p.trim_excerpts ? [["二次缩短旧摘录", "普通摘录仍超预算时尝试"]] : []),
       ["默认思考档位", data.info.mode],
     ];
@@ -484,6 +487,11 @@
       if (r.trimmed_excerpts) stats.push(["其中二次缩短", number(r.trimmed_excerpts) + " 条在用 · 本次节省 " + number(r.trim_saved || 0) + " token"]);
       if (r.symbol_lines) stats.push(["摘录匹配代码标识符", number(r.symbol_lines) + " 处"]);
       if (r.source_lines) stats.push(["摘录匹配文件行号", number(r.source_lines) + " 处"]);
+      if (r.recalled_lines) {
+        stats.push(["追问补回历史源码", number(r.recalled_lines) + " 处 · 增加 " + number(r.recall_tokens) + " token"]);
+        stats.push(["相对原摘录变化的后缀", number(r.recall_suffix) + " token"]);
+      }
+      if (r.recall_deferred) stats.push(["追问补回历史源码", "保留输出预算，沿用原摘录"]);
       if (r.indexed_excerpts) stats.push(["沿用摘录位置", number(r.indexed_excerpts) + " 条 · 跳过重新筛选"]);
       if (r.disk_cut_saved || r.disk_cut_restored) stats.push(["SSD 摘录边界", [r.disk_cut_restored && "已核验并恢复", r.disk_cut_saved && "已保存"].filter(Boolean).join(" · ")]);
       if (r.cut_suffix != null) stats.push(["新摘录前后 · 相同开头 / 变化后缀", number(r.cut_prefix) + " / " + number(r.cut_suffix) + " token"]);

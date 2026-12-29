@@ -353,6 +353,7 @@ class Policy:
     keep_symbols: bool = False
     trim_excerpts: bool = False
     tiled_verify: bool = False
+    follow_lines: bool = False
 
     def __post_init__(self):
         if type(self.keep_symbols) is not bool or self.keep_symbols and not self.compact_tools:
@@ -363,6 +364,8 @@ class Policy:
             raise ValueError("Invalid prefill alignment")
         if type(self.tiled_verify) is not bool:
             raise ValueError("Invalid verifier selection")
+        if type(self.follow_lines) is not bool or self.follow_lines and not self.compact_tools:
+            raise ValueError("--follow-lines requires --compact-tools")
         if type(self.grouped_kv) is not bool or (self.grouped_kv and self.kv_bits not in (4, 8)):
             raise ValueError("--grouped-kv requires --kv-bits 4 or 8")
         if type(self.resume_input) is not bool:
@@ -422,6 +425,8 @@ class Policy:
             data.pop("aligned_prefill")
         if not self.tiled_verify:
             data.pop("tiled_verify")
+        if not self.follow_lines:
+            data.pop("follow_lines")
         return data
 
 
