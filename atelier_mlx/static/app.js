@@ -21,6 +21,10 @@
   const fraction = (p) => (p > 99.994 && p < 100 ? "&lt;100" : number(p, p >= 99.95 && p < 100 ? 2 : 1));
   const percent = (p) => (Number.isFinite(p) ? fraction(p) + "%" : "—");
   const pct = (r) => (r.input > 0 && r.reused != null ? (100 * r.reused) / r.input : null);
+  // Count a request only when its final usage is known. In particular, a
+  // disconnected client can disappear halfway through a long prefill.
+  const newInput = (r) => r.status === 200 && Number.isFinite(r.input) && r.input > 0 && Number.isFinite(r.reused) &&
+    r.reused >= 0 && r.reused <= r.input ? r.input - r.reused : null;
   const sum = (rows, k) => rows.reduce((s, r) => s + (r[k] || 0), 0);
   const ratio = (a, b) => (b ? (100 * a) / b : null);
   const local = (t) =>
@@ -60,6 +64,7 @@
     decode_tps: ["解码速度", "tok/s", 1],
     ttft_s: ["首 token 等待", "s", 2],
     reuse: ["复用率", "%", 1],
+    new_input: ["新算输入", "token", 0],
     peak_mib: ["峰值内存", "GiB", 2],
   };
   const paths = {
@@ -230,7 +235,8 @@
     const snapshot = data.info.resident;
     const cache = snapshot || completed.findLast((v) => Number.isFinite(v.cache_mib));
     const used = r && r.input, cap = r && r.requested_output;
-    const prefilled = sum(completed, "input") - sum(completed, "reused");
+    const work = completed.map(newInput).filter(Number.isFinite);
+    const prefilled = work.length ? work.reduce((a, b) => a + b, 0) : null;
     html("windowUse",
       "<h2>输入与输出预算" + (r ? " · " + label(Number(r.id)) : "") + "</h2>" +
       '<div class="amount">' + number(used) + '<span class="unit"> / ' + number(ctx) + " token</span></div>" +
@@ -241,7 +247,7 @@
         ["预留输出 · 剩余位置", number(cap) + " · " + number(r?.headroom)],
         ["工具摘录策略", plan.compact_tools ? "已启用" : "关闭"],
         ["记录内摘录次数 · 当次节省合计", number(sum(completed, "compacted")) + " · " + number(sum(completed, "saved_tokens"))],
-        ["记录内实际预填充", number(prefilled) + " token"],
+        ["记录内新算输入", number(prefilled) + " token"],
         ["窗口不足", number(sum(data.rows, "context_full")) + " 次"],
         ["达到输出上限 · 未解析工具批次", number(sum(completed, "output_limit")) + " · " + number(sum(completed, "tool_rejected"))],
       ]));
@@ -516,8 +522,12 @@
     $("nRows").textContent = number(rows.length) + " / " + number(data.total);
     table("table", rows);
   }
-  const value = (r, key) =>
-    key === "reuse" ? pct(r) : key === "peak_mib" ? (r.peak_mib == null ? null : r.peak_mib / 1024) : r[key];
+  const value = (r, key) => {
+    if (key === "reuse") return pct(r);
+    if (key === "peak_mib") return r.peak_mib == null ? null : r.peak_mib / 1024;
+    if (key === "new_input") return newInput(r);
+    return r[key];
+  };
   let mapped = [];
   function plot() {
     if (!data || page !== "overview") return;
@@ -528,15 +538,18 @@
     const [title, unit, d] = axes[signal],
       all = runningRows().slice(-40);
     const queued = signal === "ttft_s" && hasWait(all);
+    const fresh = signal === "new_input";
     const read = (r) => queued ? firstToken(r, true) : value(r, signal);
     const caption = signal !== "ttft_s" ? title : queued ? "首字含排队" : "引擎首字";
     $("scale").textContent = caption + " · " + unit;
-    $("chartNote").textContent = queued ? "虚线为引擎耗时" : "最近 " + all.length + " 次请求";
-    const left = 39,
+    $("chartNote").textContent = fresh ? "虚线为总输入" : queued ? "虚线为引擎耗时" : "最近 " + all.length + " 次请求";
+    const left = fresh ? 53 : 39,
       right = w - 15,
       top = 14,
       bottom = h - 27;
     const vals = all.map(read).filter(Number.isFinite);
+    if (fresh) for (const r of all) if (Number.isFinite(read(r))) vals.push(r.input);
+    $("empty").textContent = fresh ? "等待有复用记录的成功请求" : "等待第一条请求";
     $("empty").hidden = !!vals.length;
     $("tip").hidden = true;
     if (!vals.length || right <= left) {
@@ -546,7 +559,8 @@
     }
     const raw = Math.max(...vals, 0.1) / 4,
       exp = 10 ** Math.floor(Math.log10(raw));
-    const span = signal === "reuse" ? 100 : (Math.ceil((raw / exp) * 2) / 2) * exp * 4;
+    const tick = fresh ? Math.max(1, exp / 2) : exp / 2;
+    const span = signal === "reuse" ? 100 : Math.ceil(raw / tick) * tick * 4;
     const y = (v) => top + (1 - v / span) * (bottom - top);
     const x = (i) => (all.length === 1 ? (left + right) / 2 : left + (i * (right - left)) / (all.length - 1));
     let out = `<defs><linearGradient id="wash" x1="0%" x2="0%" y1="0%" y2="100%"><stop offset="0%" stop-color="var(--green)" stop-opacity=".17"/><stop offset="100%" stop-color="var(--green)" stop-opacity=".008"/></linearGradient></defs>`;
@@ -573,21 +587,28 @@
       else series.push(pt);
     }
     finish();
-    if (queued) {
+    if (queued || fresh) {
       let path = "", cmd = "M";
       for (const pt of mapped) {
         if (!Number.isFinite(pt.v)) {
           cmd = "M";
           continue;
         }
-        const t = y(pt.r.ttft_s);
+        const t = y(fresh ? pt.r.input : pt.r.ttft_s);
         path += `${cmd}${pt.x},${t}`;
         cmd = "L";
-        if (t - pt.y > 4) {
+        if (Math.abs(t - pt.y) > 4) {
           out += `<circle cx="${pt.x}" cy="${t}" r="2" fill="var(--mid)"/>`;
         }
       }
-      out += `<path data-series="engine" d="${path}" fill="none" stroke="var(--mid)" stroke-width="1.5" stroke-dasharray="4 4"/>`;
+      out += `<path data-series="${fresh ? "input" : "engine"}" d="${path}" fill="none" stroke="var(--mid)" stroke-width="1.5" stroke-dasharray="4 4"/>`;
+    }
+    if (fresh) {
+      for (const pt of mapped) {
+        if (!Number.isFinite(pt.v) || !(pt.r.handoff || pt.r.compacted)) continue;
+        const name = pt.r.handoff ? "交接" : "摘录";
+        out += `<path data-change="${name}" d="M${pt.x},${top} V${bottom}" stroke="var(--mid)" opacity=".5" stroke-dasharray="2 3"/>`;
+      }
     }
     const chosen = hover ?? selected ?? all.at(-1).id;
     for (const pt of mapped) {
@@ -597,11 +618,17 @@
         out += `<path d="M${pt.x},${top} V${bottom}" stroke="var(--green)" opacity=".35" stroke-dasharray="3 3"/><circle cx="${pt.x}" cy="${pt.y}" r="9" fill="var(--green)" opacity=".14"/>`;
         if (hover != null) {
           const tip = $("tip");
-          tip.innerHTML = `${label(Number(pt.r.id))} · ${local(pt.r.at)}<br><b>${fmt(pt.v, " " + unit, d)}</b>`;
+          const when = local(pt.r.at);
+          tip.innerHTML = label(Number(pt.r.id)) + (when ? " · " + when : "");
+          if (fresh && pt.r.compacted) tip.innerHTML += " · 摘录";
+          if (fresh && pt.r.handoff) tip.innerHTML += " · 交接";
+          tip.innerHTML += `<br><b>${fmt(pt.v, " " + unit, d)}</b>`;
           if (queued) tip.innerHTML += ` · 引擎 ${fmt(pt.r.ttft_s)}`;
+          if (fresh) tip.innerHTML += `<br>总输入 ${number(pt.r.input)}`;
           tip.hidden = false;
           tip.style.left = Math.max(0, Math.min(w - tip.offsetWidth, pt.x - tip.offsetWidth / 2)) + "px";
-          tip.style.top = (pt.y > 75 ? pt.y - 71 : pt.y + 13) + "px";
+          const above = pt.y - tip.offsetHeight - 13;
+          tip.style.top = (above > 0 ? above : pt.y + 13) + "px";
         }
       }
       out += `<circle cx="${pt.x}" cy="${pt.y}" r="${highlight ? 4 : 2.35}" fill="var(--green)" stroke="var(--sheet)" stroke-width="1"/>`;

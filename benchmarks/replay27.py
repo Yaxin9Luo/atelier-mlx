@@ -128,7 +128,9 @@ def snapshot(root=EVIDENCE):
             model=MODEL.copy(),
             policy=plan,
             budget=layouts_for(65536, 153944064, window, 512, hot),
-            study=dict(label=label, note=note, focus=focus, metric="ttft_s" if continuity else "reuse"),
+            study=dict(
+                label=label, note=note, focus=focus, metric="ttft_s" if continuity else "new_input"
+            ),
         )
         runs.append(
             dict(

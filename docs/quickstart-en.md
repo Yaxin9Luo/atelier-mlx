@@ -81,6 +81,8 @@ For example, the opening request can name `replica_port`. A later assignment to 
 
 ## Measure
 
+In the request chart choose **新算**. The dashed line is the effective input length. The solid line subtracts the matching positions actually reused. Gaps include failed requests and missing cache counters. A context replacement can shrink the first line and raise the second. Check latency and the task outcome separately.
+
 With the server stopped, `./atelier bench qwen4 --repeat 3 --open` compares two kinds of prefix reuse with empty caches. It excludes model loading and a warm-up. Identical generated token IDs are required for timing ratios. `./atelier tune qwen4` separately calibrates prefill chunks on short synthetic prompts. With a draft head, `tune` compares verification widths instead. Use `--no-profile` on the next launch to ignore the result.
 
 `./atelier runs` and `./atelier report latest --open` produce offline replay without a resident model. The journal keeps at most 240 metric records per run. The monitor omits prompt text, outputs, images, tool arguments and private reasoning.

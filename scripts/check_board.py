@@ -75,6 +75,10 @@ def run():
         )
         combined = median(r["wait_s"] + r["ttft_s"] for r in fixture["rows"])
         archive = export(fixture, Path(temp) / "preview.html")
+        interrupted = demo()
+        interrupted["rows"][1]["status"] = 499
+        interrupted["rows"][2].pop("reused")
+        partial = export(interrupted, Path(temp) / "partial.html")
         fixture["info"].update(
             resident=dict(cache_mib=0, idle_mib=0, checkpoints=0, kv_mib=0, recurrent_mib=0),
             expiry_evicted_mib=899,
@@ -120,10 +124,19 @@ def run():
             assert f"{combined:.2f}" in page.locator("#summary .num").nth(1).inner_text()
             page.screenshot(path=files / f"demo-{w}.png")
             page.locator("#theme").click()
-            for metric in ("reuse", "ttft_s", "peak_mib", "decode_tps"):
+            for metric in ("reuse", "ttft_s", "new_input", "peak_mib", "decode_tps"):
                 page.locator(f'[data-metric="{metric}"]').click()
                 assert page.locator("#chart circle").count() >= 20
                 assert page.locator('[data-series="engine"]').count() == (metric == "ttft_s")
+                assert page.locator('[data-series="input"]').count() == (metric == "new_input")
+                if metric == "new_input":
+                    assert "新算输入" in page.locator("#scale").inner_text()
+                    page.locator("#chart").press("ArrowLeft")
+                    page.locator("#chart").press("ArrowRight")
+                    tip = page.locator("#tip").inner_text()
+                    assert "221 token" in tip and "总输入 8,192" in tip and "摘录" in tip
+                    page.screenshot(path=files / f"compute-{w}.png")
+                    fits()
                 if metric == "ttft_s":
                     assert "含排队" in page.locator("#scale").inner_text()
                     page.locator("#chart").press("ArrowLeft")
@@ -192,6 +205,12 @@ def run():
             fits()
             page.locator("[data-screen=overview]").click()
             page.screenshot(path=files / f"dark-{w}.png")
+            page.goto(partial.as_uri())
+            page.locator("[data-metric=new_input]").click()
+            path = page.locator('[data-series="input"]').get_attribute("d")
+            assert path.count("M") == 2 and path.count("L") == 17
+            assert "NaN" not in path
+            fits()
             page.goto(expired.as_uri())
             page.locator("[data-screen=memory]").click()
             assert "记录结束时" in page.locator("#residentUse").inner_text()
@@ -216,6 +235,13 @@ def run():
             assert "1,764" in page.locator("#finding").inner_text()
             assert "#013" in page.locator("#currentTitle").inner_text()
             assert "交接后" in page.locator("#detail").inner_text()
+            assert "新算输入" in page.locator("#scale").inner_text()
+            assert page.locator('#chart [data-change="交接"]').count() == 1
+            page.locator("#chart").press("ArrowLeft")
+            page.locator("#chart").press("ArrowRight")
+            tip = page.locator("#tip").inner_text()
+            assert "交接" in tip and "163 token" in tip and "总输入 615" in tip
+            page.locator("#chart").press("Escape")
             fits()
             page.screenshot(path=files / f"agent-{w}.png")
             page.locator("[data-screen=memory]").click()

@@ -411,6 +411,8 @@ h2 {
 }
 #tip {
   position: absolute;
+  width: max-content;
+  max-width: 100%;
   z-index: 1;
   background: var(--ink);
   color: var(--sheet);
