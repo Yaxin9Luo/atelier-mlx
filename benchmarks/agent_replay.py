@@ -67,6 +67,33 @@ def work(rows):
     return sum(r["input"] - r["reused"] for r in rows)
 
 
+def window_replay(root):
+    entries = table("windows", "model max_input mode", root)
+    windows = {}
+    scenarios = (("qwen4", 7168), ("qwen27", 3584), ("qwen27", 7168), ("qwen27", 28672))
+    modes = ("full", "excerpts", "handoff", "combined")
+    require(len(entries) == len(scenarios) * len(modes), "Missing replay arms")
+    for model, limit in scenarios:
+        rows = [entries[model, limit, mode] for mode in modes]
+        require(len({r["requested"] for r in rows}) == 1, "Different replay horizon")
+        for r in rows:
+            require(0 < r["peak"] <= limit, "Window overflow admitted")
+            require(0 < r["changed_suffix"] <= r["input_positions"], "Invalid suffix")
+            require(r["phases"] <= r["requested"], "Invalid client phase count")
+            require(r["overflow"] == (r["phases"] != r["requested"]), "Inconsistent outcome")
+            every = r["restart_every"]
+            if r["mode"] in {"handoff", "combined"}:
+                require(r["rounds"] == 2 * r["requested"], "Incomplete handoff")
+                require(r["restarts"] == ((r["phases"] - 1) // every if every else 0), "Restarts")
+                require(r["invalidated"] == r["restarts"] // 2, "Lost stale evidence check")
+        windows[f"{model}/{limit}"] = {
+            "fitted_phases": [r["phases"] for r in rows],
+            "handoff_cuts": [r["cuts"] for r in rows[-2:]],
+            "input_suffixes": [r["changed_suffix"] for r in rows[-2:]],
+        }
+    return windows
+
+
 def analyze(root=EVIDENCE):
     heads = table("tool-decode", "which task lap", root)
     modes = ("base1", "mtp2", "mtp3", "df5", "df8")
@@ -188,6 +215,7 @@ def analyze(root=EVIDENCE):
         forks_passed=sum_field(forks.values(), "valid"),
         disk=disk,
         client=cli,
+        tokenizer_windows=window_replay(root),
     )
 
 

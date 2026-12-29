@@ -66,12 +66,28 @@ At the last extension all three reused 7,357 positions. The [original 4-bit meas
 
 The [fixture](agent/tool-decode.csv) includes one read and two edit opportunities. Every mode chose the desired action on four of six trials. All repeated the read for the booking case. The 2.3% advantage of DFlash width 5 over MTP 3 on this set does not settle which drafter is faster in general. The DFlash 2 head also required roughly 0.8 GiB more weight storage than the MTP head in this installation.
 
+## Can the client keep rotating?
+
+This [CPU-only replay](agent/windows.csv) uses the installed tokenizer. Each phase submits a pair of simulated build reports in reverse completion order. It checks the contract and the latest two full results, updates one of sixteen synthetic files, then records a fixture check. At designated intervals the client restores its local manifest and clears all window and tokenizer state. Every other restoration changes an input and must invalidate previous checks. Generation, model decisions and KV execution are excluded.
+
+| Tokenizer · total / output reserve | Phases requested | Full history | Old tool excerpts | Handoff | Both | Handoffs alone / with excerpts |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 27B · 4,096 / 512 | 96 | 2 | 6 | 96 | 96 | 81 / 69 |
+| 27B · 8,192 / 1,024 | 128 | 5 | 14 | 128 | 128 | 32 / 25 |
+| 27B · 32,768 / 4,096 | 192 | 21 | 65 | 192 | 192 | 11 / 5 |
+| 4B · 8,192 / 1,024 | 128 | 6 | 14 | 128 | 128 | 31 / 25 |
+
+Each cell counts phases that fit before the first overflow or the end of the replay. At 8,192 positions both handoff variants recovered seven times, discarding stale reports on all three changes. At 32,768, adding excerpts cut the number of explicit handoffs from eleven to five, but also rewrote earlier results on forty requests. Summing each rendered input from its first difference with the preceding input yields 326,950 positions versus 260,002 for handoffs alone. This diagnostic ignores generated tokens, physical reuse and GDN boundaries. Treat fewer rotations as a possible benefit, and measure recomputation and task completion separately.
+
 ## Reproduce on Apple Silicon
 
 Use the pinned vision installation and local aliases. The DFlash comparison alone requires the extra local draft. Run one device-owning command at a time from a clean shell. The native job requires an installed Claude Code client. The stress command can exit nonzero on a strict output failure.
 
 ```sh
 ./atelier doctor
+.venv/bin/python -m scripts.measure_windows qwen4 qwen27
+.venv/bin/python -m scripts.measure_windows qwen27 --context 32768 --output 4096 --restart-every 64 --phases 192
+.venv/bin/python -m scripts.measure_windows qwen27 --context 4096 --output 512 --restart-every 0 --phases 96
 .venv/bin/python -m scripts.measure_compaction qwen27 --repeat 2 --laps 8
 .venv/bin/python -m scripts.measure_kv qwen27 --steps 3 --lines 250 --prefill 512
 .venv/bin/python -m scripts.check_restart qwen27 --incremental

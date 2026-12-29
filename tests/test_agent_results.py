@@ -27,6 +27,9 @@ class AgentResultsTests(TestCase):
         self.assertEqual(a["client"]["stress"]["cap_hits"], 1)
         self.assertEqual(a["disk"]["27b"]["restored"], 1853)
         self.assertFalse(a["disk"]["27b"]["stable"])
+        cpu = a["tokenizer_windows"]
+        self.assertEqual(cpu["qwen27/7168"]["fitted_phases"], [5, 14, 128, 128])
+        self.assertEqual(cpu["qwen27/28672"]["input_suffixes"], [260002, 326950])
 
     def test_invalid_counters_rejected(self):
         with tempfile.TemporaryDirectory() as d:
