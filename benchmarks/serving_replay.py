@@ -169,6 +169,74 @@ def lookup_hybrid(root):
     return result
 
 
+def tiled_decode(root):
+    data = table("tiled27", "series lap width tiled", root)
+    control = (0, 0)
+    pair = (control, (5, 1))
+    design = {
+        "pilot": (1, (control, (0, 1), (5, 0), (5, 1))),
+        "rewrite": (2, (*pair, (8, 1), (16, 1))),
+        "small": (2, pair),
+        "code": (2, pair),
+    }
+    require(len(data) == sum(n * len(arms) for n, arms in design.values()), "Tiled pairs")
+    result = {}
+    for series, (laps, arms) in design.items():
+        name = "rewrite" if series == "pilot" else series
+        expected = {
+            "rewrite": (174, 127, 0, 1, 1),
+            "small": (606, 72, 1, 1, None),
+            "code": (36, 96, 0, None, None),
+        }[name]
+        stats = {}
+        for width, tiled in arms:
+            rows = [data[series, lap, width, tiled] for lap in range(1, laps + 1)]
+            for row in rows:
+                require(
+                    row["case"] == name
+                    and row["context"] == 1024
+                    and row["block"] == 3
+                    and row["temperature"] == 0
+                    and row["top_p"] == 1
+                    and row["input"] - row["reused"] == 1
+                    and row["decode_s"] > 0
+                    and row["peak_mib"] > 0
+                    and row["same"] == row["payload_same"] == 1
+                    and row["output_limit"] == (name == "code")
+                    and tuple(row[k] for k in ("input", "output", "calls", "strict", "syntax"))
+                    == expected,
+                    "Mismatched tiled trial or task",
+                )
+                lookups, guesses, copied = (
+                    row["lookup_" + k] for k in ("rounds", "proposed", "accepted")
+                )
+                drafts = row["proposed"]
+                require(
+                    0 <= row["accepted"] <= drafts
+                    and drafts % 2 == 0
+                    and 0 <= copied <= guesses
+                    and 4 * lookups <= guesses <= lookups * max(0, width - 1)
+                    and bool(lookups) == bool(width and name != "code"),
+                    "Proposal counts",
+                )
+                blocks = drafts // 2 + lookups
+                require(
+                    row["gdn_blocks"] == tiled * 48 * blocks
+                    and row["tiled_calls"] == tiled * 256 * blocks
+                    and 0 <= row["gdn_replays"] <= row["gdn_blocks"]
+                    and row["gdn_replays"] % 48 == 0,
+                    "Verifier layer counts",
+                )
+            stats[f"{width}/{tiled}"] = dict(
+                tps=round((sum_field(rows, "output") - laps) / sum_field(rows, "decode_s"), 2),
+                seconds=round(sum_field(rows, "seconds") / laps, 3),
+                peak=max(r["peak_mib"] for r in rows),
+                copies=[sum_field(rows, k) for k in ("lookup_accepted", "lookup_proposed")],
+            )
+        result[series] = stats
+    return result
+
+
 def prefill_groups(root):
     data = table("prefill_groups", "length first lap group", root)
     lengths = {k[0] for k in data}
@@ -607,6 +675,7 @@ def analyze(root=EVIDENCE):
         growth4=growth(root),
         lookup4=lookup("4", root),
         lookup27=lookup_hybrid(root),
+        tiled27=tiled_decode(root),
         verifier_layers=verifier_layers(root),
         ops4=operations("4", root),
         phases4=phases(root),

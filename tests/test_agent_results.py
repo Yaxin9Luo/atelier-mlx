@@ -270,6 +270,12 @@ class AgentResultsTests(TestCase):
         self.assertEqual(large["tps"], [33.54, 29.41, 16.20])
         self.assertEqual(large["peak"], [15735.6, 16455.1, 17608.4])
         self.assertEqual(a["lookup27"]["short"]["tps"], [40.74, 39.30])
+        tiles = a["tiled27"]
+        self.assertEqual([v["tps"] for v in tiles["rewrite"].values()], [26.66, 34.19, 33.6, 31.68])
+        self.assertEqual(tiles["rewrite"]["5/1"]["copies"], [154, 160])
+        self.assertEqual(tiles["rewrite"]["5/1"]["peak"], 15335.1)
+        self.assertEqual(tiles["small"]["5/1"]["copies"], [4, 8])
+        self.assertEqual([v["tps"] for v in tiles["code"].values()], [26.92, 22.30])
         checks = a["verifier_layers"]
         self.assertEqual((checks["tensors"], checks["heads"]), (8960, 45))
         self.assertEqual(checks["timing"][3]["wins"], 20)

@@ -179,6 +179,27 @@ python -m scripts.check_tiled qwen27 --time-first-group
 python -m scripts.check_tiled qwen27 --time-first-group --reverse
 ```
 
+### Full 27B decode after tiling
+
+[The full-model pairs](agent/tiled27.csv) use MTP 3, a 1,024-position context, native attention storage and greedy sampling. Each run first obtains an untimed reference, then replays the same prompt with all but one input position reused. All 20 measured generations matched their own reference token for token. Timing starts at the request. The rate excludes the first token, while elapsed seconds include it.
+
+| Request, two opposite orders | Normal MTP → tiled + lookup 5, tok/s | Mean seconds | Peak MLX MiB | Accepted copy tokens |
+| --- | ---: | ---: | ---: | ---: |
+| Return a file with one comparison changed, 127 tokens | 26.66 → 34.19 | 4.785 → 3.746 | 15,735.6 → 15,335.1 | 154 / 160 |
+| Emit a targeted edit call, 72 tokens | 39.49 → 40.20 | 1.852 → 1.822 | 15,767.7 → 15,367.5 | 4 / 8 |
+| Start a new function, capped at 96 tokens | 26.92 → 22.30 | 3.590 → 4.326 | 15,572.3 → 15,172.9 | 0 / 0 |
+
+Both file tasks passed their exact edit checks. The new function was truncated by design and has **no quality score**. Its control varied from 33.68 to 22.41 tok/s between laps. The tiled arms at widths 8 and 16 on the rewrite reached 33.60 and 31.68 tok/s. A separate one-lap pilot on that file measured 30.22 for ordinary MTP, 31.54 for tiled MTP, 29.03 for ordinary lookup 5 and 38.62 for tiled lookup 5. These small interleaved runs support trying `--tiled-verify --lookup 5` on repeated copy-heavy outputs. They give no basis for enabling the pair on every coding turn.
+
+The four complete runs recorded normal memory pressure and zero additional swap. Three partial series, including attempts at the full-file tool call, stopped without a stable pair and are excluded. Do not compare absolute speeds with the earlier standalone lookup series. Application load varied and these tests omit the client, filesystem and cold start.
+
+```bash
+python -m scripts.measure_lookup qwen27 --context 1024 --case rewrite --width 5 --paired-tiles --laps 1
+python -m scripts.measure_lookup qwen27 --context 1024 --case rewrite --width 5 8 16 --tiled-copies --laps 2
+python -m scripts.measure_lookup qwen27 --context 1024 --case small --width 5 --tiled-copies --laps 2
+python -m scripts.measure_lookup qwen27 --context 1024 --case code --width 5 --tiled-copies --laps 2
+```
+
 ## A tool log can move before the next client summary
 
 Run `python -m scripts.measure_roots qwen27 --tokenize-only` for the real tokenizer and `python -m scripts.check_layers qwen27` for a small offline check with the **first four of 64** actual 27B decoder layers. The latter evaluates an embedding, three gated recurrent layers and one full-attention layer. Its outputs only test correctness of the rollback path. There is no full-model answer or decode rate.

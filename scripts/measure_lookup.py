@@ -157,6 +157,7 @@ def benchmark(
     paired_tiles=False,
     tiled_copies=False,
     context=4096,
+    reserve=0,
 ):
     spec = resolve(alias)
     hw = Hardware.detect()
@@ -176,7 +177,12 @@ def benchmark(
     baseline = sample()
     if baseline["pressure"] != 1 or "swap_mib" not in baseline:
         raise RuntimeError("Cannot establish normal memory conditions")
-    with device_lock(), loaded_engine(spec, plan, Engine) as engine, timing_window() as system:
+    with (
+        device_lock(),
+        loaded_engine(spec, plan, Engine, wake_margin=reserve) as engine,
+        timing_window() as system,
+    ):
+        engine.reserve_mib = reserve
         for key in cases:
             cap = 96 if key == "code" else 256
             turn = parse(
@@ -224,6 +230,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("model", nargs="?", default="qwen27")
     p.add_argument("--context", type=int, default=4096)
+    p.add_argument("--reserve-mib", type=int, default=0)
     p.add_argument(
         "--width",
         type=int,
@@ -248,6 +255,8 @@ def main():
     p.add_argument("--temperature", type=float, default=0)
     p.add_argument("--top-p", type=float, default=1)
     a = p.parse_args()
+    if a.reserve_mib < 0:
+        p.error("Expected a nonnegative reserve")
     if not 0 <= a.temperature <= 2 or not 0 < a.top_p <= 1:
         p.error("Invalid temperature or top-p range")
     if len(set(a.width)) != len(a.width) or len(set(a.case)) != len(a.case):
@@ -264,6 +273,7 @@ def main():
         paired_tiles=a.paired_tiles,
         tiled_copies=a.tiled_copies,
         context=a.context,
+        reserve=a.reserve_mib,
     ):
         raise SystemExit(1)
 
