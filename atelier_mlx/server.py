@@ -22,11 +22,11 @@ from collections import OrderedDict
 from functools import partial
 from pathlib import Path
 
-from .capacity import estimate, wake_budget
-from .config import home, private_dir, save
+from .capacity import estimate, request_budget, wake_budget
+from .config import MIB, home, private_dir, save
 from .context import preview_budget
 from .engine import Counter, Engine, WakeInput
-from .memory import PAUSE, MemoryStop, read_vm
+from .memory import PAUSE, InsufficientRoom, MemoryStop, read_vm
 from .protocol import (
     COUNT,
     MAX_BODY,
@@ -110,7 +110,14 @@ class Gateway:
         cache_idle=0,
         standby_after=0,
         start_standby=False,
+        reserve_mib=0,
     ):
+        if type(reserve_mib) is not int or reserve_mib < 0:
+            raise ValueError("Invalid memory reserve")
+        wake_floor = reserve_mib + wake_budget(spec, policy, 2)
+        if reserve_mib and wake_floor * MIB > hw.memory:
+            raise ValueError("The reserve and minimum model wake exceed physical memory")
+        self.reserve_mib = reserve_mib
         self.spec = spec
         self.policy = policy
         self.mode = mode
@@ -140,7 +147,8 @@ class Gateway:
                 cache_idle=cache_idle,
                 standby_after=standby_after,
                 start_standby=start_standby,
-                wake_floor_mib=wake_budget(spec, policy, 2),
+                reserve_mib=reserve_mib,
+                wake_floor_mib=wake_floor,
             ),
             record,
         )
@@ -249,9 +257,23 @@ class Gateway:
                     reply["atelier"] = preview_budget(job.turn, n, self.policy, self.spec, stats=metrics)
                     if isinstance(engine, Counter) and reply["atelier"]["fits"]:
                         memory = read_vm()
-                        floor = wake_budget(self.spec, self.policy, n + job.turn.cap)
+                        floor = self.reserve_mib + wake_budget(self.spec, self.policy, n + job.turn.cap)
                         reply["atelier"]["wake"] = dict(
                             minimum_mib=floor,
+                            estimated_room=bool(
+                                memory and memory.pressure == 1 and memory.reclaimable >= floor
+                            ),
+                        )
+                    elif self.reserve_mib and reply["atelier"]["fits"]:
+                        # A count can arrive inside a different decode. Never
+                        # inspect the current prompt or assume a cache hit.
+                        memory = read_vm()
+                        floor = self.reserve_mib + request_budget(
+                            self.spec, self.policy, n + job.turn.cap
+                        )
+                        reply["atelier"]["resident"] = dict(
+                            fresh_mib=floor,
+                            reserve_mib=self.reserve_mib,
                             estimated_room=bool(
                                 memory and memory.pressure == 1 and memory.reclaimable >= floor
                             ),
@@ -312,6 +334,13 @@ class Gateway:
             mon.finalize(400, context_full=1)
             with contextlib.suppress(ConnectionAbortedError):
                 job.send("overflow", 400)
+        except InsufficientRoom as exc:
+            # The admission check precedes all cache mutation and streaming.
+            # Preserve the active session so a smaller retry can still hit.
+            mon.info["room_refusals"] = mon.info.get("room_refusals", 0) + 1
+            mon.finalize(429, memory_refused=1, request_floor_mib=exc.floor)
+            with contextlib.suppress(ConnectionAbortedError):
+                job.send("error", 429)
         except ConnectionAbortedError:
             # Only a validated input prefix can outlive this aborted stream.
             # Standalone fixture backends may only have reset().
@@ -352,6 +381,10 @@ class Gateway:
         counter = None
         try:
             stamp = self._model_stamp() if self.start_standby or self.standby_after else None
+            if self.reserve_mib and not self.start_standby:
+                memory = read_vm()
+                if not memory or memory.pressure != 1 or memory.reclaimable < mon.info["wake_floor_mib"]:
+                    raise MemoryStop("Too little memory to load with this reserve. Use --start-standby.")
             if self.start_standby:
                 start = time.monotonic()
                 counter = Counter.start(self.spec, self.policy, self.snapshots)
@@ -477,7 +510,7 @@ class Gateway:
                 if front is not None and front.route != COUNT and error is None:
                     memory = read_vm()
                     positions = front.wake.payload[1] + front.turn.cap
-                    floor = wake_budget(self.spec, self.policy, positions)
+                    floor = self.reserve_mib + wake_budget(self.spec, self.policy, positions)
                     mon.info["last_wake_floor_mib"] = floor
                     if (
                         not mon.backoff
@@ -578,6 +611,8 @@ class Gateway:
 
     def dispatch(self, engine):
         mon = self.monitor
+        if isinstance(engine, Engine):
+            engine.reserve_mib = self.reserve_mib
         if self.snapshots:
             engine.backend.disk = self.snapshots
         self.last = time.monotonic()

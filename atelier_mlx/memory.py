@@ -97,6 +97,14 @@ class MemoryStop(RuntimeError):
     """Resource guard tripped. The caller must unload the model."""
 
 
+class InsufficientRoom(RuntimeError):
+    """A valid request can be retried. The active prefix is still intact."""
+
+    def __init__(self, floor):
+        super().__init__("Insufficient local memory for this request")
+        self.floor = floor
+
+
 def start_budget(spec):
     # Conservative floor for model load plus a short initial turn. Long
     # contexts and other apps can still consume the remaining headroom.

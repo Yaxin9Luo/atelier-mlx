@@ -7,10 +7,11 @@ import time
 from dataclasses import dataclass
 
 from .cache import common
+from .capacity import request_budget
 from .config import MIB, load_json
 from .context import ToolWindows
 from .encoding import TextSpans, supports
-from .memory import WorkerGuard, read_vm
+from .memory import InsufficientRoom, WorkerGuard, read_vm
 from .protocol import ContextFull, Invalid, Visible, qwen_tokens
 from .resident import Branches
 from .snapshots import Snapshots
@@ -167,6 +168,7 @@ class Engine:
     spans = None
     retained_input = 0
     windows = None
+    reserve_mib = 0
 
     def __init__(self, spec, policy, *, resources=None):
         if policy.aligned_prefill and spec.vision:
@@ -291,6 +293,40 @@ class Engine:
         mx.clear_cache()
         return max(0, before - mx.get_active_memory())
 
+    def _credit(self, turn, ids):
+        # A new image encoding, a disk restore or a parked branch may own
+        # different buffers. Assume a fresh allocation for those paths.
+        if turn.images or self.scope != turn.scope or self.backend.disk is not None:
+            return 0
+        active = self.backend.prompt()
+        if active is None:
+            return 0
+        matched = common(active.ids, ids)
+        if self.policy.hot_mib and (
+            self.branches.idle or matched < 32 or len(active.ids) - matched >= 512
+        ):
+            return 0
+        aligned = self.policy.chunk(len(ids)) if self.policy.aligned_prefill else None
+        return active.usable(matched, len(ids), aligned)
+
+    def _admit_memory(self, turn, ids, n, stats):
+        """Optional worker-side check before moving cursors or encoding images."""
+        vm = read_vm()
+        size = n + turn.cap
+        gross = self.reserve_mib + request_budget(self.spec, self.policy, size)
+        floor = gross
+        if vm and vm.pressure == 1 and gross > vm.reclaimable:
+            # Only pay for this extra prefix check when room is tight.
+            floor = self.reserve_mib + request_budget(
+                self.spec, self.policy, size, credit=self._credit(turn, ids)
+            )
+        if not vm or vm.pressure != 1 or vm.reclaimable < floor:
+            raise InsufficientRoom(floor)
+        if stats is not None:
+            stats["request_floor_mib"] = floor
+            if gross > floor:
+                stats["credited_mib"] = gross - floor
+
     def prepare(self, turn, count=False, *, stats=None, accepted=None, wake=None):
         encoding = None
         if self.spans and not turn.images:
@@ -325,6 +361,8 @@ class Engine:
                     stats.update(measured)
                 return n
             self.policy.check(n, turn.cap)
+            if self.reserve_mib:
+                self._admit_memory(turn, ids, n, stats)
             if (
                 self.policy.cache_edits
                 and self.spec.vision
@@ -371,7 +409,7 @@ class Engine:
                     stats.update(measured)
             if stats is not None:
                 stats.update(requested_output=turn.cap, headroom=self.policy.context - n - turn.cap)
-        except (MemoryError, ContextFull):
+        except (MemoryError, ContextFull, InsufficientRoom):
             raise
         except Exception as e:
             if not count:

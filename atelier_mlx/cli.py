@@ -169,6 +169,12 @@ def parser():
         help="expire parked branches individually and clear RAM prefixes after N idle seconds (0 disables)",
     )
     launch.add_argument(
+        "--reserve-mib",
+        type=number(0, 1048576),
+        default=0,
+        help="extra MiB to leave for other apps at model load and request admission (0 disables)",
+    )
+    launch.add_argument(
         "--start-standby",
         action="store_true",
         help="start with the CPU tokenizer only. The first generation loads local weights",
@@ -354,6 +360,12 @@ def format_count(payload):
         lines.append(f"Standby · {wake['minimum_mib']:,} MiB estimated wake floor · {estimate}")
         if not wake["estimated_room"]:
             lines.append("Wait for memory before generating. Counting remains available.")
+    if resident := data.get("resident"):
+        estimate = "room estimated" if resident["estimated_room"] else "insufficient or unknown room"
+        lines.append(
+            f"Resident · {resident['fresh_mib']:,} MiB before cache credit · {estimate} "
+            f"(includes {resident['reserve_mib']:,} MiB reserve)"
+        )
     return "\n".join(lines)
 
 
@@ -676,6 +688,7 @@ def execute(a):
                 cache_idle=a.cache_idle,
                 standby_after=a.standby_after,
                 start_standby=a.start_standby,
+                reserve_mib=a.reserve_mib,
                 tuned=bool(profile),
             )
             if a.ssd_step and (not a.ssd_mib or a.ssd_step < 512):

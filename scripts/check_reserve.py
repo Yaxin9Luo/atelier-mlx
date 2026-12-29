@@ -1,0 +1,145 @@
+"""Reject two jobs without allocating artificial memory or executing tools.
+
+A real local HTTP client and model handle the accepted turns. Only the
+admission reader sees the smaller test allowance. Actual memory watchdogs
+continue to sample the Mac, and the test can only *lower* reported room.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import tempfile
+import time
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from unittest.mock import patch
+
+from atelier_mlx.config import Hardware, policy, require_runtime, resolve
+from atelier_mlx.memory import read_vm
+from atelier_mlx.protocol import COUNT, MESSAGE
+from atelier_mlx.server import Gateway, serve, session_path
+from atelier_mlx.telemetry import device_lock, timing_window
+
+if __package__:
+    from .check_coding import Local
+    from .check_context import EXPECTED, INSPECT, trace
+else:
+    from check_coding import Local
+    from check_context import EXPECTED, INSPECT, trace
+
+
+def observe(alias, reserve=1024):
+    spec = resolve(alias)
+    hw = Hardware.detect()
+    require_runtime(spec, hw)
+    plan = replace(policy(spec, hw, 4096, 512), compact_tools=True)
+    body = dict(
+        model=alias,
+        system="Answer user questions based on the recorded build results.",
+        tools=[INSPECT],
+        messages=trace(3),
+        max_tokens=32,
+        temperature=0,
+        top_p=1,
+    )
+    preview = dict(body, atelier_preflight=True)
+    limit = None
+
+    def limited():
+        real = read_vm()
+        if limit is None or real is None:
+            return real
+        return real._replace(reclaimable=min(limit, real.reclaimable))
+
+    def denied(scope):
+        try:
+            client.call(MESSAGE, dict(body, stream=True), scope)
+        except RuntimeError as exc:
+            if "HTTP 429" not in str(exc):
+                raise
+        else:
+            raise AssertionError("Request unexpectedly succeeded")
+
+    def answer():
+        response = client.call(MESSAGE, body, "primary")
+        text = "".join(p.get("text", "") for p in response["content"]).strip()
+        assert text == EXPECTED
+        return client.status()
+
+    with (
+        device_lock(),
+        tempfile.TemporaryDirectory() as d,
+        patch.dict(os.environ, ATELIER_HOME=d),
+        patch("atelier_mlx.server.read_vm", side_effect=limited),
+        patch("atelier_mlx.engine.read_vm", side_effect=limited),
+        ThreadPoolExecutor(max_workers=1) as pool,
+        timing_window() as system,
+    ):
+        app = Gateway(spec, plan, hw, start_standby=True, reserve_mib=reserve, record=False, idle=90)
+        ports = []
+        worker = pool.submit(serve, app, 0, announce=ports.append)
+        try:
+            deadline = time.monotonic() + 60
+            while not ports or app.monitor.state != "standby":
+                if worker.done():
+                    worker.result()
+                if time.monotonic() > deadline:
+                    raise TimeoutError("CPU counter startup")
+                app.stopping.wait(0.05)
+            client = Local(ports[0])
+            cold = client.call(COUNT, preview, "primary")["atelier"]["wake"]
+            assert cold["estimated_room"]
+            limit = cold["minimum_mib"] - 1
+            denied("primary")
+            idle = client.status()
+            assert idle["state"] == "standby" and not idle["total"]
+            assert not idle["info"].get("reloads") and idle["info"]["wake_refusals"] == 1
+            limit = None
+            first = answer()
+            n = first["rows"][-1]["input"]
+            assert first["info"]["host_reuses"] == 1
+            warm = client.call(COUNT, preview, "secondary")["atelier"]["resident"]
+            assert warm["estimated_room"]
+            limit = warm["fresh_mib"] - 1
+            for scope in ("primary", "secondary"):
+                summary = client.call(COUNT, preview, scope)["atelier"]["resident"]
+                assert not summary["estimated_room"] and summary["fresh_mib"] == limit + 1
+            denied("secondary")
+            mid = client.status()
+            assert mid["info"]["resident"] == first["info"]["resident"]
+            assert mid["rows"][-1]["memory_refused"] == 1
+            last = answer()
+            assert [r["status"] for r in last["rows"]] == [200, 429, 200]
+            row = last["rows"][-1]
+            assert row["input"] == n and row["reused"] == n - 1
+            assert row["request_floor_mib"] + row["credited_mib"] == warm["fresh_mib"]
+            assert last["info"]["room_refusals"] == 1 and last["info"]["reloads"] == 1
+            report = dict(
+                model=alias,
+                reserve_mib=reserve,
+                wake_mib=cold["minimum_mib"],
+                fresh_mib=warm["fresh_mib"],
+                applied_mib=row["request_floor_mib"],
+                credited_mib=row["credited_mib"],
+                input=n,
+                reused=row["reused"],
+                reloads=last["info"]["reloads"],
+                cold_rejections=last["info"]["wake_refusals"],
+                resident_rejections=last["info"]["room_refusals"],
+                correct=2,
+            )
+        finally:
+            app.stopping.set()
+            app.pending.set()
+            worker.result(timeout=90)
+            if ports:
+                assert not session_path(ports[0]).exists()
+    print(json.dumps(dict(report, **system)))
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("model", nargs="?", default="qwen4")
+    observe(parser.parse_args().model)

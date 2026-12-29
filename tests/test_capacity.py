@@ -5,15 +5,31 @@ from dataclasses import replace
 from unittest.mock import patch
 
 from atelier_mlx import cli
-from atelier_mlx.capacity import estimate, wake_budget
+from atelier_mlx.capacity import estimate, request_budget, wake_budget
 from atelier_mlx.config import MIB, Model, link, policy, recurrent_bytes, resolve
 from atelier_mlx.memory import start_budget
 from atelier_mlx.server import Gateway
 
-from .support import HYBRID, MAC, TEXT, HomeTest
+from .support import HYBRID, MAC, PLAN, TEXT, HomeTest
 
 
 class Capacity(HomeTest):
+    def test_only_full_attention_pages_can_reduce_the_increment(self):
+        spec = replace(HYBRID, snapshot_bytes=146 * MIB + 1)
+        for bits, page in ((16, 16), (8, 8.5), (4, 4.5)):
+            plan = replace(PLAN, kv_bits=bits)
+            size = request_budget(spec, plan, 769)
+            self.assertEqual(size, int(5 * page + 146) + 1)
+            self.assertEqual(size, request_budget(spec, plan, 769, credit=255))
+            self.assertEqual(size - 2 * page, request_budget(spec, plan, 769, credit=767))
+            with self.assertRaises(ValueError):
+                request_budget(spec, plan, 769, credit=770)
+
+    def test_reserve_cannot_exceed_machine(self):
+        for value in (-1, True, 36000):
+            with self.assertRaises(ValueError):
+                Gateway(HYBRID, PLAN, MAC, reserve_mib=value)
+
     def test_wake_budget_reserves_rounded_input_and_reply_plus_one_page(self):
         hybrid = replace(HYBRID, snapshot_bytes=146 * MIB + 1)
         plan = policy(hybrid, MAC)
@@ -102,8 +118,14 @@ class Capacity(HomeTest):
             start.assert_not_called()
             report = json.loads(out.getvalue())
             self.assertNotIn(str(model.path), out.getvalue())
-            self.assertEqual(cli.main(["serve", *args, "--no-record", "--no-profile"]), 0)
+            self.assertEqual(
+                cli.main(["serve", *args, "--reserve-mib", "768", "--no-record", "--no-profile"]), 0
+            )
             gateway = start.call_args.args[0]
+            self.assertEqual(gateway.reserve_mib, 768)
+            self.assertEqual(
+                gateway.monitor.info["wake_floor_mib"], 768 + wake_budget(model, gateway.policy, 2)
+            )
             self.assertEqual(report["budget"], gateway.monitor.info["budget"])
             self.assertEqual(report["policy"], gateway.policy.public())
             self.assertEqual(report["budget"]["snapshot_bytes"], 0)

@@ -14,6 +14,21 @@ def compact_at(context, cap):
     return max(1, (context - cap) * 4 // 5)
 
 
+def request_budget(spec, plan, positions, *, credit=0):
+    """MiB for attention growth, a spare page and one known recurrent state.
+
+    Credit only whole pages preceding an independently usable active cursor.
+    Never discount a page based on a text similarity score.
+    """
+    if not 0 <= credit <= positions:
+        raise ValueError("Invalid attention credit")
+    step = attention_stride(spec.kv_bytes, plan.kv_bits, plan.kv_group)
+    rows = (positions + PAGE_ROWS - 1) // PAGE_ROWS * PAGE_ROWS + PAGE_ROWS
+    rows -= credit // PAGE_ROWS * PAGE_ROWS
+    state = (spec.snapshot_bytes or 0) if spec.vision else 0
+    return (rows * step + state + MIB - 1) // MIB
+
+
 def wake_budget(spec, plan, positions):
     """Free + file-backed floor for a cold job, not a resident-memory limit.
 
@@ -21,10 +36,7 @@ def wake_budget(spec, plan, positions):
     known hybrid state. Temporary tensors and additional snapshots can still
     raise peak memory. No parked entries are live at a cold start.
     """
-    step = attention_stride(spec.kv_bytes, plan.kv_bits, plan.kv_group)
-    rows = (positions + PAGE_ROWS - 1) // PAGE_ROWS * PAGE_ROWS + PAGE_ROWS
-    state = (spec.snapshot_bytes or 0) if spec.vision else 0
-    return start_budget(spec) + (rows * step + state + MIB - 1) // MIB
+    return start_budget(spec) + request_budget(spec, plan, positions)
 
 
 def estimate(spec, plan):

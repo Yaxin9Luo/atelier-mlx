@@ -30,6 +30,8 @@ def run():
             host_reuses=2,
             pressure_parks=1,
             last_park="swap",
+            reserve_mib=1024,
+            room_refusals=1,
         )
         fixture["info"]["policy"].update(compact_tools=True, hot_mib=768, kv_bits=8)
         fixture["info"]["budget"] = layouts_for(65536, 153944064, 32768, 4096, 768)
@@ -42,6 +44,8 @@ def run():
             requested_output=512,
             tool_errors=1,
             tool_results=3,
+            request_floor_mib=1188,
+            credited_mib=32,
             compacted=1,
             excerpts=2,
             indexed_excerpts=1,
@@ -166,6 +170,7 @@ def run():
             page.locator(".mem-flow").first.click()
             assert "工具快照目标" in page.locator("#detail").inner_text()
             assert "其中客户端标记失败" in page.locator("#detail").inner_text()
+            assert "已验证前缀抵扣" in page.locator("#detail").inner_text()
             assert "免读快照" in page.locator("#detail").inner_text()
             assert "分块对齐重算" in page.locator("#detail").inner_text()
             assert "107.9 MiB" in page.locator("#detail").inner_text()

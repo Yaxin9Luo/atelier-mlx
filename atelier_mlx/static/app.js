@@ -17,6 +17,7 @@
       ? v.toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits })
       : "—";
   const fmt = (v, unit = " s", d = 2) => (Number.isFinite(v) ? number(v, d) + unit : "—");
+  const MiB = (v) => fmt(v, " MiB", 1);
   const fraction = (p) => (p > 99.994 && p < 100 ? "&lt;100" : number(p, p >= 99.95 && p < 100 ? 2 : 1));
   const percent = (p) => (Number.isFinite(p) ? fraction(p) + "%" : "—");
   const pct = (r) => (r.input > 0 && r.reused != null ? (100 * r.reused) / r.input : null);
@@ -228,7 +229,6 @@
     const r = rows.findLast((v) => Number.isFinite(v.input));
     const snapshot = data.info.resident;
     const cache = snapshot || completed.findLast((v) => Number.isFinite(v.cache_mib));
-    const MiB = (v) => fmt(v, " MiB", 1);
     const used = r && r.input, cap = r && r.requested_output;
     const prefilled = sum(completed, "input") - sum(completed, "reused");
     html("windowUse",
@@ -296,6 +296,7 @@
       if (data.info.study && scenarios[q.scenario]) notes.push(scenarios[q.scenario]);
       if (q.handoff) notes.push("交接后");
       if (q.context_full) notes.push("超窗");
+      else if (q.memory_refused) notes.push("内存余量不足");
       else if (q.status >= 400) notes.push("未完成");
       if (q.output_limit) notes.push("输出用尽");
       if (q.tool_rejected) notes.push("工具未解析");
@@ -335,6 +336,10 @@
       ["缓存闲置回收", data.info.cache_idle ? fmt(data.info.cache_idle, " s", 0) : "关闭"],
       ["闲置卸载权重", data.info.standby_after ? fmt(data.info.standby_after, " s", 0) : "关闭"],
       ["首次加载权重", data.info.start_standby ? "首次生成时" : "启动时"],
+      ...(data.info.reserve_mib ? [
+        ["为其他程序预留", MiB(data.info.reserve_mib)],
+        ["已加载时暂缓生成", number(data.info.room_refusals || 0) + " 次"],
+      ] : []),
       ...(data.info.wake_refusals ? [["内存不足暂缓唤醒", number(data.info.wake_refusals) + " 次"]] : []),
       ["断开后保留已计算的文本输入", p.resume_input ? "已启用" : "关闭"],
       ["旧工具结果摘录", p.compact_tools ? "启用 · 有损" : "关闭"],
@@ -451,6 +456,9 @@
       if (r.cut_suffix != null) stats.push(["新摘录前后 · 相同开头 / 变化后缀", number(r.cut_prefix) + " / " + number(r.cut_suffix) + " token"]);
       if (r.cut_deferred) stats.push(["本次保留前缀", "窗口仍够用，暂缓摘录"]);
       if (r.context_full) stats.push(["窗口不足", "请先压缩历史或减小输出预算"]);
+      if (r.request_floor_mib) stats.push(["本次准入所需余量", MiB(r.request_floor_mib)]);
+      if (r.credited_mib) stats.push(["已验证前缀抵扣", MiB(r.credited_mib)]);
+      if (r.memory_refused) stats.push(["暂缓生成", "内存不足或状态未知，已保留原会话"]);
       if (r.output_limit) stats.push(["到达输出上限", "检查单轮上限和剩余窗口"]);
       if (r.tool_rejected) stats.push(["未解析工具批次", "未向客户端发出操作"]);
       if (r.tool_results) {

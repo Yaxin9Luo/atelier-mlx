@@ -11,8 +11,9 @@ from unittest.mock import Mock, patch
 
 from atelier_mlx.context import ToolWindows
 from atelier_mlx.engine import Counter, Engine
-from atelier_mlx.memory import PAUSE, UNLOAD, Reading
+from atelier_mlx.memory import PAUSE, UNLOAD, InsufficientRoom, MemoryStop, Reading
 from atelier_mlx.protocol import CHAT, COUNT, Invalid
+from atelier_mlx.resident import Prompt
 from atelier_mlx.server import Gateway, Job
 from atelier_mlx.startup import loaded_engine
 from atelier_mlx.telemetry import Monitor
@@ -290,6 +291,73 @@ class StandbyTests(HomeTest):
         engine.backend.tok.apply_chat_template.assert_not_called()
         with self.assertRaises(Invalid):
             engine.prepare(request(), wake=wake)
+
+    def test_initial_load_honors_additional_reserve(self):
+        app, make, machines, _ = self.fixture()
+        app = Gateway(app.spec, PLAN, MAC, reserve_mib=6000, record=False)
+        with self.assertRaises(MemoryStop):
+            app.work(make)
+        self.assertFalse(machines)
+
+    def test_admission_credits_only_recoverable_positions_before_a_fork(self):
+        engine = Engine.__new__(Engine)
+        engine.spec, engine.backend = TEXT, Offline(TEXT, PLAN).backend
+        engine.reserve_mib, engine.policy = 768, PLAN
+        turn = request(max_tokens=128)
+        engine.scope = turn.scope
+        ids = list(range(1140))
+        active = Prompt(ids[:1024], [], 0)
+        engine.backend.prompt = Mock(return_value=active)
+        engine.backend.tok.apply_chat_template.return_value = ids
+        engine.backend.expand = Mock(return_value=(ids, []))
+        engine.backend.reset = Mock()
+        engine.windows = ToolWindows()
+        with patch("atelier_mlx.engine.read_vm", return_value=Reading(1, 0, 840)) as vm:
+            # 1,268 positions round to 5 pages + 1 spare. 4 are held.
+            stats = {}
+            self.assertEqual(engine.prepare(turn, stats=stats), (ids, []))
+            self.assertEqual((stats["request_floor_mib"], stats["credited_mib"]), (840, 144))
+            engine.backend.expand.reset_mock()
+            for blocked in (replace(turn, scope="unrelated"), replace(turn, cap=512)):
+                if blocked.cap > PLAN.output:
+                    engine.policy = replace(PLAN, output=512)
+                with self.assertRaises(InsufficientRoom):
+                    engine.prepare(blocked)
+            engine.policy = PLAN
+            for reading in (Reading(1, 0, 839), Reading(2, 0, 9000), None):
+                vm.return_value = reading
+                with self.assertRaises(InsufficientRoom):
+                    engine.prepare(turn)
+            engine.backend.reset.assert_not_called()
+            engine.backend.expand.assert_not_called()
+            self.assertEqual(engine.scope, turn.scope)
+            self.assertFalse(engine.windows.cuts)
+            engine.backend.prompt.return_value = Prompt(ids, [], 0, (480, 768, 1152))
+            self.assertEqual(engine._credit(turn, ids), 768)
+            self.assertEqual(engine._credit(turn, ids[:700]), 480)
+            self.assertEqual(engine._credit(turn, ids[:475]), 0)
+            self.assertEqual(engine._credit(replace(turn, images=[{}]), ids), 0)
+            engine.backend.disk = object()
+            self.assertEqual(engine._credit(turn, ids), 0)
+
+    def test_resident_rejection_does_not_reset_or_begin_a_stream(self):
+        app, make, *_ = self.fixture()
+        worker = make(TEXT, PLAN)
+        app.reserve_mib = 8150
+        turn = request(stream=True)
+        counter = Job(replace(turn, preflight=True), COUNT)
+        app.execute(worker, counter)
+        report = counter.events.get_nowait()[1]["atelier"]["resident"]
+        self.assertFalse(report["estimated_room"])
+        self.assertEqual(report["fresh_mib"], 8222)
+        job = Job(turn, CHAT)
+        with patch.object(worker, "run", side_effect=InsufficientRoom(8222)):
+            app.execute(worker, job)
+        self.assertEqual(job.events.get_nowait(), ("error", 429))
+        self.assertTrue(job.events.empty())
+        self.assertEqual(app.monitor.rows[-1]["memory_refused"], 1)
+        self.assertEqual(worker.resets, 0)
+        self.assertFalse(app.stopping.is_set())
 
     def test_counts_use_cpu_and_cannot_delay_unload(self):
         app, make, machines, mem = self.fixture()
