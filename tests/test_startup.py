@@ -6,6 +6,7 @@ from contextlib import redirect_stdout
 from dataclasses import replace
 from unittest.mock import Mock, patch
 
+from atelier_mlx.backends.vision import materialize_text
 from atelier_mlx.memory import Reading
 from atelier_mlx.server import Gateway
 from atelier_mlx.startup import loaded_engine
@@ -20,6 +21,44 @@ def memory(level, swap=100):
 
 
 class StartupTests(HomeTest):
+    def test_decoder_load_checks_each_group_before_requesting_more_weights(self):
+        model = Mock(layers=[Mock() for _ in range(19)])
+        for i, layer in enumerate(model.layers):
+            layer.parameters.return_value = i
+        groups, checks = [], []
+        materialize_text(model, groups.append, lambda i, n: checks.append((i, n)))
+        self.assertEqual(checks, [(0, 19), (8, 19), (16, 19), (19, 19)])
+        self.assertEqual([len(item) for item in groups[:-1]], [8, 8, 3])
+        self.assertEqual(sum(groups[:-1], []), list(range(19)))
+        self.assertIs(groups[-1], model.parameters.return_value)
+        groups.clear()
+        materialize_text(model, groups.append, None)
+        self.assertEqual(groups, [model.parameters.return_value])
+
+    def test_critical_pressure_aborts_loading_before_the_next_group(self):
+        model = Mock(layers=[Mock() for _ in range(64)])
+        evaluate = Mock()
+
+        class Factory:
+            def __init__(self, spec, plan, *, resources, load_check):
+                materialize_text(model, evaluate, load_check)
+
+        def sensor():
+            if not evaluate.call_count:
+                return Reading(1, 0, 24000)
+            self.assertEqual(self.monitor.info["loading"], {"done": 0, "layers": 64})
+            return Reading(4, 0, 1024)
+
+        self.vm.side_effect = sensor
+        with patch("atelier_mlx.startup.Engine", Factory):
+            with self.assertRaisesRegex(RuntimeError, "Unsafe"):
+                with loaded_engine(HYBRID, PLAN, Factory, self.monitor):
+                    self.fail("Unexpectedly loaded all weights")
+        evaluate.assert_called_once()
+        model.layers[8].parameters.assert_not_called()
+        model.parameters.assert_not_called()
+        self.assertNotIn("loading", self.monitor.info)
+
     def test_one_warning_reclaims_hybrid_marks_even_without_an_idle_pool(self):
         app = Gateway(HYBRID, PLAN, MAC, record=False)
         app.last_inference = 1

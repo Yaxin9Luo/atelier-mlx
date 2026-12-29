@@ -116,7 +116,11 @@ def construct(path):
     model.save_weights(str(path / "model.safetensors"))
     draft.save_weights(str(spec.draft / "model.safetensors"))
     with patch("mlx_lm.utils.load_tokenizer", return_value=dummy):
-        return Vision(spec)
+        checks = []
+        backend = Vision(spec, load_check=lambda i, n: checks.append((i, n)))
+        n = len(backend.model.language_model.layers)
+        assert checks[0] == (0, n) and checks[-1] == (n, n)
+        return backend
 
 
 def exercise(path):

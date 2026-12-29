@@ -87,6 +87,7 @@ def run():
         combined = median(r["wait_s"] + r["ttft_s"] for r in fixture["rows"])
         archive = export(fixture, Path(temp) / "preview.html")
         interrupted = demo()
+        interrupted["info"]["loading"] = dict(done=24, layers=64)
         interrupted["rows"][1]["status"] = 499
         interrupted["rows"][2].pop("reused")
         partial = export(interrupted, Path(temp) / "partial.html")
@@ -229,6 +230,9 @@ def run():
             path = page.locator('[data-series="input"]').get_attribute("d")
             assert path.count("M") == 2 and path.count("L") == 17
             assert "NaN" not in path
+            page.locator("[data-screen=tuning]").click()
+            assert "已加载解码层" in page.locator("#config").inner_text()
+            assert "24 / 64" in page.locator("#config").inner_text()
             fits()
             page.goto(expired.as_uri())
             page.locator("[data-screen=memory]").click()

@@ -6,6 +6,7 @@ import threading
 import time
 from contextlib import contextmanager
 
+from .engine import Engine
 from .protocol import CHAT, parse
 from .telemetry import Monitor
 
@@ -14,7 +15,7 @@ SETTLE_SECONDS = 8
 
 
 @contextmanager
-def loaded_engine(spec, plan, make_engine, monitor=None, stop=None, *, swap_baseline=0):
+def loaded_engine(spec, plan, make_engine, monitor=None, stop=None, *, swap_baseline=0, resources=None):
     """Warm the hybrid compute path privately, before attaching user caches."""
     mon = monitor if monitor is not None else Monitor({}, record=False)
     stop = stop if stop is not None else threading.Event()
@@ -33,10 +34,24 @@ def loaded_engine(spec, plan, make_engine, monitor=None, stop=None, *, swap_base
             raise RuntimeError("Excessive swap activity during startup. Retry with more free memory")
         return level
 
+    def load_check(done, layers):
+        guard()
+        with mon.lock:
+            mon.info["loading"] = dict(done=done, layers=layers)
+
     if guard() != 1:
         raise RuntimeError("Memory pressure before model load. Retry when pressure is normal")
     start = time.monotonic()
-    engine = make_engine(spec, plan)
+    # Keep third-party engine factories and protocol fixtures on their
+    # original two-argument interface.
+    if getattr(make_engine, "__init__", None) is Engine.__init__:
+        try:
+            engine = make_engine(spec, plan, resources=resources, load_check=load_check)
+        finally:
+            with mon.lock:
+                mon.info.pop("loading", None)
+    else:
+        engine = make_engine(spec, plan)
     try:
         loaded = time.monotonic()
         guard()

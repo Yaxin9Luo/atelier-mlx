@@ -361,7 +361,10 @@
       ["默认思考档位", data.info.mode],
     ];
     const startup = data.info.startup;
-    if (startup) {
+    if (data.info.loading) {
+      const { done, layers } = data.info.loading;
+      summary.push(["已加载解码层", number(done) + " / " + number(layers)]);
+    } else if (startup) {
       summary.push(
         ["模型加载", fmt(startup.load_s, " s", 2)],
         ["内部预热", fmt(startup.warmup_s, " s", 2)],
@@ -672,6 +675,10 @@
       stopping: "卸载中",
       stopped: "已停止",
     };
+    if (data.info.loading) {
+      const { done, layers } = data.info.loading;
+      phases.starting = phases.reloading = "载入 " + number(done) + "/" + number(layers) + " 层";
+    }
     const mode =
       data.state === "demo"
         ? "模拟数据"

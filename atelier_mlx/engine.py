@@ -175,7 +175,7 @@ class Engine:
     windows = None
     reserve_mib = 0
 
-    def __init__(self, spec, policy, *, resources=None):
+    def __init__(self, spec, policy, *, resources=None, load_check=None):
         if policy.aligned_prefill and spec.vision:
             raise ValueError("Full-attention text model required for aligned prefill")
         tok, processor = resources if resources is not None else (None, None)
@@ -187,7 +187,7 @@ class Engine:
         if spec.vision:
             from .backends.vision import Vision
 
-            self.backend = Vision(spec, tokenizer=tok, processor=processor)
+            self.backend = Vision(spec, tokenizer=tok, processor=processor, load_check=load_check)
         else:
             from .backends.text import Text
 

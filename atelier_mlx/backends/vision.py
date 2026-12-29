@@ -11,10 +11,27 @@ from .pixels import Pixels, reserve
 MIN_EDIT_REUSE = 64
 
 
+def materialize_text(model, evaluate, check):
+    """Bound the gap between memory checks while reading a large decoder.
+
+    Loading the whole lazy tree in one call can queue many GiB after the
+    application asked to stop. Evaluate existing parameter references only,
+    then catch the embeddings, normalization and output head in a final pass.
+    """
+    if check is not None:
+        layers = model.layers
+        check(0, len(layers))
+        for start in range(0, len(layers), 8):
+            group = layers[start : start + 8]
+            evaluate([layer.parameters() for layer in group])
+            check(start + len(group), len(layers))
+    evaluate(model.parameters())
+
+
 class Vision:
     disk = None
 
-    def __init__(self, spec, *, tokenizer=None, processor=None):
+    def __init__(self, spec, *, tokenizer=None, processor=None, load_check=None):
         import mlx.core as mx
         from mlx_lm.utils import load_tokenizer
         from mlx_vlm.speculative.drafters import load_drafter, validate_drafter_compatibility
@@ -26,7 +43,7 @@ class Vision:
         # The first picture evaluates the vision tower through Pixels._picture.
         self.model = load_model(spec.path, lazy=True)
         self.model.eval()
-        mx.eval(self.model.language_model.parameters())
+        materialize_text(self.model.language_model, mx.eval, load_check)
         self.draft = None
         self.draft_kind = getattr(spec, "draft_kind", "mtp")
         self.tok = tokenizer
