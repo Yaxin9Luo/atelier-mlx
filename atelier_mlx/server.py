@@ -26,7 +26,7 @@ from .capacity import estimate, wake_budget
 from .config import home, private_dir, save
 from .context import preview_budget
 from .engine import Counter, Engine, WakeInput
-from .memory import MemoryStop, read_vm
+from .memory import PAUSE, MemoryStop, read_vm
 from .protocol import (
     COUNT,
     MAX_BODY,
@@ -394,6 +394,8 @@ class Gateway:
                 after = accelerator_bytes(reclaim=True)
                 with mon.lock:
                     mon.info["unloads"] = mon.info.get("unloads", 0) + 1
+                    if mon.info.get("last_park") in {"swap", "warning"}:
+                        mon.info["pressure_parks"] = mon.info.get("pressure_parks", 0) + 1
                     mon.info["standby_freed_mib"] = round(max(0, before - after) / 1048576, 2)
                     mon.info["standby_active_mib"] = round(after / 1048576, 2)
                 self._mark_standby()
@@ -543,6 +545,37 @@ class Gateway:
             mon.info[key] = round(mon.info.get(key, 0) + released / 1048576, 2)
             mon.persist()
 
+    def _park_due(self, last_active):
+        """Surrender an idle model early only when standby was requested.
+
+        A one-sample warning can drop spare branches in maintain(). Don't
+        unload weights for that alone. Critical conditions retain the hard
+        stop path. Check both admission lanes under the submit lock.
+        """
+        if not self.standby_after:
+            return False
+        mon = self.monitor
+        with mon.lock:
+            if (
+                mon.abort
+                or self.stopping.is_set()
+                or mon.current is not None
+                or not self.queue.empty()
+                or not self.probes.empty()
+            ):
+                return False
+            if mon.system.get("swap_recent_mib", 0) >= PAUSE:
+                reason = "swap"
+            elif mon.system.get("pressure") == 2 and mon.bad >= 2:
+                reason = "warning"
+            elif time.monotonic() - last_active >= self.standby_after:
+                reason = "idle"
+            else:
+                return False
+            mon.state = "unloading"
+            mon.info["last_park"] = reason
+            return True
+
     def dispatch(self, engine):
         mon = self.monitor
         if self.snapshots:
@@ -574,12 +607,9 @@ class Gateway:
                 if job is None:
                     if self._idle_expired():
                         break
-                    if self.standby_after and time.monotonic() - last_active >= self.standby_after:
-                        with mon.lock:
-                            if self.queue.empty() and self.probes.empty():
-                                mon.state = "unloading"
-                                park = True
-                                return True
+                    if self._park_due(last_active):
+                        park = True
+                        return True
                     self.pending.wait(0.2)
                     continue
                 try:

@@ -177,7 +177,7 @@ def parser():
         "--standby-after",
         type=number(0, 86400),
         default=0,
-        help="unload weights while idle and reload on the next generation. Keep the local endpoint and CPU token counter up (0 disables)",
+        help="unload idle weights after N seconds or sooner on memory pressure. Keep the local endpoint and CPU counter up (0 disables)",
     )
     launch.add_argument(
         "--queue", type=number(1, 12), default=3, help="FIFO wait slots, not parallel GPUs"

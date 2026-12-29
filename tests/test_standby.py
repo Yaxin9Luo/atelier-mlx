@@ -4,14 +4,14 @@ import gc
 import io
 import weakref
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from atelier_mlx.context import ToolWindows
 from atelier_mlx.engine import Counter, Engine
-from atelier_mlx.memory import Reading
+from atelier_mlx.memory import PAUSE, UNLOAD, Reading
 from atelier_mlx.protocol import CHAT, COUNT, Invalid
 from atelier_mlx.server import Gateway, Job
 from atelier_mlx.startup import loaded_engine
@@ -94,6 +94,7 @@ class StandbyTests(HomeTest):
                 side_effect=lambda reclaim=False: 0 if reclaim else 2**30,
             ),
             redirect_stdout(io.StringIO()),
+            redirect_stderr(io.StringIO()),
         ):
             self.enterContext(cm)
         vm = self.enterContext(patch("atelier_mlx.server.read_vm", return_value=Reading(1, 0, 8192)))
@@ -164,6 +165,73 @@ class StandbyTests(HomeTest):
             self.assertTrue(app.dispatch(engine))
         self.assertEqual(clock[0], 116)
         engine.release_prefixes.assert_called_once()
+        self.assertEqual(app.monitor.info["last_park"], "idle")
+
+    def test_early_park_requires_opt_in_persistent_warning_and_both_queues_idle(self):
+        app, *_ = self.fixture()
+        mon = app.monitor
+        mon.state = "ready"
+        mon.system.update(pressure=1)
+        regular = Job(request(), CHAT)
+        probe = Job(request(), COUNT, short_count=True)
+        for job in (regular, probe):
+            self.assertEqual(app.submit(job), 200)
+        app.standby_after = 3600
+        mon.system.update(pressure=2)
+        mon.bad = 2
+        self.assertFalse(app._park_due(app.started))
+        app.disconnect(regular)
+        self.assertFalse(app._park_due(app.started))
+        app.disconnect(probe)
+        mon.current = {"id": 3}
+        self.assertFalse(app._park_due(app.started))
+        mon.current = None
+        mon.bad = 1
+        self.assertFalse(app._park_due(app.started))
+        mon.bad = 2
+        app.standby_after = 0
+        self.assertFalse(app._park_due(app.started))
+        app.standby_after = 3600
+        self.assertTrue(app._park_due(app.started))
+        self.assertEqual(mon.info["last_park"], "warning")
+        self.assertEqual(mon.state, "unloading")
+
+    def test_swap_burst_parks_idle_worker_and_requires_safe_recovery(self):
+        app, make, machines, _ = self.fixture()
+        app.standby_after = 3600
+        mon = app.monitor
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            future = executor.submit(app.work, make)
+            try:
+                eventually(lambda: mon.state == "ready")
+                with mon.lock:
+                    mon.system.update(pressure=1, swap_recent_mib=PAUSE - 1)
+                    self.assertFalse(app._park_due(app.started))
+                    mon.system.update(swap_recent_mib=PAUSE)
+                app.pending.set()
+                eventually(lambda: mon.state == "standby")
+                self.assertIsNone(machines[0]())
+                self.assertEqual(mon.info["last_park"], "swap")
+                self.assertEqual(mon.info["pressure_parks"], 1)
+                self.assertEqual(app.submit(Job(request(), CHAT)), 429)
+                self.assertEqual(len(machines), 1)
+                mon.system.update(swap_recent_mib=0)
+                self.assertEqual(app.submit(Job(request(), CHAT)), 200)
+                eventually(lambda: mon.total == 1)
+                self.assertEqual(len(machines), 2)
+                self.assertEqual(mon.rows[-1]["status"], 200)
+                self.assertEqual(mon.info["reloads"], 1)
+                with mon.lock:
+                    mon.system.update(swap_recent_mib=UNLOAD)
+                    mon._check_burst(mon.system)
+                    self.assertTrue(mon.abort)
+                    self.assertFalse(app._park_due(app.started))
+                app.pending.set()
+                future.result(timeout=2)
+                self.assertEqual(mon.info["unloads"], 1)
+            finally:
+                app.stopping.set()
+                app.pending.set()
 
     def test_idle_retains_already_queued_clients_and_closes_admission(self):
         for short in (False, True):
