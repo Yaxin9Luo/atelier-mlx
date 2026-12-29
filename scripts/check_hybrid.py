@@ -376,6 +376,38 @@ def exercise(path):
         assert window(sibling, 3, bits=bits)[0] == other
     print("short side branches preserve both histories and independent KV allocations")
     for bits in (16, 8, 4):
+        # Two branches fit if each keeps just the final prefill state.
+        # Use real MLX allocations to price both without a rounded MiB estimate.
+        pool = Branches(32)
+        entries = []
+        for tag in (33, 34):
+            backend.activate(None)
+            request = [tag] + seq
+            answer, _ = window(request, 3, anchor=213, bits=bits)
+            entry = backend.prompt()
+            assert entry.retry_charge() < entry.charge
+            entries.append((entry, request, answer))
+        backend.activate(None)
+        tight = sum(entry.retry_charge() for entry, _, _ in entries)
+        # Each untrimmed entry must be admitted alone to exercise pool
+        # balancing instead of the individual oversized-entry path.
+        pool.budget = max(tight, *(entry.charge for entry, _, _ in entries))
+        stats = {}
+        with patch("atelier_mlx.resident.time.monotonic", side_effect=(33, 34)):
+            for i, (entry, _, _) in enumerate(entries):
+                pool.park(str(i), entry, stats)
+        assert stats["idle_trim_mib"] > 0
+        assert (pool.used, len(pool.idle), pool.evictions) == (tight, 2, 0)
+        assert [p.parked_at for _, p in pool.idle] == [33, 34]
+        for (key, restored), (_, request, answer) in zip(pool.idle.copy(), entries, strict=True):
+            assert restored.marks == (len(request) - 1,)
+            pool.switch(backend, None, SimpleNamespace(scope=key, images=[]), request, {})
+            repeated, info = window(request, 3, bits=bits)
+            assert info["reused"] == len(request) - 1 and repeated == answer
+            backend.activate(None)
+        assert not pool.idle and pool.used == 0
+    print("two budgeted GDN branches retain both exact retries after shedding extra marks")
+    for bits in (16, 8, 4):
         backend.reset()
         backend.disk = Snapshots("chain-" + str(bits), 32, interval=512)
         _, first = window(seq, 3, bits=bits)

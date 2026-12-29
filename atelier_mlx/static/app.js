@@ -346,6 +346,7 @@
       if (r.fork_prefix) stats.push(["分支共享位置", number(r.fork_prefix) + " token"]);
       if (r.pressure_trim) stats.push(["请求中内存退让", r.pressure_step ? "后续分块上限 " + number(r.pressure_step) : "已释放可回收缓存"]);
       if (r.parked_prefix) stats.push(["缩存位置 · 释放", number(r.parked_prefix) + " · " + fmt(r.park_saved_mib, " MiB", 1)]);
+      if (r.idle_trim_mib) stats.push(["分支间腾出空间", fmt(r.idle_trim_mib, " MiB", 1)]);
       if (r.tokenizer_reused) stats.push(["CPU 跳过分词", number(r.tokenizer_reused) + " token"]);
       if (r.tokenizer_local) stats.push(["同次试算复用分词", number(r.tokenizer_local) + " token"]);
       if (r.grouped_calls) stats.push(["分组读取 K · 各层调用", number(r.grouped_calls)]);

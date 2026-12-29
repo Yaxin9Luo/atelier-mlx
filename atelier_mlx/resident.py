@@ -105,6 +105,31 @@ class Prompt:
         split.boundary, split.prompt_end = n, n + 1
         return Prompt(ids, split, split.bytes(), (n,))
 
+    @staticmethod
+    def _one_mark_bytes(n, mark, page, slope):
+        fixed = sum(x.nbytes for _, parts, _, _ in mark for x in parts if x is not None)
+        rows = ((n + page - 1) // page) * page
+        return ENTRY_OVERHEAD + TOKEN_OVERHEAD * n + rows * slope + fixed
+
+    def retry_charge(self):
+        """Minimum reservation to keep the hybrid's final prefill checkpoint.
+
+        Reclaim redundant recurrent states before evicting another session.
+        Never promise savings based on a guessed GDN state size.
+        """
+        bank = self.payload
+        if not isinstance(bank, Checkpoints) or bank.images or bank.pin:
+            return self.charge
+        n = bank.prompt_end - 1
+        if n not in bank.marks or not 32 <= n <= len(self.ids):
+            return self.charge
+        layers = [c for c in bank.state if hasattr(c, "offset")]
+        if not layers or any(c.keys is None or c.step != layers[0].step for c in layers):
+            return self.charge
+        slope = sum(c.nbytes // capacity(c) for c in layers)
+        needed = self._one_mark_bytes(n, bank.marks[n], layers[0].step, slope)
+        return min(self.charge, needed)
+
     def parkable(self, limit):
         """Preview the largest useful idle cursor, without allocating or trimming."""
         if self.charge <= limit:
@@ -126,11 +151,7 @@ class Prompt:
             # An exact retry needs the logits of the final token again.
             candidates = sorted(bank.marks, key=lambda n: (n == bank.prompt_end - 1, n), reverse=True)
             for n in candidates:
-                mark = bank.marks[n]
-                fixed = sum(x.nbytes for _, parts, _, _ in mark for x in parts if x is not None)
-                needed = (
-                    ENTRY_OVERHEAD + TOKEN_OVERHEAD * n + ((n + page - 1) // page) * page * slope + fixed
-                )
+                needed = self._one_mark_bytes(n, bank.marks[n], page, slope)
                 if 32 <= n <= len(self.ids) and needed <= limit:
                     return n
             return 0
@@ -222,13 +243,52 @@ class Branches:
                 stats.update(
                     park_saved_mib=round((before - entry.charge) / MIB, 2), parked_prefix=len(entry.ids)
                 )
-        while self.idle and (self.used + entry.charge > self.budget or len(self.idle) >= 8):
+        if len(self.idle) >= 8:
             _, victim = self.idle.pop(0)
             self.used -= victim.charge
             self.evictions += 1
         entry.parked_at = time.monotonic()
         self.idle.append((scope, entry))
         self.used += entry.charge
+        if self.used > self.budget:
+            self._balance(stats)
+
+    def _balance(self, stats):
+        """Keep recent retries first, then use remaining space for a deep prefix.
+
+        Plan in bytes before cutting. A branch that has to shrink does not
+        become younger, and no paged tensor is shared with the active writer.
+        """
+        pool = self.idle
+        floors = [entry.retry_charge() for _, entry in pool]
+        newer_min = sum(floors)
+        newer_full = self.used
+        self.idle = []
+        self.used = saved = 0
+        for (scope, entry), floor in zip(pool, floors, strict=True):
+            original = entry.charge
+            newer_full -= original
+            newer_min -= floor
+            room = self.budget - self.used
+            # If several exact retries fit, use older branches' extra
+            # checkpoints first to pay for newer ones. Leave at most one
+            # partial oldest branch when the exact retries cannot all fit.
+            target = min(room - newer_min, max(floor, room - newer_full))
+            if target < original:
+                if target < floor and entry.parkable(target) < 512:
+                    self.evictions += 1
+                    continue
+                reduced = entry.fit(target)
+                if not reduced or reduced.charge > target:
+                    self.evictions += 1
+                    continue
+                reduced.parked_at = entry.parked_at
+                saved += original - reduced.charge
+                entry = reduced
+            self.idle.append((scope, entry))
+            self.used += entry.charge
+        if saved and stats is not None:
+            stats["idle_trim_mib"] = round(saved / MIB, 2)
 
     def switch(self, backend, previous, turn, ids, stats):
         """Activate only a verifiable match in this scope. An ordinary continuation
