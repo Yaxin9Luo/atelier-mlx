@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from ..cache import Checkpoints, attention_format, state_position
 from ..config import MIB, load_json
-from ..resident import Prompt, shrink
+from ..resident import Prompt, parking_limit, shrink
 from .pixels import Pixels, reserve
 
 MIN_EDIT_REUSE = 64
@@ -56,6 +56,20 @@ class Vision:
         if self.bank.images or not self.bank.state or not self.bank.ids:
             return None
         return Prompt(self.bank.ids, self.bank, self.bank.bytes(), tuple(self.bank.marks))
+
+    def picture_memory(self):
+        """Account for visual prefixes without making them eligible for text parking."""
+        bank = self.bank
+        marks = set(bank.marks)
+        if bank.pin:
+            marks.add(bank.pin[0])
+        active = Prompt(bank.ids, bank, bank.bytes(), tuple(marks))
+        visual = sum(v.nbytes for v in (self.vision.grids, self.vision.feats) if v is not None)
+        return dict(
+            cache_mib=round(active.size / MIB, 2),
+            visual_mib=round(visual / MIB, 4),
+            **active.layout(),
+        )
 
     def activate(self, entry):
         self.vision.clear()
@@ -155,6 +169,21 @@ class Vision:
             if freed:
                 stats["reclaimed_mib"] = round(freed / MIB, 2)
         reserve(state, initial)
+        # Take a reference at a natural chunk end. No extra model step and
+        # no fifth snapshot. Use actual allocation sizes, including packed KV.
+        want_park = bool(policy.hot_mib and not imgs and self.bank.extra >= 2)
+        park_at = None
+
+        def plan_parking():
+            nonlocal park_at
+            park_at = parking_limit(state, policy.hot_mib * MIB)
+            if 0 < park_at < n_in - 1:
+                self.bank.parking = max((k for k in self.bank.marks if k <= park_at), default=None)
+            else:
+                park_at = 0
+
+        if want_park and matched:
+            plan_parking()
         while pos < n_in - tail:
             size = min(step(pos), n_in - tail - pos)
             if self.conserve:
@@ -181,8 +210,14 @@ class Vision:
             # chunk before that fork. A future sibling can then reuse it.
             # Never split a matmul or copy a snapshot from the old branch.
             next_end = min(pos + step(pos), n_in - tail)
+            if want_park and park_at is None:
+                plan_parking()
+            if park_at and pos <= park_at < next_end:
+                self.bank.parking = pos
             self.bank.progress(
-                pos - matched, new, before_fork=pos == anchor or pos <= reuse.common < next_end
+                pos - matched,
+                new,
+                before_fork=pos in (anchor, self.bank.parking) or pos <= reuse.common < next_end,
             )
             update(phase="prefill", prefill_done=pos - matched)
             if self.conserve or n_in > 32768:
@@ -270,6 +305,8 @@ class Vision:
             series.close()
         mx.synchronize()
         self.bank.close(generated, lookahead=block - 1)
+        if self.bank.parking and self.bank.parking in self.bank.marks:
+            stats["park_anchor"] = self.bank.parking
         if block > 1:
             stats.update(
                 proposed=int(sum(self.draft.draft_lens)), accepted=int(sum(self.draft.accept_lens))

@@ -17,8 +17,8 @@ from unittest.mock import patch
 
 from atelier_mlx.backends.vision import Vision
 from atelier_mlx.cache import state_position
-from atelier_mlx.config import Policy, pressure
-from atelier_mlx.resident import Branches
+from atelier_mlx.config import MIB, Policy, pressure
+from atelier_mlx.resident import Branches, parking_limit
 from atelier_mlx.snapshots import Page, Snapshots, files, pack, prefix_key
 from atelier_mlx.telemetry import device_lock
 
@@ -123,9 +123,26 @@ def exercise(path):
 
     backend = construct(path)
 
-    def window(ids, width, images=(), *, cap=8, step=128, edits=False, anchor=0, bits=16):
-        turn = SimpleNamespace(images=list(images), temp=0, seed=77, top_p=1.0, cap=cap, scope="fixture")
-        policy = Policy(2048, cap, step, width, width, cache_edits=edits, kv_bits=bits)
+    def window(
+        ids,
+        width,
+        images=(),
+        *,
+        cap=8,
+        step=128,
+        edits=False,
+        anchor=0,
+        bits=16,
+        hot=0,
+        temp=0,
+        top_p=1.0,
+    ):
+        turn = SimpleNamespace(
+            images=list(images), temp=temp, seed=77, top_p=top_p, cap=cap, scope="fixture"
+        )
+        policy = Policy(
+            2048, cap, step, width, width, cache_edits=edits, kv_bits=bits, hot_mib=hot
+        )
         estimated = backend.estimate(ids, turn.images)
         full, anchors = backend.expand(ids, turn.images)
         assert estimated == len(full)
@@ -294,6 +311,35 @@ def exercise(path):
     again, stats = window(seq, 3)
     assert again == raw and stats["reused"] == len(seq) - 1
     print("shrunk idle branch retains the exact retry boundary")
+    for bits in (16, 8, 4):
+        # Choose a real byte budget holding 512 rows, independent of the
+        # tiny model's head count. Test the same fit math used on the Mac.
+        backend.reset()
+        main = seq * 2
+        fresh, _ = window(main, 3, bits=bits, anchor=128)
+        state = backend.bank.state
+        lo, hi = 0, 16 * MIB
+        while lo + 1 < hi:
+            middle = (lo + hi) // 2
+            if parking_limit(state, middle) >= 512:
+                hi = middle
+            else:
+                lo = middle
+        assert parking_limit(state, hi) == 512
+        backend.reset()
+        with patch(
+            "atelier_mlx.backends.vision.parking_limit",
+            side_effect=lambda s, _, limit=hi: parking_limit(s, limit),
+        ):
+            raw, details = window(main, 3, bits=bits, anchor=128, hot=1)
+        assert raw == fresh and details["park_anchor"] == 512
+        assert len(backend.bank.marks) <= 4 and 128 in backend.bank.marks
+        reduced = backend.prompt().fit(hi)
+        assert reduced and reduced.charge <= hi and reduced.marks == (512,)
+        backend.activate(reduced)
+        resumed, details = window(main, 3, bits=bits, anchor=128)
+        assert resumed == fresh and details["reused"] == 512
+    print("oversized 16/8/4-bit branches resume with exact KV and GDN at a budgeted page")
     # A 300-token change misses the 128-token tail. Its next sibling can
     # resume from the natural 384-token boundary just before the edit.
     backend.reset()
@@ -333,6 +379,10 @@ def exercise(path):
     pair = picture + [1001, 1000, 1002, 45, 67]
     _, r = window(pair, 3, [green, blue])
     assert r["image_hits"] == 1 and r["image_runs"] == 1
+    metrics = backend.picture_memory()
+    assert metrics["visual_mib"] > 0 and metrics["kv_capacity"] >= r["input"]
+    assert metrics["cache_mib"] == round(backend.bank.bytes() / MIB, 2)
+    assert backend.prompt() is None
     changed, r = window(pair, 3, [blue, green])
     assert r["image_hits"] == 2 and r["image_runs"] == 0 and 0 < r["reused"] <= len(seq) + 1
     backend.reset()

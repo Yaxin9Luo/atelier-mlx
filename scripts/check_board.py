@@ -33,6 +33,9 @@ def run():
             idle_mib=271,
             park_saved_mib=120,
             parked_prefix=1536,
+            visual_mib=5.5,
+            park_anchor=1920,
+            tokenizer_reused=2500,
         )
         archive = export(fixture, Path(temp) / "preview.html")
         fixture["rows"] = fixture["rows"][:4]
@@ -85,7 +88,9 @@ def run():
             page.locator("[data-screen=memory]").click()
             assert page.locator(".mem-flow").count() == 21
             assert "622" not in page.locator("#residentUse .amount").inner_text()
-            assert "893.5" in page.locator("#residentUse .amount").inner_text()
+            assert "899" in page.locator("#residentUse .amount").inner_text()
+            assert "图像特征及网格" in page.locator("#residentUse").inner_text()
+            assert "CPU 跳过分词" in page.locator("#windowUse").inner_text()
             assert "摘录" in page.locator(".mem-flow").first.inner_text()
             assert "精确复用" in page.locator("#windowUse").inner_text()
             assert "输出用尽" in page.locator(".mem-flow").nth(1).inner_text()

@@ -79,6 +79,20 @@ class BoundaryTests(TestCase):
         self.assertEqual((fork.n, fork.common, fork.reason), (15, 15, "append"))
         self.assertEqual(fork.cache[1].cache[0].position, 15)
 
+    def test_parking_limit_protects_a_concrete_mark_with_four_slots(self):
+        state = self.bank.begin(self.owner, self.ids, [], blank).cache
+        self.bank.anchor = 2
+        self.bank.boundary = 8
+        self.bank.parking = 6
+        for n in (2, 4, 6, 8, 13, 14, 15, 19, 22):
+            advance(state, n)
+            self.bank._mark(n)
+        self.assertEqual(sorted(self.bank.marks), [2, 6, 13, 22])
+        restored = self.bank.begin(self.owner, self.ids[:7] + [91], [], blank)
+        self.assertEqual(restored.n, 6)
+        self.assertEqual(restored.cache[1].cache[0].position, 6)
+        self.assertIsNone(self.bank.parking)
+
     def test_identical_input_recomputes_last_position(self):
         self.start()
         same = self.bank.begin(self.owner, self.ids, [], blank)

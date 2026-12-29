@@ -107,6 +107,7 @@ class Checkpoints:
         self.marks = {}
         self.boundary = None
         self.anchor = None
+        self.parking = None
         self.prompt_end = 0
         self.pin = None
 
@@ -124,6 +125,11 @@ class Checkpoints:
                 protected.add(self.prompt_end - 1)
             if self.extra >= 2:
                 protected.add(self.anchor)
+                # If the whole retry would exceed the idle budget, retain
+                # the deepest natural boundary we can actually park. Prefer
+                # it to the 128-token tail when all four slots are occupied.
+                if self.parking:
+                    protected = {self.prompt_end - 1, self.parking, self.anchor or self.boundary}
             del self.marks[min(k for k in self.marks if k not in protected)]
 
     def begin(self, owner, ids, images, make_empty):
@@ -174,6 +180,7 @@ class Checkpoints:
         if n != len(ids) - 1 or self.boundary not in self.marks:
             self.boundary = n or None
         self.prompt_end = len(ids)
+        self.parking = None
         self.ids = list(ids)
         self.images = list(images)
         self.state = state

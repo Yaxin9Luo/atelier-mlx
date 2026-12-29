@@ -3,7 +3,7 @@ from dataclasses import replace
 from types import SimpleNamespace
 
 from atelier_mlx.config import MIB, policy
-from atelier_mlx.resident import Branches, Prompt
+from atelier_mlx.resident import Branches, Prompt, parking_limit
 
 from .support import HYBRID, MAC, TEXT
 
@@ -28,6 +28,18 @@ def entry(tag, num=320, kib=384, marks=None):
 
 
 class BranchTests(unittest.TestCase):
+    def test_parking_counts_one_actual_recurrence_and_whole_pages(self):
+        # Approximate a 27B branch, then a lower precision with metadata.
+        layer = SimpleNamespace(
+            offset=768, step=256, keys=SimpleNamespace(shape=(1, 1, 1024, 1)), nbytes=64 * MIB
+        )
+        state = [layer, SimpleNamespace(cache=[None, SimpleNamespace(nbytes=147 * MIB)])]
+        self.assertEqual(parking_limit(state, 320 * MIB), 2560)
+        self.assertEqual(parking_limit(state, 146 * MIB), 0)
+        layer.nbytes = 18 * MIB
+        layer.keys = (layer.keys, layer.keys)
+        self.assertEqual(parking_limit(state, 320 * MIB), 9728)
+
     def test_select_uses_compatible_prefix_in_the_requested_scope_only(self):
         pool = Branches(1)
         backend = Backend()

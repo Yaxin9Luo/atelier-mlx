@@ -235,8 +235,9 @@ class Engine:
             parts = visible.finish(limited=finish == "length")
             stats["prefill_done"] = stats["input"] - stats["reused"]
             end = time.monotonic()
-            active = self.backend.prompt()
-            if active:
+            if self.spec.vision and turn.images:
+                stats.update(self.backend.picture_memory())
+            elif active := self.backend.prompt():
                 stats["cache_mib"] = round(active.size / MIB, 2)
                 stats.update(active.layout())
             if self.policy.hot_mib:

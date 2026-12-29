@@ -12,6 +12,24 @@ from dataclasses import dataclass
 from .cache import Checkpoints, capacity, common
 from .config import MIB
 
+ENTRY_OVERHEAD = 65536
+TOKEN_OVERHEAD = 40
+
+
+def parking_limit(state, budget):
+    """How many whole pages and one actual recurrent snapshot fit while idle?"""
+    if budget <= ENTRY_OVERHEAD:
+        return 0
+    kv = [layer for layer in state if hasattr(layer, "offset")]
+    if not kv or any(x.keys is None or x.step != kv[0].step for x in kv):
+        return 0
+    fixed = sum(
+        x.nbytes for layer in state if not hasattr(layer, "offset") for x in layer.cache if x is not None
+    )
+    per_token = TOKEN_OVERHEAD + sum(c.nbytes // capacity(c) for c in kv)
+    page = kv[0].step
+    return max(0, (budget - fixed - ENTRY_OVERHEAD) // (page * per_token)) * page
+
 
 def _copy_kv(layer, n, rows):
     """Materialize an independent allocation, including affine metadata."""
@@ -40,7 +58,7 @@ class Prompt:
     @property
     def charge(self):
         # Budget tensor payload, the ID list, and an allowance for Python objects.
-        return self.size + 40 * len(self.ids) + 65536
+        return self.size + TOKEN_OVERHEAD * len(self.ids) + ENTRY_OVERHEAD
 
     def usable(self, overlap, total):
         limit = min(overlap, total - 1)
@@ -96,7 +114,7 @@ class Prompt:
             return self
         bank = self.payload if isinstance(self.payload, Checkpoints) else None
         state = bank.state if bank else self.payload
-        if not isinstance(state, list) or not state or limit <= 65536:
+        if not isinstance(state, list) or not state or limit <= ENTRY_OVERHEAD:
             return None
         layers = [c for c in state if hasattr(c, "offset")]
         if not layers or any(c.keys is None for c in layers):
@@ -113,7 +131,9 @@ class Prompt:
             for n in candidates:
                 mark = bank.marks[n]
                 fixed = sum(x.nbytes for _, parts, _, _ in mark for x in parts if x is not None)
-                needed = 65536 + 40 * n + ((n + page - 1) // page) * page * slope + fixed
+                needed = (
+                    ENTRY_OVERHEAD + TOKEN_OVERHEAD * n + ((n + page - 1) // page) * page * slope + fixed
+                )
                 if 32 <= n <= len(self.ids) and needed <= limit:
                     break
             else:
@@ -134,11 +154,12 @@ class Prompt:
             bank.ids = bank.ids[:n]
             bank.marks = {n: mark}
             bank.anchor = None
+            bank.parking = None
             bank.boundary = n
             bank.prompt_end = min(bank.prompt_end, n + 1)
             shrink(state, n, force=True)
             return Prompt(bank.ids, bank, bank.bytes(), (n,))
-        n = min(len(self.ids), ((limit - 65536) // (slope + 40) // page) * page)
+        n = min(len(self.ids), ((limit - ENTRY_OVERHEAD) // (slope + TOKEN_OVERHEAD) // page) * page)
         if n < page or any(not c.is_trimmable() or c.offset < n for c in layers):
             return None
         for layer in layers:

@@ -812,6 +812,9 @@ footer {
   background:var(--pad);
 }
 .memory-grid .mem-meter { margin:12px 0 16px; }
+.memory-grid #residentUse .mem-key span:nth-child(4)::before, #residentUse .mem-meter i:nth-child(4) {
+  background:#6799d2;
+}
 .mem-meter i { display:block; height:100%; }
 .mem-key span:first-child::before,.mem-meter i:first-child { background:var(--green); }
 .mem-key span:nth-child(2)::before,.mem-meter i:nth-child(2) { background:#91c854; }
