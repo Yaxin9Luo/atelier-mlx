@@ -16,6 +16,10 @@ def error_body(route, code):
         404: ("not_found_error", "Unknown path"),
         411: ("invalid_request_error", "Send a Content-Length"),
         413: ("request_too_large", "Request too large"),
+        422: (
+            "invalid_request_error",
+            "Repeated identical tool rounds reached the local limit. Review the tool results or send a new instruction.",
+        ),
         429: ("rate_limit_error", "Queue full or system memory under pressure"),
         503: ("overloaded_error", "Local model unavailable"),
     }

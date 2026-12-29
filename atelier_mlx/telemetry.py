@@ -22,6 +22,7 @@ FIELDS = frozenset(
     """
 id at seconds wait_s exact input reused common output prepare_s ttft_s visible_s decode_s decode_tps
 step block images image_hits image_runs calls tool_results tool_errors accepted proposed
+repeated_batches identical_rounds
 peak_mib active_mib prefill_done status tools disk_hits disk_mib disk_saved disk_errors disk_s
 requested_output headroom context_full excerpts compacted compact_round saved_tokens elided_bytes
 request_floor_mib credited_mib memory_refused
@@ -185,6 +186,11 @@ class Monitor:
             if getattr(job.turn, "tool_errors", None) is not None:
                 self.current["tool_results"] = sum(m["role"] == "tool" for m in job.turn.messages)
                 self.current["tool_errors"] = job.turn.tool_errors
+            if getattr(job.turn, "repeated_batches", 0):
+                self.current.update(
+                    repeated_batches=job.turn.repeated_batches,
+                    identical_rounds=job.turn.identical_rounds,
+                )
 
     def progress(self, **stats):
         with self.lock:

@@ -191,6 +191,7 @@ class AgentResultsTests(TestCase):
 
     def test_serving_replay(self):
         a = serving()
+        self.assertEqual(a["rounds"], dict(generations=34, finished=4, refused=6))
         repairs = a["repairs4"]
         self.assertEqual((repairs["requests"], repairs["status_errors"]), (31, 0))
         self.assertEqual((repairs["edited_source"], repairs["changed"], repairs["complete"]), (8, 8, 0))

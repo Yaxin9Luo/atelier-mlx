@@ -16,6 +16,7 @@ from atelier_mlx.protocol import (
     qwen_tokens,
     standard_messages,
     strict_json,
+    tool_repeats,
 )
 from atelier_mlx.wire import Wire
 
@@ -29,6 +30,84 @@ PNG = "data:image/png;base64,dGVzdA=="
 
 
 class RequestTests(unittest.TestCase):
+    def test_identical_rounds_pair_results_by_id_and_stop_at_new_input(self):
+        def exchange(index, text="unchanged"):
+            keys = [f"{index}-{j}" for j in (0, 1)]
+            return [
+                dict(
+                    role="assistant",
+                    content=[dict(ARGS, id=k, input={"part": j}) for j, k in enumerate(keys)],
+                ),
+                dict(
+                    role="user",
+                    content=list(
+                        reversed(
+                            [
+                                dict(type="tool_result", tool_use_id=k, content=text + str(j))
+                                for j, k in enumerate(keys)
+                            ]
+                        )
+                    ),
+                ),
+            ]
+
+        user = dict(role="user", content="First instruction")
+        history = [user, *exchange(1, "original"), *exchange(2), *exchange(3)]
+        body = dict(messages=history, tools=[TOOL])
+        turn = parse(MESSAGE, body, TEXT, PLAN)
+        self.assertEqual((turn.repeated_batches, turn.identical_rounds), (3, 2))
+        self.assertEqual(turn.messages, parse(COUNT, body, TEXT, PLAN).messages)
+        self.assertEqual(parse(COUNT, body, TEXT, PLAN).repeated_batches, 0)
+        for tail in ([user], [user, *exchange(4)]):
+            new = parse(MESSAGE, dict(body, messages=history + tail), TEXT, PLAN)
+            self.assertEqual((new.repeated_batches, new.identical_rounds), (0, 0))
+        follow = exchange(4)
+        follow[0]["content"].insert(0, dict(type="text", text="Different reply"))
+        t = parse(MESSAGE, dict(body, messages=history + follow), TEXT, PLAN)
+        self.assertEqual((t.repeated_batches, t.identical_rounds), (4, 0))
+        follow[0]["content"][1]["input"]["part"] = False
+        self.assertEqual(
+            parse(MESSAGE, dict(body, messages=history + follow), TEXT, PLAN).repeated_batches, 0
+        )
+        history[-1]["content"][0]["is_error"] = True
+        self.assertEqual(parse(MESSAGE, body, TEXT, PLAN).identical_rounds, 0)
+
+    def test_tool_repetition_requires_complete_exchanges_and_is_bounded(self):
+        a = dict(role="assistant", content="", tool_calls=[ARGS])
+        t = dict(role="tool", content="ok")
+        self.assertEqual(tool_repeats([a, t] * 80), (64, 64))
+        for msgs in ([a, t, a], [a, t, a, t, t], [a, t, t, a, t], [t, t], []):
+            self.assertEqual(tool_repeats(msgs), (0, 0))
+
+    def test_repeats_across_transports_ignore_ids_but_never_images_or_status_changes(self):
+        user = dict(role="user", content="start")
+        chat, responses, messages = [user], [user], [user]
+        for i in ("a", "b"):
+            fn = dict(name="measure", arguments="{}")
+            chat += [
+                dict(role="assistant", content="", tool_calls=[dict(id=i, function=fn)]),
+                dict(role="tool", tool_call_id=i, content="result"),
+            ]
+            responses += [
+                dict(type="function_call", call_id=i, **fn),
+                dict(type="function_call_output", call_id=i, output="result"),
+            ]
+            messages += [
+                dict(role="assistant", content=[dict(ARGS, id=i)]),
+                dict(role="user", content=[dict(type="tool_result", tool_use_id=i, content="result")]),
+            ]
+        for route, body in ((CHAT, dict(messages=chat)), (RESPONSES, dict(input=responses))):
+            turn = parse(route, body, TEXT, PLAN)
+            self.assertEqual((turn.repeated_batches, turn.identical_rounds), (2, 2))
+        messages[-1]["content"][0]["is_error"] = True
+        messages[-3]["content"][0]["content"] = "[tool_result is_error=true]\nresult"
+        t = parse(MESSAGE, dict(messages=messages), TEXT, PLAN)
+        self.assertEqual(t.messages[-1], t.messages[-3])
+        self.assertEqual((t.repeated_batches, t.identical_rounds, t.tool_errors), (2, 0, 1))
+        chat[0] = dict(role="user", content=[dict(type="image_url", image_url=dict(url=PNG))])
+        t = parse(CHAT, dict(messages=chat), HYBRID, PLAN)
+        self.assertEqual((t.repeated_batches, t.identical_rounds), (0, 0))
+
     def test_error_bit_stays_on_the_failed_parallel_result(self):
         user = {"role": "user", "content": "Edit the files."}
         calls = dict(role="assistant", content=[dict(ARGS, id=i) for i in ("a", "b")])

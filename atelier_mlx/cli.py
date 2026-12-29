@@ -146,6 +146,12 @@ def parser():
     )
     launch.add_argument("--block", type=int, choices=(1, 2, 3, 5, 8))
     launch.add_argument("--mode", choices=("off", "low", "medium", "xhigh"), default="off")
+    launch.add_argument(
+        "--max-identical-rounds",
+        type=number(2, 64),
+        default=0,
+        help="Reject the next generation after N identical text tool exchanges. Off by default. Avoid for polling tasks.",
+    )
     launch.add_argument("--no-profile", action="store_true")
     launch.add_argument(
         "--compact-tools",
@@ -725,6 +731,7 @@ def execute(a):
                 standby_after=a.standby_after,
                 start_standby=a.start_standby,
                 reserve_mib=a.reserve_mib,
+                max_identical_rounds=a.max_identical_rounds,
                 tuned=bool(profile),
             )
             if a.ssd_step and (not a.ssd_mib or a.ssd_step < 512):

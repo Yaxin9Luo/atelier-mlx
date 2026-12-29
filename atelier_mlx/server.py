@@ -111,7 +111,13 @@ class Gateway:
         standby_after=0,
         start_standby=False,
         reserve_mib=0,
+        max_identical_rounds=0,
     ):
+        if type(max_identical_rounds) is not int or (
+            max_identical_rounds != 0 and not 2 <= max_identical_rounds <= 64
+        ):
+            raise ValueError("Use 0 to disable repeated tool stops, or choose 2 to 64 rounds")
+        self.max_identical_rounds = max_identical_rounds
         if type(reserve_mib) is not int or reserve_mib < 0:
             raise ValueError("Invalid memory reserve")
         wake_floor = reserve_mib + wake_budget(spec, policy, 2)
@@ -148,6 +154,7 @@ class Gateway:
                 standby_after=standby_after,
                 start_standby=start_standby,
                 reserve_mib=reserve_mib,
+                max_identical_rounds=max_identical_rounds,
                 wake_floor_mib=wake_floor,
             ),
             record,
@@ -194,6 +201,16 @@ class Gateway:
 
     def submit(self, job):
         with self.monitor.lock:
+            # Stateless and opt-in. Never start another decode or wake a
+            # model for this exact suffix. A count probe is always allowed.
+            if (
+                self.max_identical_rounds
+                and job.route != COUNT
+                and job.turn.identical_rounds >= self.max_identical_rounds
+            ):
+                info = self.monitor.info
+                info["repeat_refusals"] = info.get("repeat_refusals", 0) + 1
+                return 422
             state = "stopping" if self.stopping.is_set() else self.monitor.availability
             if state not in ADMIT:
                 return 429 if state == "pressure" else 503

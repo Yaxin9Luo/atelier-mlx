@@ -334,6 +334,30 @@ def shape_sensitivity(root):
     return dict(edits=edits, controls=len(data), replay512=replay)
 
 
+def rounds(root):
+    data = table("rounds", "case limit", root)
+    require(len(data) == 6, "Expected unchanged and changing read controls")
+    for case, limit in (
+        ("same", 0),
+        ("missing", 0),
+        ("same", 3),
+        ("missing", 3),
+        ("changing", 3),
+        ("different", 3),
+    ):
+        r = data[case, limit]
+        stop = bool(limit and case in ("same", "missing"))
+        steps = 3 if stop else 7
+        require(r["generations"] == steps, "Unexpected forward count")
+        require(r["finished"] == int(not stop) and bool(r["exit"]) == stop, "Wrong client result")
+        require(r["refused"] >= 0 and bool(r["refused"]) == stop, "Unexpected pre-queue refusal")
+        calls = steps - 1 if case != "different" else 0
+        require(r["same_calls"] == calls, "Different read target")
+        require(r["identical"] == (0 if case == "changing" else calls), "Unexpected result match")
+        require(r["errors"] == (calls if case == "missing" else 0), "Missing receipt flags")
+    return {name: sum_field(data.values(), name) for name in ("generations", "finished", "refused")}
+
+
 def repairs(model, root, trials):
     data = table("repairs" + model, "trial case", root)
     require(len(data) == 3 * trials, "Incomplete native repair trials")
@@ -373,6 +397,7 @@ def analyze(root=EVIDENCE):
         shape4=shape_sensitivity(root),
         edits=file_edits(root),
         repairs4=repairs("4", root, 3),
+        rounds=rounds(root),
     )
 
 

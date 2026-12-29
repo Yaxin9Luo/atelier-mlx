@@ -220,6 +220,45 @@ def _join_tools(messages, images):
             del msg["_reply"], msg["_media"]
 
 
+def tool_repeats(messages):
+    """Count the run at the tip of this text history, never across user turns.
+
+    Compare complete ordered batches after matching result IDs. Read-only
+    polling can be intentional. An exact round additionally requires identical
+    visible assistant text and tool results. Never keep messages or arguments.
+    """
+    end = len(messages)
+    first = None
+    count = identical = 0
+    while end and messages[end - 1]["role"] == "tool" and count < 64:
+        start = end - 1
+        while start and messages[start - 1]["role"] == "tool":
+            start -= 1
+        if not start:
+            break
+        msg = messages[start - 1]
+        calls = msg.get("tool_calls")
+        if msg["role"] != "assistant" or not calls or len(calls) != end - start:
+            break
+        if first is None and (start < 3 or messages[start - 2]["role"] != "tool"):
+            # The normal, single-batch case can contain an entire file edit.
+            # Do not serialize the payload just to discover no predecessor.
+            break
+        # JSON equality distinguishes booleans from numbers. A different
+        # argument serialization is deliberately treated as new work.
+        key = compact(calls)
+        results = messages[start:end]
+        if first is None:
+            first = (key, msg["content"], results)
+        elif key != first[0]:
+            break
+        if identical == count and msg["content"] == first[1] and results == first[2]:
+            identical += 1
+        count += 1
+        end = start - 1
+    return (count if count > 1 else 0, identical if identical > 1 else 0)
+
+
 def normalized(route, body, *, receipt_stats=None):
     system = body.get("instructions") if route == RESPONSES else body.get("system")
     seq = body["input"] if route == RESPONSES else body["messages"]
@@ -240,7 +279,10 @@ def normalized(route, body, *, receipt_stats=None):
             # The local Qwen template renders only tool content. Preserve
             # the host's failure bit in that same (untrusted) role.
             text = "[tool_result is_error=true]\n" + text
-        msgs.append(dict(role="tool", content=text, _reply=identifier, _media=(start, len(images))))
+        msg = dict(role="tool", content=text, _reply=identifier, _media=(start, len(images)))
+        if failed:
+            msg["_failed"] = True
+        msgs.append(msg)
 
     if system:
         msgs.append(dict(role="system", content=text_blocks(system)))
@@ -302,6 +344,13 @@ def normalized(route, body, *, receipt_stats=None):
                 )
     check(any(m["role"] == "user" for m in msgs), "Expected at least one user turn")
     _join_tools(msgs, images)
+    if receipt_stats is not None and not images and route != COUNT:
+        # Before dropping the flag distinguish an actual failure from a
+        # successful result whose text happens to contain the same marker.
+        receipt_stats["repeated_batches"], receipt_stats["identical_rounds"] = tool_repeats(msgs)
+    if errors:
+        for msg in msgs:
+            msg.pop("_failed", None)
     if receipt_stats is not None and route in (MESSAGE, COUNT):
         # Count explicit client flags only. A file can contain the exact
         # error marker and histories can be replayed on multiple requests.
@@ -327,6 +376,8 @@ class Turn:
     # Observability only. Identical rendered inputs across protocols remain
     # equivalent even if one transport doesn't supply a failure bit.
     tool_errors: int | None = field(default=None, compare=False)
+    repeated_batches: int = field(default=0, compare=False)
+    identical_rounds: int = field(default=0, compare=False)
 
 
 def parse(route, body, spec, plan, default="off", scope="local"):

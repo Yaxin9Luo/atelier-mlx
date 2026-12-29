@@ -129,6 +129,50 @@ class HTTPTests(HomeTest):
         finally:
             conn.close()
 
+    def test_opt_in_identical_round_limit_rejects_before_decode_and_never_blocks_counts(self):
+        msgs = [dict(role="user", content="test")]
+        for i in range(3):
+            msgs.extend(
+                [
+                    dict(
+                        role="assistant",
+                        content=[
+                            dict(
+                                type="tool_use",
+                                name="Read",
+                                id=str(i),
+                                input={"path": "sensitive-input"},
+                            )
+                        ],
+                    ),
+                    dict(
+                        role="user",
+                        content=[
+                            dict(type="tool_result", tool_use_id=str(i), content="sensitive-result")
+                        ],
+                    ),
+                ]
+            )
+        body = dict(messages=msgs, max_tokens=2)
+        self.assertEqual(self.call(MESSAGE, body)[0], 200)
+        self.assertEqual(len(self.worker.seen), 1)
+        self.app.max_identical_rounds = 3
+        status, reason = self.call(MESSAGE, dict(body, stream=True))
+        self.assertEqual(status, 422)
+        self.assertIn("identical tool", reason)
+        self.assertEqual(self.call(COUNT, body)[0], 200)
+        self.assertEqual(self.app.monitor.info["repeat_refusals"], 1)
+        self.assertEqual(len(self.worker.seen), 1)
+        rows = self.app.monitor.snapshot()["rows"]
+        self.assertEqual(rows[-1]["identical_rounds"], 3)
+        self.assertNotIn("sensitive", reason + json.dumps(rows))
+        msgs.append(dict(role="user", content="Please check the new value."))
+        self.assertEqual(self.call(MESSAGE, body)[0], 200)
+        self.assertEqual(len(self.worker.seen), 2)
+        for value in (True, 1, -1, 65, 2.5):
+            with self.assertRaises(ValueError):
+                Gateway(TEXT, PLAN, MAC, max_identical_rounds=value)
+
     def test_history_errors_count_explicit_receipts_and_do_not_record_payloads(self):
         calls = [dict(type="tool_use", id=i, name="Read", input={}) for i in ("a", "b")]
         replies = [

@@ -53,6 +53,21 @@ The last pass provided concrete counterexamples to the three edits when inspecti
 
 Use `python3 -m scripts.check_native_repair --check-only` to confirm each original test distinguishes the controlled mutation. To reproduce one live pass use `.venv/bin/python -m scripts.check_native_repair qwen4 --standby`. Fresh directories and model sampling can change outputs. Only counters are retained. [Verification and limitations](../docs/verification.md)
 
+### Consecutive tool calls
+
+Claude Code ran six local sessions with a scripted responder and temporary files. It requested six reads followed by a final answer. With `--max-identical-rounds 3`, three identical exchanges stopped the next generation before model startup or queue admission. The client exited with an error. It retried each denial twice, so the gateway counted **three rejected HTTP attempts per stopped session**. No real model was loaded.
+
+| Read target and result | Limit | Generations | Longest identical run seen by the responder | Client exit |
+| --- | ---: | ---: | ---: | ---: |
+| Same missing file | Off | 7 | 6 | 0 |
+| Same missing file | 3 | 3 | 2 | 1 |
+| Same file, same bytes | Off | 7 | 6 | 0 |
+| Same file, same bytes | 3 | 3 | 2 | 1 |
+| Same file, changing bytes | 3 | 7 | 0 | 0 |
+| Different paths, same bytes | 3 | 7 | 0 | 0 |
+
+The request containing the third completed round never reaches the responder. The optional limit can also stop intentional polling, so it defaults to off. The measurement only tests client behavior. [Raw counts](agent/rounds.csv) · `.venv/bin/python -m scripts.check_repeats` · [configuration](../docs/agent-memory.md#判断工具调用有没有进展)
+
 ## Copying and editing are different outcomes
 
 [Prompt lookup](agent/lookup4.csv) on Qwen3-4B, greedy warm decode, two laps per case, throughput computed as total tokens after the first divided by total decode seconds.

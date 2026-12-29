@@ -1,0 +1,7 @@
+case,limit,generations,same_calls,identical,errors,refused,exit,finished
+missing,0,7,6,6,6,0,0,1
+missing,3,3,2,2,2,3,1,0
+same,0,7,6,6,0,0,0,1
+same,3,3,2,2,0,3,1,0
+changing,3,7,6,0,0,0,0,1
+different,3,7,0,0,0,0,0,1

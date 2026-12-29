@@ -307,6 +307,8 @@
       if (q.output_limit) notes.push("输出用尽");
       if (q.tool_rejected) notes.push("工具未解析");
       if (q.tool_errors) notes.push("历史含 " + number(q.tool_errors) + " 条工具报错");
+      if (q.identical_rounds) notes.push("工具调用和回执连续 " + number(q.identical_rounds) + " 轮相同");
+      else if (q.repeated_batches) notes.push("相同工具参数连续出现 " + number(q.repeated_batches) + " 轮");
       if (q.pressure_trim) notes.push("内存退让");
       if (q.retained_input) notes.push("中断后保留输入 " + number(q.retained_input));
       if (q.fork_prefix) notes.push("保留主任务");
@@ -348,6 +350,10 @@
         ["已加载时暂缓生成", number(data.info.room_refusals || 0) + " 次"],
       ] : []),
       ...(data.info.wake_refusals ? [["内存不足暂缓唤醒", number(data.info.wake_refusals) + " 次"]] : []),
+      ...(data.info.max_identical_rounds ? [
+        ["相同工具往返上限", "连续 " + number(data.info.max_identical_rounds) + " 轮"],
+        ["重复往返拦截", number(data.info.repeat_refusals || 0) + " 次"],
+      ] : []),
       ["断开后保留已计算的文本输入", p.resume_input ? "已启用" : "关闭"],
       ["旧工具结果摘录", p.compact_tools ? "启用 · 有损" : "关闭"],
       ...(p.keep_symbols ? [["优先保留首轮点名的代码片段", "每条摘录至多两处"]] : []),
@@ -479,6 +485,8 @@
         stats.push(["本次输入中的工具回执", number(r.tool_results) + " 条"]);
         if (r.tool_errors != null) stats.push(["其中客户端标记失败", number(r.tool_errors) + " 条 · 含历史"]);
       }
+      if (r.repeated_batches) stats.push(["末尾相同工具参数", number(r.repeated_batches) + " 轮"]);
+      if (r.identical_rounds) stats.push(["其中回复和回执也相同", number(r.identical_rounds) + " 轮"]);
       if (Number.isFinite(r.common) && Number.isFinite(r.reused)) {
         stats.push(["公共前缀 · 重算", number(r.common) + " · " + number(r.common - r.reused) + " token"]);
       }
