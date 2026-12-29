@@ -1,0 +1,514 @@
+(() => {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  const root = document.documentElement;
+  const snap = $("snapshot");
+  let data = snap ? JSON.parse(snap.textContent) : null;
+  let page = "overview",
+    signal = "decode_tps",
+    selected = null,
+    hover = null,
+    paused = false,
+    requesting = false;
+  const dark = window.matchMedia("(prefers-color-scheme:dark)");
+  root.dataset.theme = dark.matches ? "dark" : "light";
+  const number = (v, digits = 0) =>
+    Number.isFinite(v)
+      ? v.toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits })
+      : "—";
+  const fmt = (v, unit = " s", d = 2) => (Number.isFinite(v) ? number(v, d) + unit : "—");
+  const fraction = (p) => (p > 99.994 && p < 100 ? "&lt;100" : number(p, p >= 99.95 && p < 100 ? 2 : 1));
+  const percent = (p) => (Number.isFinite(p) ? fraction(p) + "%" : "—");
+  const pct = (r) => (r.input > 0 && r.reused != null ? (100 * r.reused) / r.input : null);
+  const sum = (rows, k) => rows.reduce((s, r) => s + (r[k] || 0), 0);
+  const ratio = (a, b) => (b ? (100 * a) / b : null);
+  const local = (t) =>
+    new Date(t * 1000).toLocaleTimeString("zh-CN", {
+      hour12: false,
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+    });
+  const label = (n) => "#" + String(n).padStart(3, "0");
+  const median = (vs) => {
+    const a = vs.filter(Number.isFinite).sort((a, b) => a - b);
+    return a.length ? (a[(a.length - 1) >> 1] + a[a.length >> 1]) / 2 : null;
+  };
+  const nameOf = { cold: "冷启动", append: "续接", rewind: "回退", no_match: "重算", restore: "磁盘恢复" };
+  const stages = {
+    done: "完成",
+    prepare: "准备中",
+    prefill: "预填充",
+    decode: "生成中",
+    cancelled: "已取消",
+    error: "失败",
+  };
+  const levels = { 1: "正常", 2: "警告", 4: "高压" };
+  const axes = {
+    decode_tps: ["解码速度", "tok/s", 1],
+    ttft_s: ["首 token 等待", "s", 2],
+    reuse: ["复用率", "%", 1],
+    peak_mib: ["峰值内存", "GiB", 2],
+  };
+  const paths = {
+    speed: "M3 17a9 9 0 1 1 18 0M12 15l5-6M11 15a1 1 0 1 0 2 0 1 1 0 0 0-2 0",
+    time: "M19 13a7 7 0 1 1-14 0 7 7 0 1 1 14 0M9 2h6m-3 0v4m0 4v4l2 1m3-7 2-2",
+    cache: "M4 8a8 8 0 0 1 15 2m-3-2 3 3 3-3M20 16a8 8 0 0 1-15-2m3 2-3-3-3 3",
+    mem: "M5 5h14v14H5zM9 9h6v6H9zM9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3",
+  };
+  function safe(s) {
+    return String(s ?? "").replace(
+      /[&<>"']/g,
+      (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c],
+    );
+  }
+  function html(id, v) {
+    if ($(id).innerHTML !== v) $(id).innerHTML = v;
+  }
+  function stat(icon, title, main, unit, detail) {
+    return `<div class="stat"><div class="metric"><svg aria-hidden="true" class="glyph" viewBox="0 0 24 24"><path d="${paths[icon]}"/></svg>${title}</div><div class="num">${main}<span class="unit">${unit}</span></div><div class="fine">${detail}</div></div>`;
+  }
+  function kv(rows) {
+    return (
+      "<dl>" +
+      rows.map(([k, v]) => `<div class="kv"><dt>${safe(k)}</dt><dd>${safe(v)}</dd></div>`).join("") +
+      "</dl>"
+    );
+  }
+  function runningRows() {
+    return data.current ? [...data.rows, data.current] : data.rows;
+  }
+  function digest() {
+    const rows = data.rows.filter((r) => r.status === 200);
+    const n = sum(rows, "input"),
+      hits = sum(rows, "reused"),
+      count = sum(rows, "output");
+    const sec = sum(rows, "decode_s"),
+      rate = sec ? (count - rows.length) / sec : null;
+    const memory = rows.length ? Math.max(...rows.map((x) => x.peak_mib || 0)) / 1024 : null;
+    const ok = rows.length;
+    html(
+      "summary",
+      stat("speed", "解码均速", number(rate, 1), "tok/s", number(count) + " 个输出 token") +
+        stat(
+          "time",
+          "首 token 等待中位数",
+          number(median(rows.map((x) => x.ttft_s)), 2),
+          "s",
+          number(ok) + " 次成功 · " + number(data.rows.length - ok) + " 次未完成",
+        ) +
+        stat(
+          "cache",
+          "输入复用率",
+          fraction(ratio(hits, n)),
+          "%",
+          number(hits) + " / " + number(n) + " token",
+        ) +
+        stat(
+          "mem",
+          "模型峰值内存",
+          number(memory, 2),
+          "GiB",
+          "统一内存 " + number(data.info.hardware.memory_gib) + " GiB",
+        ),
+    );
+    const s = data.system;
+    const system = [
+      ["整机 GPU", fmt(s.gpu, "%", 0)],
+      ["整机换出增量", fmt(s.swap_mib, " MiB", 0)],
+      ["内存压力", levels[s.pressure] || "未知"],
+      ["等待队列", number(data.waiting) + " / " + number(data.info.capacity)],
+      ["返回工具调用", number(sum(rows, "calls"))],
+      ["图片复用", number(sum(rows, "image_hits")) + " / " + number(sum(rows, "images"))],
+    ];
+    html("system", system.map(([k, v]) => `<span>${k}<b>${v}</b></span>`).join(""));
+  }
+  const scenarios = { cold: "首次冷算", repeat: "完整重放", suffix: "更改末尾", control: "末尾冷算" };
+  function comparison() {
+    const items = data.info.benchmark;
+    $("benchmark").hidden = !items;
+    if (!items) return;
+    const groups = items
+      .map((x) => {
+        const times = (id) => median(data.rows.filter((r) => r.scenario === id).map((r) => r.seconds));
+        const reference = x.scenario === "repeat" ? "cold" : "control";
+        const outcomes = [
+          ["生成结果逐 token 一致", number(x.matched) + " / " + number(x.count)],
+          ["累计输入复用", number(x.positions) + " / " + number(x.total)],
+          ["整次用时", fmt(times(reference), " s", 3) + " → " + fmt(times(x.scenario), " s", 3)],
+          ["首 token 等待", fmt(x.cold_s, " s", 3) + " → " + fmt(x.warm_s, " s", 3)],
+        ];
+        return `<section><div class="row"><h3>${safe(scenarios[x.scenario])}</h3><strong>${x.valid ? "整次加速 " + fmt(x.overall, "×") : "不报告加速比"}</strong></div>${kv(outcomes)}</section>`;
+      })
+      .join("");
+    html(
+      "benchmark",
+      `<h2>前缀复用基准 · 合成输入</h2>
+    <div class="bench-grid">${groups}</div>
+    <p class="note">冷算 → 复用，模型已预热。用时和配对速度比分别取中位数。输出 token 有差异、数量不足或未命中时隐藏加速比。</p>`,
+    );
+  }
+  function profile() {
+    const { model: m, policy: p, calibration: c } = data.info;
+    const summary = [
+      ["会话总窗口", number(p.context) + " token"],
+      ["单轮最大输出", number(p.output) + " token"],
+      ["预填充分块上限", number(p.prefill)],
+      ["每个位置的 KV 估算", fmt(m.kv_bytes / 1024, " KiB", 1)],
+      ["本地磁盘缓存", data.info.ssd_mib ? number(data.info.ssd_mib) + " MiB" : "关闭"],
+      ["默认思考档位", data.info.mode],
+    ];
+    const width = (v) => (v === 1 ? "单步" : "MTP " + v);
+    const model = [
+      ["模型架构", m.family],
+      ["视觉输入", m.vision ? "支持" : "关闭"],
+      ["草稿头", m.draft ? "已加载" : "未加载"],
+      ["短上下文", width(p.block)],
+      ["≥ " + number(p.threshold) + " 位置", p.context > p.threshold ? width(p.long_block) : "超出当前窗口"],
+    ];
+    html(
+      "config",
+      `<article><h2>当前预算</h2>${kv(summary)}</article><article><h2>解码策略</h2>${kv(model)}</article>`,
+    );
+    if (!c) {
+      html(
+        "profiles",
+        `<h2>当前使用启动配置</h2><p class="note">没有应用本机调优结果。停止服务后，可用两类合成输入做配对计时。</p><p class="note"><code>./atelier tune ${safe(m.alias)}</code></p>`,
+      );
+      return;
+    }
+    let s = `<h2>${c.axis === "block" ? "验证块" : "预填充分块"} · 采用 ${number(c.pick)}</h2>
+ <p class="note">按冷前缀下的整次生成用时计算。每种输入都不能慢于基线，两种输入速度比的几何均值至少 1.05，且输出词元一致。仅为本机短输入标定。</p>
+ <div class="scroll"><table><thead><tr><th>候选</th><th>表格用时</th><th>代码用时</th><th>相对速度</th><th>输出与压力</th><th>决定</th></tr></thead><tbody>`;
+    for (const v of c.report) {
+      s += `<tr><td>${number(v.option)} ${v.option === c.baseline ? "· 基线" : ""}</td>${v.metrics.map((i) => "<td>" + fmt(i.seconds, " s", 3) + "</td>").join("")}<td>${fmt(v.relative, "×", 3)}</td><td>${v.stable ? "通过" : "未通过"}</td><td>${v.option === c.pick ? "已采用" : v.passed ? "备选" : "未达标"}</td></tr>`;
+    }
+    html("profiles", s + "</tbody></table></div>");
+  }
+  function focusRow() {
+    const rows = runningRows();
+    const r = rows.find((r) => r.id === selected) || rows.at(-1);
+    if (!r) selected = null;
+    $("phase").textContent = r ? stages[r.phase] || "—" : "等待中";
+    $("phase").className = "tag" + (r && r.status >= 400 ? " warn" : "");
+    $("currentTitle").textContent = r
+      ? (selected ? "查看" : data.current ? "当前" : "最近") + "请求 " + label(r.id)
+      : "请求明细";
+    $("latest").hidden = selected == null;
+    if (!r) {
+      html("detail", '<div class="empty">发起一次本地请求后，这里会显示分段用时。</div>');
+      return;
+    }
+    const ratio = r.ttft_s && r.seconds ? Math.min(100, (r.ttft_s / r.seconds) * 100) : 0;
+    const speed =
+      r.phase === "prefill"
+        ? number(r.prefill_done) + " / " + number(r.input - r.reused)
+        : fmt(r.decode_tps, " tok/s", 1);
+    const stats = [
+      ["输入 · 复用", number(r.input) + " · " + percent(pct(r)).replace("&lt;", "<")],
+      ["输出 · " + (r.phase === "prefill" ? "预填充进度" : "解码"), number(r.output) + " · " + speed],
+      ["缓存 · 分块", (nameOf[r.cache] || "—") + " · " + number(r.step)],
+      [
+        "验证块 · 草稿采纳",
+        (r.block === 1 ? "单步" : r.block ? "MTP " + r.block : "—") +
+          " · " +
+          fmt(r.proposed ? (100 * r.accepted) / r.proposed : null, "%", 1),
+      ],
+      [
+        "图片命中 · 工具调用",
+        number(r.image_hits || 0) + "/" + number(r.images || 0) + " · " + number(r.calls || 0),
+      ],
+    ];
+    if (data.info.ssd_mib)
+      stats.push(
+        ["磁盘恢复 · 写入", number(r.disk_hits || 0) + " token · " + number(r.disk_saved || 0, 1) + " MiB"],
+        ["磁盘用时 · 异常", fmt(r.disk_s, " s", 3) + " · " + number(r.disk_errors || 0)],
+      );
+    if (selected) {
+      stats.push(
+        ["请求路径", r.route],
+        ["首段可见文字", fmt(r.visible_s)],
+        ["排队时间", fmt(r.wait_s)],
+        ["思考档位", r.mode],
+        ["状态码", r.status || "—"],
+      );
+    }
+    html(
+      "detail",
+      `<div class="amount">${number(r.seconds, 2)}<span class="unit">s</span></div>
+ <div class="bar"><i style="width:${ratio}%"></i><i style="width:${r.ttft_s ? 100 - ratio : 0}%"></i></div>
+ <div class="barLegend"><span><i class="dot" style="color:var(--lime)"></i>首 token ${fmt(r.ttft_s)}</span><span><i class="dot" style="color:var(--green)"></i>解码 ${fmt(r.decode_s ?? (r.ttft_s ? r.seconds - r.ttft_s : null))}</span></div>` +
+        kv(stats),
+    );
+  }
+  function table(id, source) {
+    if (!source.length) {
+      html(id, '<div class="empty">暂无符合条件的请求</div>');
+      return;
+    }
+    let s =
+      '<div class="scroll"><table><thead><tr><th>请求</th><th>类型</th><th>输入</th><th>复用率</th><th>首字</th><th>输出</th><th>解码 tok/s</th><th>用时</th><th>状态</th></tr></thead><tbody>';
+    for (const r of source.slice().reverse()) {
+      const kind = scenarios[r.scenario] || (r.images ? "图文" : r.calls || r.tool_results ? "工具" : "文本");
+      s += `<tr data-id="${Number(r.id)}" class="${r.id === selected ? "view" : ""}"><td><button>${label(Number(r.id))}</button><time>${local(r.at)}</time></td>
+   <td>${kind}</td><td>${number(r.input)}</td><td>${percent(pct(r))}</td><td>${fmt(r.ttft_s)}</td><td>${number(r.output)}</td><td>${number(r.decode_tps, 1)}</td><td>${fmt(r.seconds)}</td>
+   <td class="status ${r.status >= 400 ? "bad" : ""}"><i class="dot"></i>${stages[r.phase] || "—"}</td></tr>`;
+    }
+    html(id, s + "</tbody></table></div>");
+  }
+  function history() {
+    const filter = {
+      all: () => true,
+      tool: (r) => r.calls || r.tool_results,
+      image: (r) => r.images,
+      rewind: (r) => r.cache === "rewind",
+      failed: (r) => r.status >= 400,
+    };
+    const rows = runningRows().filter(filter[$("filter").value]);
+    $("nRows").textContent = number(rows.length) + " / " + number(data.total);
+    table("table", rows);
+  }
+  const value = (r, key) =>
+    key === "reuse" ? pct(r) : key === "peak_mib" ? (r.peak_mib == null ? null : r.peak_mib / 1024) : r[key];
+  let mapped = [];
+  function plot() {
+    if (!data || page !== "overview") return;
+    const host = $("chart"),
+      svg = host.querySelector("svg"),
+      w = host.clientWidth,
+      h = host.clientHeight;
+    const [caption, unit, d] = axes[signal],
+      all = runningRows().slice(-40);
+    $("scale").textContent = caption + " · " + unit;
+    $("chartNote").textContent = "最近 " + all.length + " 次请求";
+    const left = 39,
+      right = w - 15,
+      top = 14,
+      bottom = h - 27;
+    const vals = all.map((r) => value(r, signal)).filter(Number.isFinite);
+    $("empty").hidden = !!vals.length;
+    $("tip").hidden = true;
+    if (!vals.length || right <= left) {
+      mapped = [];
+      svg.innerHTML = "";
+      return;
+    }
+    const raw = Math.max(...vals, 0.1) / 4,
+      exp = 10 ** Math.floor(Math.log10(raw));
+    const span = signal === "reuse" ? 100 : (Math.ceil((raw / exp) * 2) / 2) * exp * 4;
+    const y = (v) => top + (1 - v / span) * (bottom - top);
+    const x = (i) => (all.length === 1 ? (left + right) / 2 : left + (i * (right - left)) / (all.length - 1));
+    let out = `<defs><linearGradient id="wash" x1="0%" x2="0%" y1="0%" y2="100%"><stop offset="0%" stop-color="var(--green)" stop-opacity=".17"/><stop offset="100%" stop-color="var(--green)" stop-opacity=".008"/></linearGradient></defs>`;
+    for (let i = 0; i <= 4; i++) {
+      let v = (i * span) / 4,
+        t = y(v);
+      out += `<path d="M${left},${t} H${right}" fill="none" stroke="var(--line)" stroke-dasharray="${i ? "3 4" : "0"}"/><text x="${left - 9}" y="${t + 4}" text-anchor="end">${Number(v.toPrecision(3))}</text>`;
+    }
+    const tickCount = Math.min(all.length, w < 520 ? 4 : 7);
+    for (let k = 0; k < tickCount; k++) {
+      const i = tickCount === 1 ? 0 : Math.round((k * (all.length - 1)) / (tickCount - 1));
+      out += `<text x="${x(i)}" y="${h - 5}" text-anchor="middle">${label(Number(all[i].id))}</text>`;
+    }
+    mapped = all.map((r, i) => ({ x: x(i), y: y(value(r, signal)), r, v: value(r, signal) }));
+    let series = [];
+    function finish() {
+      if (!series.length) return;
+      const path = "M" + series.map((p) => p.x + "," + p.y).join(" L");
+      out += `<path d="${path} V${bottom} H${series[0].x} Z" fill="url(#wash)"/><path d="${path}" fill="none" stroke="var(--green)" stroke-width="2.25" stroke-linejoin="round"/>`;
+      series = [];
+    }
+    for (const pt of mapped) {
+      if (!Number.isFinite(pt.v)) finish();
+      else series.push(pt);
+    }
+    finish();
+    const chosen = hover ?? selected ?? all.at(-1).id;
+    for (const pt of mapped) {
+      if (!Number.isFinite(pt.v)) continue;
+      const highlight = pt.r.id === chosen;
+      if (highlight) {
+        out += `<path d="M${pt.x},${top} V${bottom}" stroke="var(--green)" opacity=".35" stroke-dasharray="3 3"/><circle cx="${pt.x}" cy="${pt.y}" r="9" fill="var(--green)" opacity=".14"/>`;
+        if (hover != null) {
+          const tip = $("tip");
+          tip.innerHTML = `${label(Number(pt.r.id))} · ${local(pt.r.at)}<br><b>${fmt(pt.v, " " + unit, d)}</b>`;
+          tip.hidden = false;
+          tip.style.left = Math.max(0, Math.min(w - tip.offsetWidth, pt.x - tip.offsetWidth / 2)) + "px";
+          tip.style.top = (pt.y > 75 ? pt.y - 71 : pt.y + 13) + "px";
+        }
+      }
+      out += `<circle cx="${pt.x}" cy="${pt.y}" r="${highlight ? 4 : 2.35}" fill="var(--green)" stroke="var(--sheet)" stroke-width="1"/>`;
+    }
+    svg.innerHTML = out;
+    host.setAttribute("aria-label", caption + "。方向键查看每次请求，回车选择。");
+  }
+  function status(message, tone) {
+    const el = $("badge");
+    el.className = tone;
+    el.lastElementChild.textContent = message;
+  }
+  function render() {
+    if (!data) return;
+    const { model: m, hardware: h } = data.info;
+    const live = !snap;
+    const mode =
+      data.state === "demo"
+        ? "模拟数据"
+        : snap
+          ? "离线回放"
+          : paused
+            ? "暂停刷新"
+            : data.state === "ready"
+              ? "在线"
+              : "载入中";
+    status(mode, data.state === "demo" ? "warn" : snap || paused ? "grey" : "");
+    $("model").textContent = m.alias;
+    $("bits").textContent = m.bits + "-bit";
+    $("identity").textContent =
+      (m.vision ? "MLX-VLM" : "MLX-LM") + "   /   " + (m.vision ? "VISION + TEXT" : "TEXT");
+    $("device").textContent =
+      h.chip +
+      " · " +
+      h.memory_gib +
+      " GiB · " +
+      number(data.info.policy.context) +
+      " 上下文 · " +
+      (data.info.policy.block > 1 ? "MTP " + data.info.policy.block : "单步解码");
+    $("fresh").textContent =
+      data.state === "demo"
+        ? "示例会话 · 非实测"
+        : live
+          ? paused
+            ? "已暂停"
+            : "同步于 " + local(Date.now() / 1000)
+          : new Date(data.info.since * 1000).toLocaleString("zh-CN");
+    $("sid").textContent = data.info.id;
+    $("freeze").hidden = !live;
+    $("freeze").textContent = paused ? "继续刷新" : "暂停刷新";
+    const warnings = [];
+    if (data.write_error) warnings.push("无法保存本地计数");
+    if (data.system.pressure >= 2) warnings.push("整机内存压力升高，暂缓接收新请求");
+    if (data.total > data.rows.length + (data.current ? 1 : 0))
+      warnings.push("已滚动保留最近 " + data.rows.length + " 条，请求统计仅限此窗口");
+    if (!data.record && live) warnings.push("仅本次进程可见，未写入磁盘");
+    $("warning").hidden = !warnings.length;
+    $("warning").textContent = warnings.join(" · ");
+    if (page === "overview") {
+      digest();
+      comparison();
+      focusRow();
+      table("recent", data.rows.slice(-5));
+      plot();
+    } else if (page === "history") history();
+    else profile();
+  }
+  function screen(name) {
+    page = name;
+    document.querySelectorAll("[data-screen]").forEach((b) => {
+      const active = b.dataset.screen === name;
+      $(b.dataset.screen).hidden = !active;
+      if (active) b.setAttribute("aria-current", "page");
+      else b.removeAttribute("aria-current");
+    });
+    hover = null;
+    render();
+  }
+  function selectRow(id) {
+    selected = id;
+    screen("overview");
+    window.scrollTo({ top: 0, behavior: "instant" });
+  }
+  document.addEventListener("click", (e) => {
+    const btn = e.target.closest("button"),
+      tr = e.target.closest("tr[data-id]");
+    if (tr) selectRow(Number(tr.dataset.id));
+    if (!btn) return;
+    if (btn.dataset.screen) screen(btn.dataset.screen);
+    if (btn.dataset.metric) {
+      signal = btn.dataset.metric;
+      document
+        .querySelectorAll("[data-metric]")
+        .forEach((b) => b.setAttribute("aria-pressed", String(b === btn)));
+      plot();
+    }
+    if (btn.id === "theme") {
+      root.dataset.theme = root.dataset.theme === "dark" ? "light" : "dark";
+      plot();
+    }
+    if (btn.id === "latest") selectRow(null);
+    if (btn.id === "all") {
+      screen("history");
+      window.scrollTo(0, 0);
+    }
+    if (btn.id === "freeze") {
+      paused = !paused;
+      render();
+      if (!paused) refresh();
+    }
+  });
+  $("filter").onchange = history;
+  const host = $("chart");
+  function nearest(e) {
+    const near = e.clientX - host.getBoundingClientRect().left;
+    return mapped.reduce((p, q) => (Math.abs(q.x - near) < Math.abs(p.x - near) ? q : p)).r.id;
+  }
+  host.addEventListener("pointermove", (e) => {
+    if (mapped.length) {
+      hover = nearest(e);
+      plot();
+    }
+  });
+  host.addEventListener("pointerleave", () => {
+    hover = null;
+    plot();
+  });
+  host.addEventListener("click", (e) => {
+    if (mapped.length) selectRow(nearest(e));
+  });
+  host.addEventListener("keydown", (e) => {
+    if (!mapped.length) return;
+    if (e.key === "Enter" && hover != null) {
+      selectRow(hover);
+      return;
+    }
+    if (!["ArrowLeft", "ArrowRight", "Escape"].includes(e.key)) return;
+    e.preventDefault();
+    const at = mapped.findIndex((p) => p.r.id === (hover ?? selected ?? mapped.at(-1).r.id));
+    hover =
+      e.key === "Escape"
+        ? null
+        : mapped[Math.min(mapped.length - 1, Math.max(0, at + (e.key === "ArrowLeft" ? -1 : 1)))].r.id;
+    plot();
+  });
+  new ResizeObserver(() => plot()).observe(host);
+  async function refresh() {
+    if (paused || requesting) return;
+    requesting = true;
+    try {
+      const res = await fetch("/api/status", {
+        headers: { "X-Atelier": "board" },
+        cache: "no-store",
+        signal: AbortSignal.timeout(4000),
+      });
+      if (!res.ok) throw new Error();
+      const next = await res.json();
+      if (!paused) {
+        if (data && data.info.id !== next.info.id) {
+          selected = null;
+          hover = null;
+        }
+        data = next;
+        render();
+      }
+    } catch {
+      status("已断开", "warn");
+      $("fresh").textContent = "保留上次快照 · 等待重连";
+    } finally {
+      requesting = false;
+    }
+  }
+  if (snap) render();
+  else {
+    refresh();
+    setInterval(refresh, 1200);
+  }
+})();

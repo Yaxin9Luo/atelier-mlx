@@ -1,0 +1,203 @@
+"""Native Qwen dense VLM path, optionally using verified multi-token prediction."""
+
+from __future__ import annotations
+
+from ..cache import Checkpoints, state_position
+from ..config import load_json
+from .pixels import Pixels, reserve
+
+
+class Vision:
+    disk = None
+
+    def __init__(self, spec):
+        import mlx.core as mx
+        from mlx_lm.utils import load_tokenizer
+        from mlx_vlm.speculative.drafters import load_drafter, validate_drafter_compatibility
+        from mlx_vlm.utils import load_model
+
+        from .target_math import enable
+
+        self.model = load_model(spec.path)
+        self.model.eval()
+        self.draft = None
+        self.tok = load_tokenizer(
+            spec.path, eos_token_ids=load_json(spec.path / "config.json")["eos_token_id"]
+        )
+        if spec.draft:
+            self.draft, kind = load_drafter(str(spec.draft))
+            if kind != "mtp":
+                raise ValueError("Expected an MTP drafter")
+            self.draft.eval()
+            validate_drafter_compatibility(self.model, self.draft, kind)
+            mx.eval(self.draft.parameters())
+        mx.eval(self.model.parameters())
+        self.vision = Pixels(self.model, spec.path)
+        self.bank = Checkpoints(self.model, extra=2, spacing=12288)
+        self.restore = enable(self.model.language_model, "qk") if self.draft else None
+
+    def close(self):
+        self.reset()
+        if self.restore:
+            self.restore()
+            self.restore = None
+
+    def reset(self):
+        self.bank.clear()
+        self.vision.clear()
+
+    def estimate(self, ids, images):
+        if self.model.config.video_token_id in ids:
+            raise ValueError("Unsupported video marker")
+        return self.vision.estimate(ids, images)
+
+    def expand(self, ids, images):
+        if images:
+            return self.vision.encode(ids, images)
+        if self.vision.key:
+            self.vision.clear()
+        return ids, []
+
+    def positions(self, ids, images):
+        import mlx.core as mx
+
+        if images:
+            return self.model.language_model.get_rope_index(mx.array([ids]), self.vision.grids)
+        return mx.broadcast_to(
+            mx.arange(len(ids), dtype=mx.int32)[None, None, :], (3, 1, len(ids))
+        ), mx.zeros((1, 1), dtype=mx.int32)
+
+    def generate(self, ids, anchors, turn, policy, stats, update):
+        import mlx.core as mx
+        from mlx_vlm.generate.ar import generate_step
+
+        m = self.model
+        lm = m.language_model
+        lm._rope_deltas = None
+        lm._position_ids = None
+        imgs = turn.images
+        if imgs:
+            stats.update(image_hits=self.vision.item_hits, image_runs=self.vision.item_runs)
+        p, d = self.positions(ids, imgs)
+        if self.disk and self.bank.state is None:
+            recovered = self.disk.load(turn.scope, ids, anchors, lm.make_cache, stats)
+            if recovered:
+                n, self.bank.state = recovered
+                self.bank.ids = ids[:n]
+                self.bank.images = [a for a in anchors if a[0] < n]
+                self.bank.prompt_end = n
+                self.bank._mark(n)
+        reuse = self.bank.begin(m, ids, anchors, lm.make_cache)
+        state = reuse.cache
+        matched = reuse.n
+        n_in = len(ids)
+        block = policy.width(n_in)
+        tail = min(128, n_in - matched)
+        if imgs:
+            tail = min(tail, ids[::-1].index(m.config.image_token_id))
+        if tail < 1:
+            raise ValueError("Incomplete vision sequence")
+        new = n_in - matched
+        mx.eval(p, d)
+
+        stats.update(
+            input=n_in,
+            reused=matched,
+            common=reuse.common,
+            cache="restore" if stats.get("disk_hits") else reuse.reason,
+            block=block,
+            step=policy.chunk(matched),
+            prefill_done=0,
+        )
+        update(**stats)
+        mx.random.seed(turn.seed)
+        pos = matched
+        # Intentionally keep prefill in bounded chunks and skip all unneeded logits.
+        reserve(state, n_in + 1024)
+        while pos < n_in - tail:
+            size = min(policy.chunk(pos), n_in - tail - pos)
+            right = pos + size
+            x = mx.array([ids[pos:right]])
+            features = self.vision.chunk(ids, pos, right) if imgs else None
+            lm(
+                x,
+                cache=state,
+                inputs_embeds=features,
+                position_ids=p[..., pos:right],
+                rope_deltas=d,
+                skip_logits=True,
+            )
+            mx.eval([c.state for c in state])
+            del x, features
+            pos = right
+            if pos == size:
+                reserve(state, n_in + 1024)
+            self.bank.progress(pos - matched, new)
+            update(phase="prefill", prefill_done=pos - matched)
+            if n_in > 32768:
+                mx.clear_cache()
+        self.bank.boundary = pos or None
+        if pos and pos not in self.bank.marks:
+            self.bank._mark(pos)
+        if state_position(state) != pos:
+            raise ValueError("Inconsistent post-prefill offsets")
+        if self.disk and not matched:
+            self.disk.write(turn.scope, ids, anchors, pos, state, stats)
+        mx.clear_cache()
+        chunk = mx.array([ids[pos:]])
+        series = generate_step(
+            chunk,
+            m,
+            None,
+            None,
+            temperature=turn.temp,
+            top_p=turn.top_p,
+            top_k=0,
+            seed=turn.seed,
+            max_tokens=turn.cap,
+            prompt_cache=state,
+            draft_model=self.draft if block > 1 else None,
+            draft_kind="mtp",
+            draft_block_size=block,
+            prefill_step_size=policy.prefill,
+            # This function splits the tail again. MLX-VLM indexes the supplied
+            # position array with the absolute cache offset, including the final token.
+            position_ids=p,
+            rope_deltas=d,
+        )
+
+        det = self.tok.detokenizer
+        generated = []
+        last_mark = n_in
+        next_alloc = n_in + 768
+        try:
+            for tok, _ in series:
+                token = int(tok)
+                generated.append(token)
+                k = len(generated)
+                total = n_in + k
+                if k == 1 or total >= last_mark + 512:
+                    held = state_position(state)
+                    if held <= total:
+                        self.bank._mark(held)
+                        last_mark = held
+                if total >= next_alloc:
+                    reserve(state, total + 2048)
+                    next_alloc = total + 1792
+                eos = token in self.tok.eos_token_ids
+                last = eos or k == turn.cap
+                if not eos:
+                    det.add_token(token)
+                if last:
+                    det.finalize()
+                yield token, det.last_segment, ("stop" if eos else "length") if last else None
+                if last:
+                    break
+        finally:
+            series.close()
+        mx.synchronize()
+        self.bank.close(generated)
+        if block > 1:
+            stats.update(
+                proposed=int(sum(self.draft.draft_lens)), accepted=int(sum(self.draft.accept_lens))
+            )

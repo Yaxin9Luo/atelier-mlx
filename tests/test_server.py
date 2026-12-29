@@ -1,0 +1,265 @@
+import gzip
+import http.client
+import io
+import json
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import redirect_stderr, redirect_stdout
+from unittest.mock import patch
+
+from atelier_mlx import cli
+from atelier_mlx.engine import Completion
+from atelier_mlx.protocol import CHAT, COUNT, MESSAGE, RESPONSES, Invalid
+from atelier_mlx.server import Gateway, Job, serve, session_path
+from atelier_mlx.telemetry import load_run
+
+from .support import BODY, MAC, PLAN, TEXT, HomeTest, request
+
+
+class Synthetic:
+    def __init__(self, *args):
+        self.opened = threading.Event()
+        self.release = threading.Event()
+        self.seen = []
+        self.closed = False
+        self.resets = 0
+
+    def prepare(self, turn, count=False):
+        return 5
+
+    def run(self, turn, update, emit):
+        text = turn.messages[0]["content"]
+        self.seen.append(text)
+        if text == "hold":
+            self.opened.set()
+            if not self.release.wait(5):
+                raise AssertionError("fixture timed out")
+        if text == "cancel me":
+            self.opened.set()
+            for _ in range(150):
+                update(phase="prefill")
+                threading.Event().wait(0.02)
+        if text == "invalid":
+            raise Invalid("do not leak a prompt")
+        update(input=5, phase="prefill", prompt=text)
+        emit("secret answer")
+        if text == "fail":
+            raise RuntimeError("do not leak stack content")
+        result = dict(input=5, output=2, reused=0, phase="done", seconds=0.02, raw=text)
+        return Completion([dict(type="text", text="secret answer")], result, "stop")
+
+    def reset(self):
+        self.resets += 1
+
+    def close(self):
+        self.closed = True
+
+
+def eventually(check):
+    end = time.monotonic() + 4
+    while not check():
+        if time.monotonic() > end:
+            raise AssertionError("local test listener timed out")
+        threading.Event().wait(0.005)
+
+
+class HTTPTests(HomeTest):
+    def setUp(self):
+        super().setUp()
+        self.worker = Synthetic()
+        self.app = Gateway(TEXT, PLAN, MAC, capacity=1)
+        self.port = None
+        self.output = io.StringIO()
+        self.enterContext(redirect_stdout(self.output))
+        self.enterContext(redirect_stderr(self.output))
+        self.enterContext(patch("atelier_mlx.telemetry.sample", return_value=dict(pressure=1)))
+        t = threading.Thread(
+            target=serve,
+            args=(self.app, 0, lambda *_: self.worker, lambda p: setattr(self, "port", p)),
+            daemon=True,
+        )
+        t.start()
+        self.addCleanup(self.shutdown, t)
+        eventually(lambda: self.port and self.app.monitor.state == "ready")
+
+    def shutdown(self, t):
+        self.worker.release.set()
+        self.app.stopping.set()
+        t.join(4)
+        self.assertFalse(t.is_alive())
+        self.assertTrue(self.worker.closed)
+        self.assertFalse(session_path(self.port).exists())
+        self.assertNotIn(self.app.token, self.output.getvalue())
+        self.assertNotIn("do not leak", self.output.getvalue())
+
+    def call(self, path, body=None, headers=None, authorize=True):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=6)
+        try:
+            heads = {"Authorization": "Bearer " + self.app.token} if authorize else {}
+            heads.update(headers or {})
+            raw = json.dumps(body).encode() if isinstance(body, dict) else body
+            conn.request("GET" if raw is None else "POST", path, raw, heads)
+            rep = conn.getresponse()
+            return rep.status, rep.read().decode()
+        finally:
+            conn.close()
+
+    def test_credential_origin_and_static_asset_boundaries(self):
+        for url in ("/", "/app.css", "/app.js", "/mark.svg", "/health"):
+            code, text = self.call(url, authorize=False)
+            self.assertEqual(code, 200)
+            self.assertNotIn(self.app.token, text)
+        for path in ("/../models.json", "/v1/no", "/api/status/../"):
+            self.assertEqual(self.call(path)[0], 404)
+        self.assertEqual(self.call("/v1/models", authorize=False)[0], 401)
+        self.assertEqual(self.call(MESSAGE, BODY, authorize=False)[0], 401)
+        self.assertEqual(
+            self.call("/v1/models", headers={"x-api-key": self.app.token}, authorize=False)[0], 200
+        )
+        for extra in (
+            {"Host": "invalid:123"},
+            {"Origin": "https://example.invalid"},
+            {"Sec-Fetch-Site": "cross-site"},
+        ):
+            self.assertEqual(self.call(CHAT, BODY, headers=extra)[0], 403)
+        self.assertEqual(self.call("/api/status", authorize=False)[0], 403)
+        self.assertEqual(session_path(self.port).stat().st_mode & 0o777, 0o600)
+        self.assertFalse(self.worker.seen)
+
+    def test_count_gzip_invalid_and_live_stream(self):
+        code, data = self.call(
+            COUNT, gzip.compress(json.dumps(BODY).encode()), {"Content-Encoding": "gzip"}
+        )
+        self.assertEqual((code, json.loads(data)), (200, {"input_tokens": 5}))
+        self.assertEqual(self.app.monitor.total, 0)
+        for body in (b"{", b'{"temperature":NaN}', b'{"messages":[]}', dict(BODY, max_tokens=500)):
+            self.assertEqual(self.call(CHAT, body)[0], 400)
+        self.assertEqual(self.call(CHAT, b"oops", {"Content-Encoding": "gzip"})[0], 400)
+        with patch("atelier_mlx.server.MAX_BODY", 100):
+            self.assertEqual(
+                self.call(CHAT, gzip.compress(b"0" * 500), {"Content-Encoding": "gzip"})[0], 413
+            )
+        for route, body, last in (
+            (CHAT, BODY, "[DONE]"),
+            (MESSAGE, BODY, "message_stop"),
+            (RESPONSES, dict(input="hello"), "response.completed"),
+        ):
+            status, stream = self.call(route, dict(body, stream=True))
+            self.assertEqual(status, 200)
+            self.assertIn(last, stream)
+            self.assertIn("secret answer", stream)
+
+    def test_after_stream_headers_an_error_is_still_framed(self):
+        bad = dict(messages=[dict(role="user", content="fail")], stream=True)
+        code, data = self.call(MESSAGE, bad)
+        self.assertEqual(code, 200)
+        self.assertIn("event: error", data)
+        self.assertNotIn("stack content", data)
+        self.assertEqual(self.worker.resets, 1)
+        self.assertEqual(self.call(CHAT, BODY)[0], 200)
+        self.assertEqual([r["status"] for r in self.app.monitor.rows], [500, 200])
+
+    def test_fifo_backpressure_and_live_stats(self):
+        first = dict(messages=[dict(role="user", content="hold")])
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            a = pool.submit(self.call, CHAT, first)
+            self.assertTrue(self.worker.opened.wait(2))
+            b = pool.submit(self.call, CHAT, BODY)
+            eventually(lambda: self.app.queue.qsize() == 1)
+            try:
+                self.assertEqual(self.call(CHAT, BODY)[0], 429)
+                health = json.loads(self.call("/health", authorize=False)[1])
+                self.assertEqual(health["waiting"], 1)
+                self.assertEqual(self.worker.seen, ["hold"])
+            finally:
+                self.worker.release.set()
+            self.assertEqual([a.result()[0], b.result()[0]], [200, 200])
+        self.assertEqual(self.worker.seen, ["hold", BODY["messages"][0]["content"]])
+        self.assertEqual(self.app.monitor.total, 2)
+
+    def test_status_and_export_never_include_generated_or_client_text(self):
+        self.assertEqual(self.call(MESSAGE, BODY)[0], 200)
+        snapshot = self.call("/api/status", headers={"X-Atelier": "board"}, authorize=False)[1]
+        replay = json.dumps(load_run("latest"))
+        for payload in (snapshot, replay, self.app.monitor.file.read_text()):
+            for sensitive in (
+                "synthetic private prompt",
+                "secret answer",
+                self.app.token,
+                str(self.folder),
+            ):
+                self.assertNotIn(sensitive, payload)
+        self.assertEqual(json.loads(replay)["rows"][0]["status"], 200)
+
+    def test_real_client_disconnect_stops_nonstreaming_work(self):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=2)
+        body = json.dumps(dict(messages=[dict(role="user", content="cancel me")])).encode()
+        conn.request("POST", CHAT, body, headers={"Authorization": "Bearer " + self.app.token})
+        self.assertTrue(self.worker.opened.wait(2))
+        conn.close()
+        eventually(lambda: len(self.app.monitor.rows) > 0)
+        self.assertEqual(self.app.monitor.rows[-1]["status"], 499)
+        self.assertEqual(self.worker.resets, 1)
+        self.assertEqual(self.call(CHAT, BODY)[0], 200)
+
+    def test_cli_only_connects_to_local_live_instance(self):
+        for cmd in ("ask", "status", "env"):
+            args = {
+                "ask": ["ask", "ok", "--max-tokens", "5"],
+                "status": ["status"],
+                "env": ["env", "claude"],
+            }[cmd]
+            out = io.StringIO()
+            with redirect_stdout(out):
+                self.assertEqual(cli.main([*args, "--port", str(self.port)]), 0)
+            self.assertTrue(out.getvalue())
+            if cmd == "env":
+                self.assertIn("ANTHROPIC_BASE_URL=http://127.0.0.1:", out.getvalue())
+            else:
+                self.assertNotIn(self.app.token, out.getvalue())
+
+
+class GuardTests(HomeTest):
+    def test_busy_stopping_and_pressure(self):
+        app = Gateway(TEXT, PLAN, MAC, record=False)
+        job = Job(request(), CHAT)
+        self.assertEqual(app.submit(job), 503)
+        app.monitor.state = "ready"
+        app.monitor.system = {"pressure": 2}
+        self.assertEqual(app.submit(job), 429)
+        worker = Synthetic()
+        app.execute(worker, job)
+        self.assertEqual(job.events.get_nowait(), ("error", 429))
+        self.assertFalse(worker.seen)
+        app.monitor.system = {"pressure": 1}
+        app.stopping.set()
+        self.assertEqual(app.submit(job), 503)
+
+    def test_endpoint_cancellation_clears_inflight_state(self):
+        app = Gateway(TEXT, PLAN, MAC, record=False)
+        worker = Synthetic()
+        job = Job(request(), CHAT)
+        worker.release.set()
+
+        def cancel(*args, update, **kwargs):
+            job.cancel.set()
+            update(phase="decode")
+
+        worker.run = cancel
+        app.execute(worker, job)
+        self.assertEqual(worker.resets, 1)
+        self.assertEqual(app.monitor.rows[-1]["status"], 499)
+        self.assertFalse((self.folder / "runs").exists())
+
+    def test_critical_memory_unloads_and_does_not_serialize_input(self):
+        app = Gateway(TEXT, PLAN, MAC, record=False)
+        job = Job(request(), CHAT)
+        app.monitor.abort = True
+        worker = Synthetic()
+        with redirect_stderr(io.StringIO()):
+            app.execute(worker, job)
+        self.assertEqual(job.events.get_nowait(), ("error", 503))
+        self.assertTrue(app.stopping.is_set())
+        self.assertEqual(worker.resets, 1)
+        self.assertEqual(app.monitor.rows[-1]["status"], 503)

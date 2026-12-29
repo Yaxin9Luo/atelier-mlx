@@ -1,0 +1,16 @@
+#!/bin/sh
+set -eu
+root=$(cd "$(dirname "$0")" && pwd)
+export PYTHONPATH="$root"
+python="$root/.venv/bin/python"
+if [ ! -x "$python" ]; then
+  python=${PYTHON:-python3}
+  if command -v uv >/dev/null 2>&1 && [ -z "${PYTHON:-}" ]; then
+    python=$(uv python find --offline 3.12 2>/dev/null || echo python3)
+  fi
+fi
+if ! "$python" -I -c 'import sys; sys.exit(sys.version_info < (3, 11))' 2>/dev/null; then
+  echo "Atelier MLX requires Python 3.11+. Install uv and run ./install.sh core, text or vision." >&2
+  exit 2
+fi
+exec "$python" -P -m atelier_mlx "$@"

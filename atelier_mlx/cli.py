@@ -1,0 +1,404 @@
+from __future__ import annotations
+
+import argparse
+import http.client
+import json
+import os
+import shlex
+import signal
+import sys
+from pathlib import Path
+
+from . import __version__
+from .config import (
+    Hardware,
+    Model,
+    home,
+    link,
+    load_json,
+    packages,
+    pressure,
+    registry,
+    require_runtime,
+    resolve,
+    safe_name,
+    save,
+)
+from .server import Gateway, serve, session_path
+from .telemetry import device_lock, load_run
+from .tune import calibrate, choose_plan
+
+
+def number(lo, hi):
+    def validate(v):
+        v = int(v)
+        if not lo <= v <= hi:
+            raise argparse.ArgumentTypeError(f"expected {lo}..{hi}")
+        return v
+
+    return validate
+
+
+def parser():
+    p = argparse.ArgumentParser(prog="atelier-mlx", description="Local Qwen agents for Apple Silicon")
+    p.add_argument("--version", action="version", version=__version__)
+    sub = p.add_subparsers(dest="command", required=True)
+
+    def command(name, desc):
+        return sub.add_parser(name, help=desc, description=desc)
+
+    doctor = command("doctor", "Inspect the Mac and linked model budgets, without loading weights")
+    doctor.add_argument("--json", action="store_true")
+    command(
+        "fetch", "Download public weights from Hugging Face (qwen4 ~2.3 GB, qwen27 + draft ~16.3 GB)"
+    ).add_argument("name", choices=("qwen4", "qwen27"))
+    ref = command("link", "Register existing local weights by reference")
+    ref.add_argument("name")
+    ref.add_argument("directory", type=Path)
+    ref.add_argument("--draft", type=Path)
+    ref.add_argument("--replace", action="store_true")
+    command("unlink", "Forget a reference, never remove weights").add_argument("name")
+    cache = command(
+        "cache", "Inspect optional SSD snapshots, or explicitly clear all of them while stopped"
+    )
+    cache.add_argument("action", nargs="?", choices=("status", "clear"), default="status")
+    cache.add_argument("--yes", action="store_true", help="required for clear")
+    bench = command("bench", "Compare exact repeats and changed suffixes against cold prompts")
+    bench.add_argument("name")
+    bench.add_argument("--repeat", type=number(2, 6), default=2)
+    bench.add_argument("--no-profile", action="store_true")
+    bench.add_argument("--block", type=int, choices=(1, 2, 3))
+    bench.add_argument("--open", action="store_true", help="open the offline report after unloading")
+    tune = command("tune", "Compare short cold prompts on this Mac and save a local profile")
+    tune.add_argument("name")
+    tune.add_argument(
+        "--repeat", type=number(2, 6), default=2, help="timed passes per prompt (default 2)"
+    )
+    launch = command("serve", "Run the loopback dashboard and APIs with one model")
+    launch.add_argument("name")
+    launch.add_argument("--open", action="store_true", help="open dashboard in the default browser")
+    launch.add_argument("--context", type=int, help="total input + output positions")
+    launch.add_argument("--max-output", type=int)
+    launch.add_argument("--prefill", type=int)
+    launch.add_argument("--block", type=int, choices=(1, 2, 3))
+    launch.add_argument("--mode", choices=("off", "low", "medium", "xhigh"), default="off")
+    launch.add_argument("--no-profile", action="store_true")
+    launch.add_argument(
+        "--ssd-mib",
+        type=number(0, 32768),
+        default=0,
+        help="opt in to caching sensitive KV and recurrent tensors locally (0 disables)",
+    )
+    launch.add_argument("--no-record", action="store_true", help="only keep metrics in memory")
+    launch.add_argument(
+        "--queue", type=number(1, 12), default=3, help="FIFO wait slots, not parallel GPUs"
+    )
+    launch.add_argument(
+        "--idle",
+        type=number(0, 86400),
+        default=0,
+        help="exit after this many idle seconds (default 0, disabled)",
+    )
+    ask = command("ask", "Send one local request. Omit the prompt to read stdin")
+    ask.add_argument("prompt", nargs="?")
+    ask.add_argument("--max-tokens", type=number(1, 32768), default=256)
+    ask.add_argument("--session", default="local")
+    env = command("env", "Print ephemeral shell exports for a local client. Treat stdout as secret")
+    env.add_argument("client", choices=("claude", "openai", "codex"))
+    state = command("status", "Show counters for the running service")
+    for cmd in (launch, ask, env, state):
+        cmd.add_argument("--port", type=number(1024, 65535), default=8765)
+    demo = command("demo", "Build an offline demo dashboard with clearly labeled synthetic traffic")
+    report = command("report", "Build an offline dashboard from a local metrics run")
+    report.add_argument("run", nargs="?", default="latest")
+    for cmd in (demo, report):
+        cmd.add_argument("--out", type=Path)
+        cmd.add_argument(
+            "--open", action="store_true", help="open the exported file in your default browser"
+        )
+    command("runs", "List the latest 20 local runs")
+    return p
+
+
+def doctor(as_json):
+    hw = Hardware.detect()
+    info = dict(
+        version=__version__,
+        python=sys.version.split()[0],
+        machine=hw.public(),
+        pressure=pressure(),
+        packages=packages(),
+        models=[],
+    )
+    for alias in registry():
+        try:
+            m = resolve(alias)
+            plan, tuned = choose_plan(m, hw)
+            info["models"].append(dict(m.public(), plan=plan.public(), tuned=bool(tuned)))
+        except (OSError, KeyError, ValueError, TypeError):
+            info["models"].append(dict(alias=alias, error="check files, budget and config"))
+    if as_json:
+        print(json.dumps(info, indent=2, ensure_ascii=False))
+        return
+    print(
+        f"Atelier MLX {__version__}   {hw.chip}   {info['machine']['memory_gib']:g} GiB   pressure {info['pressure']}"
+    )
+    print("  ".join(k + " " + (v or "—") for k, v in info["packages"].items()))
+    for item in info["models"]:
+        if item.get("error"):
+            print(item["alias"], item["error"])
+            continue
+        p = item["plan"]
+        print(
+            f"  {item['alias']} · {item['family']} {item['bits']}-bit · {item['weights_gib']} GiB · "
+            f"context {p['context']} · output {p['output']} · prefill {p['prefill']} · "
+            f"block {p['block']}/{p['long_block']} · " + ("tuned" if item["tuned"] else "default")
+        )
+    if not info["models"]:
+        print("No weights linked. Try './atelier demo' or './atelier link NAME LOCAL_DIR'.")
+
+
+def client(a):
+    path = session_path(a.port)
+    if not path.exists():
+        raise ValueError("Local server is not running on this port")
+    meta = path.stat()
+    if path.is_symlink() or meta.st_uid != os.getuid() or meta.st_mode & 0o077:
+        raise ValueError("Unsafe local session file")
+    cfg = load_json(path)
+    if type(cfg.get("pid")) is not int or cfg["pid"] <= 0:
+        raise ValueError("Invalid local session")
+    try:
+        os.kill(cfg["pid"], 0)
+    except OSError as error:
+        raise ValueError("Local session has expired") from error
+    url = f"http://127.0.0.1:{a.port}"
+    if cfg.get("url") != url:
+        raise ValueError("Invalid local session")
+    name = safe_name(cfg["model"])
+    token = cfg["token"]
+    conn = http.client.HTTPConnection("127.0.0.1", a.port, timeout=3600)
+    try:
+        headers = {
+            "Authorization": "Bearer " + token,
+            "Content-Type": "application/json",
+            "X-Atelier": "board",
+        }
+        if a.command == "env":
+            # Refuse to activate an expired session or an unrelated listener.
+            conn.request("GET", "/v1/models", headers=headers)
+            r = conn.getresponse()
+            if r.status != 200 or json.loads(r.read())["data"][0]["id"] != name:
+                raise ValueError("Session expired")
+            if a.client == "claude":
+                print("unset ANTHROPIC_API_KEY")
+                values = dict(
+                    ANTHROPIC_AUTH_TOKEN=token,
+                    ANTHROPIC_BASE_URL=url,
+                    ANTHROPIC_MODEL=name,
+                    ANTHROPIC_DEFAULT_SONNET_MODEL=name,
+                    ANTHROPIC_DEFAULT_HAIKU_MODEL=name,
+                    ANTHROPIC_DEFAULT_OPUS_MODEL=name,
+                    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1",
+                )
+            elif a.client == "codex":
+                values = dict(
+                    ATELIER_LOCAL_TOKEN=token, ATELIER_MODEL=name, ATELIER_BASE_URL=url + "/v1"
+                )
+            else:
+                values = dict(OPENAI_API_KEY=token, OPENAI_BASE_URL=url + "/v1", ATELIER_MODEL=name)
+            for k, v in values.items():
+                print("export " + k + "=" + shlex.quote(v))
+            return
+        if a.command == "status":
+            conn.request("GET", "/api/status", headers=headers)
+        else:
+            headers["X-Atelier-Session"] = safe_name(a.session)
+            body = {
+                "model": name,
+                "messages": [{"role": "user", "content": a.prompt or sys.stdin.read()}],
+                "max_tokens": a.max_tokens,
+            }
+            conn.request("POST", "/v1/chat/completions", body=json.dumps(body).encode(), headers=headers)
+        r = conn.getresponse()
+        payload = json.loads(r.read())
+        if r.status != 200:
+            raise ValueError(f"Local server returned {r.status}")
+        print(
+            payload["choices"][0]["message"]["content"]
+            if a.command == "ask"
+            else json.dumps(payload, indent=2)
+        )
+    finally:
+        conn.close()
+
+
+def report_progress(label, lap, axis, opt, row):
+    line = f"{label:5}  {axis} {opt:>4}  "
+    if row:
+        line += f"pass {lap}  {row['seconds']:.3f} s  {row['decode_tps']:.1f} tok/s  match={row['same']}"
+    else:
+        line += "warmup"
+    print(line, flush=True)
+
+
+def exit_on_signal(*_):
+    raise KeyboardInterrupt
+
+
+def open_dashboard(port):
+    import webbrowser
+
+    if not webbrowser.open(f"http://127.0.0.1:{port}/"):
+        print("Open the local URL above to see the dashboard.", file=sys.stderr)
+
+
+def execute(a):
+    if a.command == "doctor":
+        return doctor(a.json)
+    if a.command == "fetch":
+        from .catalog import fetch
+
+        fetch(a.name)
+        print(f"Verified and linked {a.name}.")
+        return
+    if a.command == "link":
+        model = Model.inspect(a.name, a.directory, a.draft)
+        link(model, a.replace)
+        print(
+            f"Linked {model.alias} ({model.public()['weights_gib']} GiB). No weights copied or loaded."
+        )
+        return
+    if a.command == "cache":
+        from .config import MIB, private_dir
+        from .snapshots import files
+
+        root = home() / "snapshots"
+        if root.is_symlink():
+            raise ValueError("Expected a private snapshots folder, not a link")
+        if root.is_dir():
+            private_dir(root)
+        if a.action == "clear":
+            if not a.yes:
+                raise ValueError("Add --yes to remove all local SSD checkpoints")
+            with device_lock():
+                for path in files(root):
+                    path.unlink()
+        paths = files(root)
+        size = sum(p.stat().st_size for p in paths)
+        print(f"{len(paths)} SSD checkpoints · {size / MIB:.2f} MiB")
+        return
+    if a.command == "unlink":
+        reg = registry()
+        if safe_name(a.name) not in reg:
+            raise ValueError("Unknown model alias")
+        del reg[a.name]
+        save(home() / "models.json", reg)
+        print(f"Unlinked {a.name}. Weights untouched.")
+        return
+    if a.command in ("status", "env", "ask"):
+        return client(a)
+    if a.command == "runs":
+        for path in sorted((home() / "runs").glob("*.json"), reverse=True)[:20]:
+            data = load_run(path.stem)
+            print(path.stem, data["info"]["model"]["alias"], data["total"], "requests")
+        return
+    if a.command in ("demo", "report"):
+        from .report import demo, export
+
+        data = demo() if a.command == "demo" else load_run(a.run)
+        path = export(data, a.out)
+        print(path)
+        if a.open:
+            import webbrowser
+
+            webbrowser.open(path.as_uri())
+        return
+    hw = Hardware.detect()
+    spec = resolve(a.name)
+    require_runtime(spec, hw)
+    signal.signal(signal.SIGTERM, exit_on_signal)
+    with device_lock():
+        if a.command == "bench":
+            from .bench import benchmark
+            from .report import export
+
+            plan, profile = choose_plan(spec, hw, block=a.block, auto=not a.no_profile)
+
+            def progress(lap, row):
+                print(
+                    f"{lap} / {row['scenario']:7}  {row['input']} in · {row['reused']} reused · {row['ttft_s']:.3f} s TTFT · {row['seconds']:.3f} s total",
+                    flush=True,
+                )
+
+            print(
+                "Synthetic prefix test. One warm-up, four measured requests per pass. SSD off.",
+                flush=True,
+            )
+            data = benchmark(spec, hw, plan, a.repeat, profile, progress)
+            save(home() / "runs" / (data["info"]["id"] + ".json"), data)
+            for item in data["info"]["benchmark"]:
+                outcome = (
+                    f"{item['paired']:.2f}x TTFT · {item['overall']:.2f}x total"
+                    if item["valid"]
+                    else "inconclusive"
+                )
+                print(item["scenario"], f"{item['matched']}/{item['count']} exact ·", outcome)
+            path = export(data)
+            print(path)
+            if a.open:
+                import webbrowser
+
+                webbrowser.open(path.as_uri())
+        elif a.command == "tune":
+            print(
+                f"Calibrating {spec.alias}. Warm-up + {a.repeat} passes, two synthetic prompts, no external calls.",
+                flush=True,
+            )
+            profile = calibrate(spec, hw, a.repeat, report_progress)
+            print(f"Profile saved: {profile['axis']}={profile['pick']} (baseline {profile['baseline']})")
+        else:
+            if not spec.vision and a.mode != "off":
+                raise ValueError("Only non-thinking mode is supported for this text path")
+            plan, profile = choose_plan(
+                spec, hw, a.context, a.max_output, a.prefill, a.block, not a.no_profile
+            )
+            gateway = Gateway(
+                spec,
+                plan,
+                hw,
+                mode=a.mode,
+                capacity=a.queue,
+                record=not a.no_record,
+                idle=a.idle,
+                tuned=bool(profile),
+            )
+            if a.ssd_mib:
+                if a.no_record:
+                    raise ValueError("Choose either --no-record or --ssd-mib")
+                from .snapshots import Snapshots, namespace
+
+                print(
+                    "Opt-in SSD cache: private, unencrypted activation tensors. Checking model bytes…",
+                    flush=True,
+                )
+                gateway.snapshots = Snapshots(namespace(spec, hw, plan), a.ssd_mib)
+                gateway.monitor.info["ssd_mib"] = a.ssd_mib
+            if profile:
+                gateway.monitor.info["calibration"] = {
+                    k: profile[k] for k in ("axis", "pick", "baseline", "report")
+                }
+            serve(gateway, a.port, announce=open_dashboard if a.open else None)
+
+
+def main(argv=None):
+    args = parser().parse_args(argv)
+    try:
+        execute(args)
+    except KeyboardInterrupt:
+        print("Stopped.", file=sys.stderr)
+        return 130
+    except (OSError, ValueError, KeyError, RuntimeError, ImportError, http.client.HTTPException) as e:
+        print(f"atelier-mlx: {e}", file=sys.stderr)
+        return 1
+    return 0

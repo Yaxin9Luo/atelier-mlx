@@ -1,0 +1,188 @@
+"""Prefix checkpoints for a single immutable Qwen3.5-family MLX model.
+Exact tokens & inline image identities only. No prompt rewrite, quantization, token skip or eviction of attention context.
+Never share caches across session scopes, models or edited weights.
+"""
+
+from __future__ import annotations
+
+import hashlib
+from dataclasses import dataclass
+
+
+def common(a, b):
+    n = min(len(a), len(b))
+    start = 0
+    for stop in range(1024, n, 1024):
+        if a[start:stop] != b[start:stop]:
+            break
+        start = stop
+    for j in range(start, n):
+        if a[j] != b[j]:
+            return j
+    return n
+
+
+def signature(ids, images, pad=248056):
+    anchors = []
+    if images:
+        positions = [i for i, t in enumerate(ids) if t == pad and (not i or ids[i - 1] != pad)]
+        if len(images) != len(positions):
+            raise ValueError("image token/attachment mismatch")
+        for pos, im in zip(positions, images, strict=True):
+            anchors.append(
+                (
+                    pos,
+                    hashlib.sha256((im.get("media_type", "") + "\0" + im["data"]).encode()).digest(),
+                )
+            )
+    return anchors
+
+
+def compatible(old_ids, ids, old_images, new_images):
+    n = common(old_ids, ids)
+    for i in range(max(len(old_images), len(new_images))):
+        p = old_images[i] if i < len(old_images) else (n, None)
+        q = new_images[i] if i < len(new_images) else (n, None)
+        if p != q:
+            n = min(n, p[0], q[0])
+            break
+    return n
+
+
+def state_position(state):
+    offsets = {c.offset for c in state if hasattr(c, "offset")}
+    if len(offsets) != 1:
+        raise ValueError("nonuniform attention offsets")
+    return int(offsets.pop())
+
+
+def save_linear(state):
+    # MLX replaces GatedDeltaNet's arrays on update. Copy the Python container.
+    return [
+        (type(c), list(c.cache), c.left_padding, c.lengths) for c in state if not hasattr(c, "offset")
+    ]
+
+
+@dataclass
+class Reused:
+    cache: list
+    n: int
+    common: int
+    reason: str
+    initial: list
+
+
+class Checkpoints:
+    def __init__(self, owner, extra=2, spacing=8192):
+        self.owner = owner
+        self.spacing = spacing
+        self.extra = extra
+        self.clear()
+
+    def clear(self):
+        self.state = None
+        self.ids = []
+        self.images = []
+        self.marks = {}
+        self.boundary = None
+        self.prompt_end = 0
+        self.pin = None
+
+    def _mark(self, n):
+        if n <= 0:
+            return
+        if state_position(self.state) != n:
+            raise ValueError("checkpoint offset mismatch")
+        self.marks[n] = save_linear(self.state)
+        # The prefill boundary often survives a reformatted tool response.
+        if len(self.marks) > self.extra + 2:
+            del self.marks[min(k for k in self.marks if k != self.boundary)]
+
+    def begin(self, owner, ids, images, make_empty):
+        if owner is not self.owner or not ids:
+            raise ValueError("Changed cache owner or empty input")
+        prefix = compatible(self.ids, ids, self.images, images)
+        limit = min(prefix, len(ids) - 1)
+        if images and self.ids and not self.images:
+            # The first visual turn is a particularly useful branch point.
+            cut = min(limit, self.prompt_end, images[0][0])
+            pt = max((n for n in self.marks if n <= cut), default=0)
+            if pt:
+                self.pin = (pt, self.marks[pt])
+        choices = self.marks.copy()
+        if self.pin:
+            choices[self.pin[0]] = self.pin[1]
+        n = max((n for n in choices if n <= limit), default=0)
+        state = make_empty()
+        if n:
+            reason = "append" if n == len(self.ids) else "rewind"
+            if len(self.state) != len(state):
+                raise ValueError("Cache topology changed")
+            # Validate first, then change any KV pointers. The GDN layers are
+            # restored from the SAME boundary, never sliced at an arbitrary n.
+            linear = iter(choices[n])
+            for i, c in enumerate(self.state):
+                if hasattr(c, "offset"):
+                    if n > c.offset or type(c) is not type(state[i]):
+                        raise ValueError("Invalid full-attention cursor")
+                    state[i] = c
+                else:
+                    cls, buf, pad, lens = next(linear)
+                    if type(state[i]) is not cls or pad is not None or lens is not None:
+                        raise ValueError("Expected an unpadded recurrent checkpoint")
+                    state[i].cache = list(buf)
+            for c in state:
+                if hasattr(c, "offset"):
+                    c.offset = n
+            self.marks = {k: v for k, v in self.marks.items() if k <= n}
+            self.marks[n] = choices[n]
+        else:
+            reason = "cold" if self.state is None else "no_match"
+            self.clear()
+        if not images or (self.pin and self.pin[0] > n):
+            self.pin = None
+        self.boundary = n or None
+        self.prompt_end = len(ids)
+        self.ids = list(ids)
+        self.images = list(images)
+        self.state = state
+        self.begun = n
+        self.next_mark = n + self.spacing
+        return Reused(state, n, prefix, reason, sorted(choices))
+
+    def progress(self, done, total):
+        n = self.begun + done
+        if 0 < done < total and (done == total - 1 or (self.extra and n >= self.next_mark)):
+            self._mark(n)
+            self.next_mark = n + self.spacing
+
+    def close(self, generated):
+        pos = state_position(self.state)
+        end = len(self.ids) + len(generated)
+        if not len(self.ids) <= pos <= end + 2:
+            self.clear()
+            raise ValueError("Unexpected model cursor")
+        if pos <= end:
+            self._mark(pos)
+        elif not self.marks:
+            # Speculation can leave an unseen suffix past EOS, never index it.
+            self.clear()
+            return []
+        self.ids = (self.ids + list(generated))[:pos]
+        return sorted(self.marks)
+
+    def bytes(self):
+        # Estimate payload and count shared arrays once. Excludes MLX workspaces.
+        if not self.state:
+            return 0
+        memory = sum(c.nbytes for c in self.state if hasattr(c, "offset"))
+        seen = {}
+        copies = [*self.marks.values(), save_linear(self.state)]
+        if self.pin:
+            copies.append(self.pin[1])
+        for block in copies:
+            for _, buf, _, _ in block:
+                for x in buf:
+                    if x is not None:
+                        seen[id(x)] = x.nbytes
+        return int(memory + sum(seen.values()))

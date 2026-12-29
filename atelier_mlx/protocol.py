@@ -1,0 +1,445 @@
+"""The supported Messages, Chat Completions and stateless Responses subsets.
+
+Only the calling agent can execute tools. No remote media, file reads, or
+server-side conversation retrieval are part of the inference contract.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import math
+import re
+import secrets
+from dataclasses import dataclass
+
+from .config import safe_name
+from .modes import mode_for
+
+MESSAGE = "/v1/messages"
+COUNT = MESSAGE + "/count_tokens"
+CHAT = "/v1/chat/completions"
+RESPONSES = "/v1/responses"
+PATHS = {MESSAGE, COUNT, CHAT, RESPONSES}
+IMAGE = "<|vision_start|><|image_pad|><|vision_end|>"
+MAX_MEDIA = 32
+MAX_BODY = 24 * 1024**2
+TOOL = re.compile(r"[a-zA-Z0-9_.:-]{1,128}")
+CALL = re.compile(r"<tool_call>(.*?)</tool_call>", re.S)
+
+
+class Invalid(ValueError):
+    pass
+
+
+def check(ok, message):
+    if not ok:
+        raise Invalid(message)
+
+
+def integer(value, lo, hi):
+    check(type(value) is int and lo <= value <= hi, "Integer argument outside supported range")
+    return value
+
+
+def compact(value):
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+
+
+def strict_json(raw):
+    def invalid_number(_):
+        raise Invalid("Invalid JSON number")
+
+    data = json.loads(raw, parse_constant=invalid_number)
+    if "\\ud" in raw.lower():
+        compact(data).encode("utf-8")
+    return data
+
+
+def blocks(value):
+    if isinstance(value, str):
+        return [{"type": "text", "text": value}]
+    if value is None:
+        return []
+    check(isinstance(value, list) and all(isinstance(x, dict) for x in value), "Expected content blocks")
+    return value
+
+
+def media(block):
+    if block["type"] == "image":
+        item = block["source"]
+        check(item["type"] == "base64", "Use base64 image data only")
+    else:
+        url = block["image_url"]
+        if isinstance(url, dict):
+            url = url["url"]
+        header, _, data = url.partition(",")
+        check(header.startswith("data:") and header.endswith(";base64"), "Remote images are disabled")
+        item = dict(type="base64", media_type=header[5:-7], data=data)
+    check(item["media_type"] in ("image/png", "image/jpeg", "image/webp"), "Expected PNG, JPEG or WebP")
+    check(0 < len(item["data"]) <= 12 * 1024**2, "Image too large or empty")
+    base64.b64decode(item["data"], validate=True)
+    return item
+
+
+def line(value):
+    check(isinstance(value, str), "Expected text")
+    check(not any(x in value for x in ("<|image_pad|>", "<|video_pad|>")), "Reserved media token")
+    return value
+
+
+def text_blocks(value, images=None):
+    parts = []
+    for item in blocks(value):
+        kind = item["type"]
+        if kind in ("text", "input_text", "output_text"):
+            parts.append(line(item["text"]))
+        elif images is not None and kind in ("image", "input_image", "image_url"):
+            check(len(images) < MAX_MEDIA, "Too many images")
+            images.append(media(item))
+            parts.append(IMAGE)
+        else:
+            raise Invalid("Unsupported content block")
+    return "\n".join(parts)
+
+
+def toolname(name):
+    check(isinstance(name, str) and TOOL.fullmatch(name), "Invalid function name")
+    return name
+
+
+def function(obj):
+    args = obj.get("arguments", obj.get("input", {}))
+    if isinstance(args, str):
+        args = strict_json(args)
+    check(isinstance(args, dict), "Expected tool argument object")
+    return dict(type="function", function=dict(name=toolname(obj["name"]), arguments=args))
+
+
+def qualified(namespace, name):
+    return (
+        toolname(toolname(namespace) + "__" + toolname(name))
+        if namespace is not None
+        else toolname(name)
+    )
+
+
+def tools_for(body, route):
+    # Qwen has a flat function name space. Keep the reversible mapping out of the
+    # rendered prompt and reject ambiguous declarations, including collisions.
+    tools = []
+    seen = set()
+    for entry in body.get("tools") or []:
+        grouped = entry.get("type") == "namespace"
+        check(not grouped or route == RESPONSES, "Namespaces require Responses")
+        namespace = toolname(entry["name"]) if grouped else None
+        group_text = line(entry.get("description") or "") if grouped else ""
+        for item in entry["tools"] if grouped else [entry]:
+            check(
+                item.get("type", "function") == "function"
+                or (route in (MESSAGE, COUNT) and item.get("type") == "custom"),
+                "Only function tools are supported",
+            )
+            fn = item.get("function", item)
+            args = fn.get("parameters", fn.get("input_schema", {}))
+            check(isinstance(args, dict), "Expected a function schema")
+            name = qualified(namespace, fn["name"])
+            check(name not in seen, "Duplicate tool name")
+            seen.add(name)
+            check(len(tools) < 512, "Too many tools")
+            description = line(fn.get("description") or "")
+            if grouped and group_text:
+                description = group_text + "\n" + description
+            tool = dict(
+                type="function", function=dict(name=name, description=description, parameters=args)
+            )
+            if grouped:
+                tool["binding"] = (namespace, fn["name"])
+            tools.append(tool)
+    choice = body.get("tool_choice", "auto")
+    if isinstance(choice, dict):
+        choice = choice.get("type", "auto")
+    check(choice in (None, "none", "auto"), "Forced function selection is unsupported")
+    return [] if choice == "none" else tools
+
+
+def normalized(route, body):
+    system = body.get("instructions") if route == RESPONSES else body.get("system")
+    seq = body["input"] if route == RESPONSES else body["messages"]
+    if route == RESPONSES and isinstance(seq, str):
+        seq = [{"role": "user", "content": seq}]
+    check(isinstance(seq, list) and 0 < len(seq) <= 10000, "Expected a nonempty message list")
+    msgs = []
+    images = []
+    if system:
+        msgs.append(dict(role="system", content=text_blocks(system)))
+    for item in seq:
+        kind = item.get("type")
+        if route == RESPONSES and kind == "function_call":
+            call = function(dict(item, name=qualified(item.get("namespace"), item["name"])))
+            if msgs and msgs[-1]["role"] == "assistant":
+                msgs[-1].setdefault("tool_calls", []).append(call)
+            else:
+                msgs.append(dict(role="assistant", content="", tool_calls=[call]))
+            continue
+        if route == RESPONSES and kind == "function_call_output":
+            msgs.append(dict(role="tool", content=text_blocks(item["output"], images)))
+            continue
+        if route == RESPONSES and kind == "reasoning":
+            continue
+        role = item["role"]
+        if role == "developer":
+            role = "system"
+        check(role in ("system", "assistant", "user", "tool"), "Unsupported role")
+        content = blocks(item.get("content"))
+        if role == "assistant":
+            calls = [function(b) for b in content if b.get("type") == "tool_use"]
+            calls.extend(function(c["function"]) for c in (item.get("tool_calls") or []))
+            msg = dict(
+                role=role,
+                content=text_blocks(
+                    [
+                        b
+                        for b in content
+                        if b["type"] not in ("tool_use", "thinking", "redacted_thinking")
+                    ]
+                ),
+            )
+            if calls:
+                msg["tool_calls"] = calls
+            msgs.append(msg)
+        else:
+            pending = []
+            for b in content:
+                if b["type"] == "tool_result" and role == "user":
+                    if pending:
+                        msgs.append(dict(role=role, content=text_blocks(pending, images)))
+                        pending = []
+                    msgs.append(dict(role="tool", content=text_blocks(b.get("content"), images)))
+                else:
+                    pending.append(b)
+            if pending or not content:
+                msgs.append(
+                    dict(role=role, content=text_blocks(pending, images if role != "system" else None))
+                )
+    check(any(m["role"] == "user" for m in msgs), "Expected at least one user turn")
+    return standard_messages(msgs), tools_for(body, route), images
+
+
+@dataclass
+class Turn:
+    messages: list
+    tools: list
+    images: list
+    mode: str
+    cap: int
+    temp: float
+    top_p: float
+    seed: int
+    scope: str
+    stream: bool = False
+    usage: bool = False
+
+
+def parse(route, body, spec, plan, default="off", scope="local"):
+    try:
+        check(isinstance(body, dict) and route in PATHS, "Expected a JSON request")
+        check(body.get("model", spec.alias) in (spec.alias, "local"), "Unknown model alias")
+        check(
+            not body.get("previous_response_id") and not body.get("conversation"),
+            "Send the full history",
+        )
+        check(not body.get("store"), "Response storage is disabled")
+        check(
+            not any(
+                body.get(k)
+                for k in ("stop", "stop_sequences", "logprobs", "response_format", "logit_bias")
+            ),
+            "Unsupported generation option",
+        )
+        integer(body.get("n", 1), 1, 1)
+        check(type(body.get("stream", False)) is bool, "Expected boolean stream")
+        for key in ("temperature", "top_p"):
+            value = body.get(key, 0.5)
+            check(
+                type(value) in (float, int) and math.isfinite(value),
+                "Expected a finite sampling parameter",
+            )
+        temp = body.get("temperature", 0.5)
+        top_p = body.get("top_p", 0.91)
+        check(0 <= temp <= 2 and 0 < top_p <= 1, "Invalid temperature or top_p")
+        mode = mode_for(body, default)
+        check(spec.vision or mode == "off", "This text model uses non-thinking mode")
+        msgs, tools, imgs = normalized(route, body)
+        check(spec.vision or not imgs, "Images require a vision model")
+        cap = body.get(
+            "max_tokens",
+            body.get("max_completion_tokens", body.get("max_output_tokens", min(1024, plan.output))),
+        )
+        if route == COUNT:
+            cap = 1
+        return Turn(
+            msgs,
+            tools,
+            imgs,
+            mode,
+            integer(cap, 1, plan.output),
+            temp,
+            top_p,
+            integer(body.get("seed", 8482), 0, 2**32 - 1),
+            safe_name(scope),
+            body.get("stream", False),
+            bool((body.get("stream_options") or {}).get("include_usage")),
+        )
+    except Invalid:
+        raise
+    except (
+        KeyError,
+        AttributeError,
+        IndexError,
+        TypeError,
+        ValueError,
+        OverflowError,
+        RecursionError,
+    ) as e:
+        raise Invalid("Invalid request fields, media or thinking settings") from e
+
+
+def extract(text, tools):
+    """Convert only complete, declared calls. Unrecognized syntax stays text."""
+    names = {t["function"]["name"]: t.get("binding") for t in tools}
+    cursor = 0
+    parts = []
+    for match in CALL.finditer(text) if names else ():
+        raw = match[1].strip()
+        try:
+            if raw.startswith("{"):
+                obj = strict_json(raw)
+            else:
+                from mlx_lm.tool_parsers.qwen3_coder import parse_tool_call
+
+                obj = parse_tool_call(raw, tools)
+            fn = function(obj)["function"]
+            if fn["name"] not in names:
+                continue
+            compact(fn["arguments"]).encode("utf-8")
+        except (
+            ValueError,
+            ImportError,
+            KeyError,
+            TypeError,
+            AttributeError,
+            OverflowError,
+            RecursionError,
+            IndexError,
+            SyntaxError,
+        ):
+            continue
+        if prefix := text[cursor : match.start()]:
+            parts.append(dict(type="text", text=prefix))
+        parts.append(
+            dict(
+                type="tool_use",
+                name=fn["name"],
+                id="call_" + secrets.token_hex(10),
+                input=fn["arguments"],
+            )
+        )
+        if binding := names[fn["name"]]:
+            parts[-1]["namespace"], parts[-1]["name"] = binding
+        cursor = match.end()
+    if text[cursor:]:
+        parts.append(dict(type="text", text=text[cursor:]))
+    return parts
+
+
+class Visible:
+    """Forward incremental answer text while withholding private reasoning and tool syntax."""
+
+    def __init__(self, mode, tools, emit):
+        self.emitting = emit
+        self.pending = ""
+        self.text = []
+        self.hidden = mode != "off"
+        self.tail = None
+        self.tools = tools
+
+    def add(self, s, final=False):
+        self.pending += s
+        while self.pending:
+            watch_tool = self.tools and self.tail is None
+            marks = (
+                ("</think>",)
+                if self.hidden
+                else (("<think>", "<tool_call>") if watch_tool else ("<think>",))
+            )
+            at, which = min(
+                ((self.pending.index(m), m) for m in marks if m in self.pending), default=(-1, "")
+            )
+            if at < 0:
+                keep = (
+                    0
+                    if final
+                    else max(
+                        (i for m in marks for i in range(1, len(m)) if self.pending.endswith(m[:i])),
+                        default=0,
+                    )
+                )
+                at = len(self.pending) - keep
+            if not self.hidden and at:
+                if self.tail is None:
+                    self.emitting(self.pending[:at])
+                    self.text.append(self.pending[:at])
+                else:
+                    self.tail.append(self.pending[:at])
+            self.pending = self.pending[at:]
+            if not which:
+                break
+            if which == "<tool_call>":
+                self.tail = [which]
+            else:
+                self.hidden = which == "<think>"
+            self.pending = self.pending[len(which) :]
+
+    def finish(self):
+        self.add("", True)
+        out = []
+        if self.text:
+            out.append(dict(type="text", text="".join(self.text)))
+        if self.tail is not None:
+            out.extend(extract("".join(self.tail), self.tools))
+        return out
+
+
+def standard_messages(msgs):
+    """Coalesce the initial system messages exactly as before. Preserve later ones
+    where the CLI issued them, separate from user messages and tool data."""
+    split = next((i for i, m in enumerate(msgs) if m["role"] != "system"), len(msgs))
+    prefix = msgs[:split]
+    system = [m["content"] for m in prefix if m["role"] == "system"]
+    return ([dict(role="system", content="\n".join(system))] if system else []) + msgs[split:]
+
+
+def qwen_tokens(tok, msgs, tools, mode):
+    """Use the checkpoint template, extending only its unsupported mid-turn system case.
+    The system text and role remain intact. Never insert instructions, strip them,
+    or move messages added late to the front of the conversation.
+    """
+    opts = dict(
+        tools=[{"type": "function", "function": t["function"]} for t in tools] or None,
+        tokenize=True,
+        add_generation_prompt=True,
+        enable_thinking=mode != "off",
+        reasoning_effort=mode,
+    )
+    if any(m["role"] == "system" for m in msgs[1:]):
+        template = tok.chat_template
+        error = "{{- raise_exception('System message must be at the beginning.') }}"
+        if isinstance(template, str) and '(message.role == "system" and not loop.first)' in template:
+            return list(tok.apply_chat_template(msgs, **opts))
+        if not isinstance(template, str) or template.count(error) != 1:
+            raise ValueError("Unknown Qwen template")
+        opts["chat_template"] = template.replace(
+            error, "{{- '<|im_start|>system\\n' + content + '<|im_end|>\\n' }}"
+        )
+    return list(tok.apply_chat_template(msgs, **opts))

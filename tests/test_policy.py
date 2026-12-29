@@ -1,0 +1,153 @@
+import io
+import json
+from contextlib import redirect_stderr, redirect_stdout
+from dataclasses import replace
+from unittest.mock import patch
+
+from atelier_mlx import cli
+from atelier_mlx.catalog import verify_preset
+from atelier_mlx.config import (
+    GIB,
+    VERSIONS,
+    Model,
+    link,
+    policy,
+    registry,
+    require_runtime,
+    resolve,
+    safe_name,
+    save,
+)
+from atelier_mlx.telemetry import device_lock
+from atelier_mlx.tune import choose_plan, decide, key, path_for
+
+from .support import HYBRID, MAC, TEXT, HomeTest
+
+
+class PolicyTests(HomeTest):
+    def test_hybrid_memory_slope_ignores_recurrent_layers(self):
+        txt = Model.inspect("a", self.model())
+        viz = Model.inspect("b", self.model(True), self.model(draft=True))
+        self.assertEqual(txt.kv_bytes, 4 * 8 * 2 * 32)
+        self.assertEqual(viz.kv_bytes, txt.kv_bytes // 4)
+        self.assertEqual(viz.size, 2 * txt.size)
+        self.assertNotIn("path", viz.public())
+
+    def test_alias_is_private_and_unlink_does_not_delete(self):
+        spec = Model.inspect("one", self.model())
+        link(spec)
+        self.assertEqual(resolve("one"), spec)
+        self.assertEqual((self.folder / "models.json").stat().st_mode & 0o777, 0o600)
+        with self.assertRaises(ValueError):
+            link(Model.inspect("one", self.model(True)))
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.main(["unlink", "one"]), 0)
+        self.assertTrue(spec.path.is_dir())
+        self.assertFalse(registry())
+        for name in ("..", "/bad", "old project", "a;b", "x" * 65, "-option"):
+            with self.assertRaises(ValueError):
+                safe_name(name)
+
+    def test_local_model_inspection_rejects_missing_shard_and_remote_code(self):
+        path = self.model()
+        with self.assertRaises(ValueError):
+            Model.inspect("abc", path, self.model(draft=True))
+        idx = path / "model.safetensors.index.json"
+        idx.write_text('{"weight_map":{"a":"missing.safetensors"}}')
+        with self.assertRaises(ValueError):
+            Model.inspect("x", path)
+        idx.unlink()
+        (path / "tokenizer_config.json").write_text('{"auto_map":{"a":"untrusted"}}')
+        with self.assertRaises(ValueError):
+            Model.inspect("x", path)
+
+    def test_fake_file_never_matches_public_preset(self):
+        with self.assertRaises(ValueError):
+            verify_preset("qwen4", self.model())
+
+    def test_defaults_explicit_overrides_and_adaptive_step(self):
+        p = policy(HYBRID, MAC)
+        self.assertEqual((p.context, p.output, p.block, p.long_block), (32768, 4096, 3, 2))
+        self.assertEqual([p.chunk(x) for x in (0, 28672, 40960, 65536)], [768, 512, 256, 128])
+        self.assertEqual([p.width(n) for n in (65535, 65536)], [3, 2])
+        self.assertEqual(policy(HYBRID, MAC, block=1).width(65536), 1)
+        self.assertEqual(policy(TEXT, MAC).width(100), 1)
+        self.assertEqual(policy(TEXT, MAC, output=24, prefill=64).chunk(0), 64)
+        p.check(p.context - 1, 1)
+        for n, cap in ((0, 1), (1, 0), (p.context, 1), (1, p.output + 1)):
+            with self.assertRaises(ValueError):
+                p.check(n, cap)
+
+    def test_memory_and_unsupported_policy_guards(self):
+        for kw in (dict(context=1000000), dict(block=2), dict(output=33000), dict(prefill=2)):
+            with self.assertRaises(ValueError):
+                policy(TEXT, MAC, **kw)
+        with self.assertRaises(ValueError):
+            policy(HYBRID, replace(MAC, memory=16 * GIB))
+        with self.assertRaises(ValueError):
+            require_runtime(TEXT, replace(MAC, supported=False))
+        with (
+            patch("atelier_mlx.config.pressure", return_value=2),
+            patch("atelier_mlx.config.packages", return_value=VERSIONS),
+        ):
+            with self.assertRaisesRegex(ValueError, "pressure"):
+                require_runtime(TEXT, MAC)
+
+    def test_lock_excludes_other_processes_in_this_home(self):
+        with device_lock():
+            with self.assertRaises(ValueError), device_lock():
+                self.fail("granted second lock")
+        with device_lock():
+            pass
+
+    def test_doctor_works_without_live_dependencies(self):
+        link(Model.inspect("fixture", self.model()))
+        out = io.StringIO()
+        with redirect_stdout(out), patch("atelier_mlx.cli.packages", return_value={}):
+            self.assertEqual(cli.main(["doctor", "--json"]), 0)
+        model = json.loads(out.getvalue())["models"][0]
+        self.assertEqual(model["alias"], "fixture")
+        self.assertNotIn(str(self.folder), out.getvalue())
+        with redirect_stderr(io.StringIO()):
+            self.assertNotEqual(cli.main(["report", "not-a-run"]), 0)
+
+
+class TuningTests(HomeTest):
+    @staticmethod
+    def windows(candidate=(9.0, 9.0), same=True):
+        return [
+            dict(
+                load=k,
+                option=opt,
+                seconds=10.0 if opt == 1 else candidate[i],
+                ttft_s=1.0,
+                output=18,
+                same=opt == 1 or same,
+                pressure=1,
+                decode_tps=10,
+            )
+            for i, k in enumerate(["table", "code"])
+            for opt in [1, 2]
+            for _ in range(2)
+        ]
+
+    def test_selection_requires_all_output_matches_and_no_slow_workload(self):
+        self.assertEqual(decide(self.windows(), [1, 2])[0], 2)
+        for bad in (self.windows((9.9, 9.8)), self.windows((5.0, 10.1)), self.windows(same=False)):
+            self.assertEqual(decide(bad, [1, 2])[0], 1)
+        bad = self.windows()
+        bad[0]["pressure"] = 2
+        with self.assertRaises(ValueError):
+            decide(bad, [1, 2])
+        with self.assertRaises(ValueError):
+            decide(self.windows()[:4], [1, 2])
+
+    def test_profile_expires_and_never_overrides_explicit_choice(self):
+        save(path_for(HYBRID), dict(key=key(HYBRID, MAC), axis="block", pick=1))
+        p, chosen = choose_plan(HYBRID, MAC)
+        self.assertIsNotNone(chosen)
+        self.assertEqual((p.block, p.long_block), (1, 2))
+        self.assertEqual(choose_plan(HYBRID, MAC, block=2)[0].block, 2)
+        self.assertIsNone(choose_plan(HYBRID, MAC, auto=False)[1])
+        self.assertIsNone(choose_plan(replace(HYBRID, identity="modified"), MAC)[1])
+        self.assertIsNone(choose_plan(HYBRID, replace(MAC, chip="another"))[1])

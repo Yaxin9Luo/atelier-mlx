@@ -1,0 +1,176 @@
+import io
+import sys
+from contextlib import redirect_stderr, redirect_stdout
+from types import SimpleNamespace
+from unittest import TestCase
+from unittest.mock import patch
+
+from atelier_mlx import cli
+from atelier_mlx.cache import Checkpoints, common, compatible, signature, state_position
+from atelier_mlx.snapshots import Snapshots, files, measured, prefix_key, unpack
+
+from .support import HomeTest
+
+
+class KV:
+    def __init__(self):
+        self.offset = 0
+        self.nbytes = 2
+
+
+class GDN:
+    def __init__(self):
+        self.cache = [None, None]
+        self.left_padding = self.lengths = None
+
+
+def blank():
+    return [KV(), GDN(), KV()]
+
+
+def advance(state, n):
+    state[0].offset = state[2].offset = n
+    state[1].cache = [SimpleNamespace(nbytes=2, position=n), SimpleNamespace(nbytes=1, position=n)]
+
+
+class BoundaryTests(TestCase):
+    def setUp(self):
+        self.owner = object()
+        self.bank = Checkpoints(self.owner, extra=2, spacing=4)
+        self.ids = list(range(14))
+
+    def start(self):
+        first = self.bank.begin(self.owner, self.ids, [], blank)
+        for n in (4, 8, 13):
+            advance(first.cache, n)
+            self.bank.progress(n, 14)
+        advance(first.cache, 15)
+        marks = self.bank.close([50, 51])
+        self.assertEqual(marks, [4, 8, 13, 15])
+        return first.cache
+
+    def test_rollback_kv_and_recurrence_use_same_boundary(self):
+        prev = self.start()
+        fork = self.bank.begin(self.owner, self.ids[:11] + [90, 91], [], blank)
+        self.assertEqual((fork.n, fork.common, fork.reason), (8, 11, "rewind"))
+        self.assertIs(prev[0], fork.cache[0])
+        self.assertEqual(state_position(fork.cache), 8)
+        self.assertEqual(fork.cache[1].cache[0].position, 8)
+        self.assertEqual(sorted(self.bank.marks), [4, 8])
+        self.assertIsNot(prev[1].cache, fork.cache[1].cache)
+        self.assertEqual(self.bank.bytes(), 10)
+
+    def test_generated_token_not_consumed_by_target_is_not_reused(self):
+        self.start()
+        fork = self.bank.begin(self.owner, self.ids + [50, 51, 52], [], blank)
+        self.assertEqual((fork.n, fork.common, fork.reason), (15, 15, "append"))
+        self.assertEqual(fork.cache[1].cache[0].position, 15)
+
+    def test_identical_input_recomputes_last_position(self):
+        self.start()
+        same = self.bank.begin(self.owner, self.ids, [], blank)
+        self.assertEqual(same.n, len(self.ids) - 1)
+
+    def test_changed_media_backtracks_before_image(self):
+        ids = [8, 9, 99, 99, 10, 99, 3]
+        blobs = [dict(data="a"), dict(data="b")]
+        pair = signature(ids, blobs, pad=99)
+        swap = signature(ids, blobs[::-1], pad=99)
+        self.assertEqual(compatible(ids, ids, pair, swap), 2)
+        self.assertEqual(compatible(ids, ids, pair, pair), len(ids))
+        self.assertEqual(compatible(ids, ids, pair, pair[:1]), 5)
+        with self.assertRaises(ValueError):
+            signature(ids, blobs[:1], pad=99)
+        self.start()
+        new = self.bank.begin(self.owner, self.ids + [99, 100], [(14, b"x")], blank)
+        self.assertEqual(new.n, 13)
+        self.assertEqual(self.bank.pin[0], 13)
+
+    def test_invalid_or_unseen_state_fails_closed(self):
+        with self.assertRaises(ValueError):
+            self.bank.begin(object(), self.ids, [], blank)
+        state = self.bank.begin(self.owner, self.ids, [], blank).cache
+        state[0].offset = 1
+        with self.assertRaises(ValueError):
+            state_position(state)
+        advance(state, 80)
+        with self.assertRaises(ValueError):
+            self.bank.close([1])
+        self.assertIsNone(self.bank.state)
+        state = self.bank.begin(self.owner, self.ids, [], blank).cache
+        advance(state, len(self.ids) + 2)
+        self.assertEqual(self.bank.close([1]), [])
+        self.assertIsNone(self.bank.state)
+
+    def test_chunked_common_boundary(self):
+        seq = list(range(9100))
+        for cut in (0, 1, 1023, 1024, 1025, 4500, 9099, 9100):
+            self.assertEqual(common(seq, seq[:cut] + [-1]), cut)
+
+
+class ColdTierTests(HomeTest):
+    def test_content_key_includes_history_before_cut_and_all_scopes(self):
+        ids = [2, 3, 5, 7]
+
+        def k(identity="one", scope="a", tokens=ids, images=(), n=3):
+            return prefix_key(identity, scope, tokens, images, n)
+
+        self.assertEqual(k(), k(tokens=[2, 3, 5, 8]))
+        self.assertEqual(k(), k(images=[(3, b"y")]))
+        self.assertEqual(
+            6,
+            len(
+                {
+                    k(),
+                    k(identity="two"),
+                    k(scope="other"),
+                    k(tokens=[2, 3, 9, 7]),
+                    k(images=[(2, b"y")]),
+                    k(n=4),
+                }
+            ),
+        )
+
+    def test_invalid_tensor_shape_and_extra_layers_are_rejected(self):
+        tensor = SimpleNamespace(ndim=4, shape=(1, 8, 2, 16))
+        tensors = {"0.0": tensor, "0.1": tensor}
+        with self.assertRaises(ValueError):
+            unpack(tensors, [KV()], 3)
+        self.assertEqual(unpack(tensors, [KV()], 2)[0].offset, 2)
+        with self.assertRaises(ValueError):
+            unpack({**tensors, "1.0": tensor}, [KV()], 2)
+
+    def test_explicit_clear_removes_only_private_snapshot_files(self):
+        disk = Snapshots("case", 1)
+        name = "1-" + "1" * 64 + "-" + "2" * 64 + ".safetensors"
+        one = disk.root / name
+        one.write_bytes(b"fixture")
+        other = disk.root / "not-a-snapshot"
+        other.write_bytes(b"x")
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            self.assertEqual(cli.main(["cache"]), 0)
+            self.assertEqual(cli.main(["cache", "clear"]), 1)
+            self.assertTrue(one.exists())
+            self.assertEqual(cli.main(["cache", "clear", "--yes"]), 0)
+        self.assertFalse(one.exists())
+        self.assertTrue(other.exists())
+
+    def test_corrupt_snapshot_is_not_loaded_and_non_cache_files_survive_trim(self):
+        disk = Snapshots("case", 1)
+        name = prefix_key("case", "a", [1, 2], [], 1)
+        fail = disk.root / ("1-" + name + "-" + "0" * 64 + ".safetensors")
+        fail.write_bytes(b"bad")
+        note = disk.root / "note"
+        note.write_text("preserve")
+        fake = SimpleNamespace(load=lambda *_: self.fail("checksum bypass"))
+        stats = {}
+        with patch.dict(sys.modules, {"mlx": SimpleNamespace(core=fake), "mlx.core": fake}):
+            self.assertIsNone(disk.load("a", [1, 2], [], blank, stats))
+        self.assertEqual(stats["disk_errors"], 1)
+        self.assertEqual(files(disk.root), [fail])
+        disk._trim(disk.limit)
+        self.assertFalse(fail.exists())
+        self.assertTrue(note.exists())
+        with measured(stats):
+            raise OSError("simulated write failure")
+        self.assertEqual(stats["disk_errors"], 2)

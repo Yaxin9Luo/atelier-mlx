@@ -1,0 +1,92 @@
+"""Full attention can resume at any shared token boundary."""
+
+from __future__ import annotations
+
+from ..cache import common, state_position
+
+
+class Text:
+    disk = None
+
+    def __init__(self, spec):
+        from mlx_lm import load
+
+        self.model, self.tok = load(str(spec.path))
+        self.model.eval()
+        self.reset()
+
+    def reset(self):
+        self.state = None
+        self.history = []
+
+    close = reset
+
+    def expand(self, ids, images):
+        if images:
+            raise ValueError("Text model does not accept images")
+        return ids, []
+
+    def generate(self, ids, anchors, turn, policy, stats, update):
+        import mlx.core as mx
+        from mlx_lm import stream_generate
+        from mlx_lm.models.cache import make_prompt_cache
+        from mlx_lm.sample_utils import make_sampler
+
+        if self.disk and self.state is None:
+            recovered = self.disk.load(turn.scope, ids, [], lambda: make_prompt_cache(self.model), stats)
+            if recovered:
+                n, self.state = recovered
+                self.history = ids[:n]
+        n = common(self.history, ids)
+        used = min(n, len(ids) - 1)
+        if self.state is None or not used:
+            reason = "cold" if not self.history else "no_match"
+            self.state = make_prompt_cache(self.model)
+            used = 0
+        else:
+            if state_position(self.state) != len(self.history):
+                raise ValueError("Unexpected text cache offsets")
+            reason = "append" if used == len(self.history) else "rewind"
+            for layer in self.state:
+                if not layer.is_trimmable():
+                    raise ValueError("Only exact full-attention caches are supported")
+                layer.trim(len(self.history) - used)
+        chunk = policy.chunk(len(ids))
+        stats.update(
+            input=len(ids),
+            reused=used,
+            common=n,
+            cache="restore" if stats.get("disk_hits") else reason,
+            step=chunk,
+            block=1,
+        )
+        update(**stats)
+        mx.random.seed(turn.seed)
+        generated = []
+
+        def progress(done, total):
+            update(phase="prefill", prefill_done=done)
+            if self.disk and not used and done == total - 1:
+                self.disk.write(turn.scope, ids, [], done, self.state, stats)
+
+        seq = stream_generate(
+            self.model,
+            self.tok,
+            ids[used:],
+            prompt_cache=self.state,
+            sampler=make_sampler(temp=turn.temp, top_p=turn.top_p),
+            max_tokens=turn.cap,
+            prefill_step_size=chunk,
+            prompt_progress_callback=progress,
+        )
+        try:
+            for step in seq:
+                generated.append(int(step.token))
+                yield int(step.token), step.text, step.finish_reason
+        finally:
+            seq.close()
+        mx.synchronize()
+        held = state_position(self.state)
+        if not len(ids) <= held <= len(ids) + len(generated):
+            raise ValueError("Unexpected prompt cursor")
+        self.history = (ids + generated)[:held]

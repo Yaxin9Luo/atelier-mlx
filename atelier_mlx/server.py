@@ -1,0 +1,441 @@
+"""Loopback gateway. The main thread alone owns the accelerator."""
+
+from __future__ import annotations
+
+import contextlib
+import dataclasses
+import gzip
+import hmac
+import http.server
+import io
+import json
+import os
+import queue
+import secrets
+import select
+import socket
+import sys
+import threading
+import time
+import zlib
+from pathlib import Path
+
+from .config import home, private_dir, save
+from .engine import Engine
+from .protocol import COUNT, MAX_BODY, PATHS, Invalid, Turn, compact, parse, strict_json
+from .telemetry import Monitor
+from .wire import Wire, error_body
+
+ASSETS = Path(__file__).with_name("static")
+FILE_TYPES = {
+    "/": ("index.html", "text/html"),
+    "/app.css": ("app.css", "text/css"),
+    "/app.js": ("app.js", "text/javascript"),
+    "/mark.svg": ("mark.svg", "image/svg+xml"),
+}
+
+
+@dataclasses.dataclass
+class Job:
+    turn: Turn
+    route: str
+    queued: float = dataclasses.field(default_factory=time.monotonic)
+    events: queue.Queue = dataclasses.field(default_factory=lambda: queue.Queue(128))
+    cancel: threading.Event = dataclasses.field(default_factory=threading.Event)
+
+    def send(self, kind, data):
+        if self.cancel.is_set():
+            raise ConnectionAbortedError()
+        try:
+            self.events.put((kind, data), timeout=2)
+        except queue.Full:
+            self.cancel.set()
+            raise ConnectionAbortedError() from None
+
+
+class MemoryStop(RuntimeError):
+    pass
+
+
+class Gateway:
+    def __init__(self, spec, policy, hw, *, mode="off", capacity=3, record=True, idle=0, tuned=False):
+        self.spec = spec
+        self.policy = policy
+        self.mode = mode
+        self.queue = queue.Queue(capacity)
+        self.token = secrets.token_urlsafe(32)
+        self.idle = idle
+        self.stopping = threading.Event()
+        self.monitor = Monitor(
+            dict(
+                model=spec.public(),
+                policy=policy.public(),
+                hardware=hw.public(),
+                mode=mode,
+                capacity=capacity,
+                tuned=tuned,
+            ),
+            record,
+        )
+        self.started = time.monotonic()
+        self.last = self.started
+        self.snapshots = None
+
+    def submit(self, job):
+        if self.stopping.is_set() or self.monitor.state != "ready":
+            return 503
+        if self.monitor.system.get("pressure", 0) >= 2:
+            return 429
+        try:
+            self.queue.put_nowait(job)
+        except queue.Full:
+            return 429
+        self.monitor.waiting = self.queue.qsize()
+        return 200
+
+    def execute(self, engine, job):
+        mon = self.monitor
+        if job.cancel.is_set():
+            return
+        if mon.system.get("pressure", 0) >= 2:
+            job.send("error", 429)
+            return
+        if job.route == COUNT:
+            try:
+                job.send("count", engine.prepare(job.turn, count=True))
+            except Invalid:
+                job.send("error", 400)
+            except MemoryError:
+                self.stopping.set()
+                job.send("error", 503)
+            return
+        mon.begin(job)
+        header = False
+
+        def progress(**metrics):
+            nonlocal header
+            if self.stopping.is_set() or job.cancel.is_set():
+                raise ConnectionAbortedError()
+            if mon.abort:
+                raise MemoryStop()
+            mon.progress(**metrics)
+            if job.turn.stream and not header and "input" in metrics:
+                job.send("start", metrics["input"])
+                header = True
+
+        def emit(segment):
+            if job.turn.stream:
+                job.send("text", segment)
+
+        try:
+            result = engine.run(job.turn, update=progress, emit=emit)
+        except ConnectionAbortedError:
+            engine.reset()
+            mon.finalize(499)
+        except Exception as exc:
+            engine.reset()
+            code = (
+                400
+                if isinstance(exc, Invalid)
+                else (503 if isinstance(exc, (MemoryStop, MemoryError)) else 500)
+            )
+            mon.finalize(code)
+            print("Local request failed:", type(exc).__name__, file=sys.stderr, flush=True)
+            with contextlib.suppress(ConnectionAbortedError):
+                job.send("error", code)
+            if code == 503:
+                self.stopping.set()
+        else:
+            mon.finalize(200, **result.stats)
+            job.send("result", result)
+
+    def work(self, make_engine=Engine):
+        mon = self.monitor
+        engine = make_engine(self.spec, self.policy)
+        if self.snapshots:
+            engine.backend.disk = self.snapshots
+        self.last = time.monotonic()
+        mon.state = "ready"
+        mon.persist()
+        print("Ready. Ctrl+C to unload.", flush=True)
+        try:
+            while not self.stopping.is_set():
+                if mon.abort:
+                    print("Memory guard requested unload.", file=sys.stderr, flush=True)
+                    break
+                try:
+                    job = self.queue.get(timeout=0.2)
+                except queue.Empty:
+                    if self.idle and time.monotonic() - self.last >= self.idle:
+                        break
+                    continue
+                mon.waiting = self.queue.qsize()
+                try:
+                    self.execute(engine, job)
+                except ConnectionAbortedError:
+                    pass
+                finally:
+                    self.last = time.monotonic()
+                    self.queue.task_done()
+        finally:
+            self.stopping.set()
+            engine.close()
+
+
+class HTTP(http.server.ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+    def __init__(self, port, app):
+        self.app = app
+        self.slots = threading.BoundedSemaphore(24)
+        super().__init__(("127.0.0.1", port), Handler)
+
+    def process_request(self, request, address):
+        if not self.slots.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, address)
+        except BaseException:
+            self.slots.release()
+            raise
+
+    def process_request_thread(self, request, address):
+        try:
+            super().process_request_thread(request, address)
+        finally:
+            self.slots.release()
+
+    def handle_error(self, *args):
+        # Do not print a client's path, headers, request or exception content.
+        problem = sys.exception()
+        if not isinstance(problem, (ConnectionError, socket.timeout)):
+            print("HTTP handler failed:", type(problem).__name__, file=sys.stderr, flush=True)
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    server_version = "Atelier"
+    sys_version = ""
+    protocol_version = "HTTP/1.1"
+    timeout = 20
+
+    def log_message(self, *args):
+        pass
+
+    @property
+    def app(self):
+        return self.server.app
+
+    def headers_for(self, status, mime, size=None):
+        self.send_response(status)
+        self.send_header("Content-Type", mime + "; charset=utf-8")
+        if size is not None:
+            self.send_header("Content-Length", str(size))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header(
+            "Content-Security-Policy",
+            "default-src 'none'; connect-src 'self'; img-src 'self' data:; script-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'",
+        )
+        self.send_header("Connection", "close")
+        self.close_connection = True
+        self.end_headers()
+
+    def respond(self, status, body):
+        data = compact(body).encode("utf-8")
+        self.headers_for(status, "application/json", len(data))
+        self.wfile.write(data)
+
+    def failure(self, code):
+        self.respond(code, error_body(self.route, code))
+
+    def validate(self):
+        self.route = self.path.partition("?")[0]
+        hosts = {f"{name}:{self.server.server_port}" for name in ("localhost", "127.0.0.1")}
+        if (
+            self.headers.get("Host") not in hosts
+            or self.headers.get("Origin") not in {None, *("http://" + h for h in hosts)}
+            or self.headers.get("Sec-Fetch-Site") == "cross-site"
+        ):
+            self.failure(403)
+            return False
+        if self.route.startswith("/v1/"):
+            bearer = (
+                self.headers.get("Authorization", "").removeprefix("Bearer ")
+                if self.headers.get("Authorization", "").startswith("Bearer ")
+                else ""
+            )
+            key = self.headers.get("x-api-key", "")
+            if not any(
+                hmac.compare_digest(value.encode(), self.app.token.encode()) for value in (bearer, key)
+            ):
+                self.failure(401)
+                return False
+        return True
+
+    def do_GET(self):
+        if not self.validate():
+            return
+        if self.route in FILE_TYPES:
+            filename, mime = FILE_TYPES[self.route]
+            data = (ASSETS / filename).read_bytes()
+            self.headers_for(200, mime, len(data))
+            self.wfile.write(data)
+        elif self.route == "/api/status":
+            if self.headers.get("X-Atelier") != "board":
+                return self.failure(403)
+            self.respond(200, self.app.monitor.snapshot())
+        elif self.route == "/health":
+            self.respond(200, dict(state=self.app.monitor.state, waiting=self.app.queue.qsize()))
+        elif self.route == "/v1/models":
+            self.respond(
+                200,
+                dict(
+                    object="list",
+                    data=[
+                        dict(
+                            id=self.app.spec.alias,
+                            object="model",
+                            created=int(self.app.monitor.info["since"]),
+                            owned_by="local",
+                        )
+                    ],
+                ),
+            )
+        else:
+            self.failure(404)
+
+    def do_POST(self):
+        if not self.validate():
+            return
+        if self.route not in PATHS:
+            return self.failure(404)
+        if self.headers.get("Transfer-Encoding") or len(self.headers.get_all("Content-Length", [])) != 1:
+            return self.failure(411)
+        try:
+            length = int(self.headers["Content-Length"])
+            if length < 1 or length > MAX_BODY:
+                return self.failure(413)
+            raw = self.rfile.read(length)
+            if len(raw) != length:
+                return self.failure(400)
+            enc = self.headers.get("Content-Encoding", "identity")
+            if enc == "gzip":
+                with gzip.GzipFile(fileobj=io.BytesIO(raw)) as f:
+                    raw = f.read(MAX_BODY + 1)
+                if len(raw) > MAX_BODY:
+                    return self.failure(413)
+            elif enc != "identity":
+                return self.failure(400)
+            body = strict_json(raw.decode("utf-8"))
+            turn = parse(
+                self.route,
+                body,
+                self.app.spec,
+                self.app.policy,
+                self.app.mode,
+                self.headers.get("X-Atelier-Session", "local"),
+            )
+        except (ValueError, TypeError, RecursionError, EOFError, OSError, zlib.error):
+            return self.failure(400)
+        del raw, body
+        job = Job(turn, self.route)
+        status = self.app.submit(job)
+        if status != 200:
+            return self.failure(status)
+        wire = None if self.route == COUNT else Wire(self.route, self.app.spec.alias, turn.usage)
+        streaming = turn.stream and self.route != COUNT
+        started = False
+
+        def events(pairs):
+            nonlocal started
+            if not started:
+                self.headers_for(200, "text/event-stream")
+                started = True
+            for name, data in pairs:
+                text = data if isinstance(data, str) else compact(data)
+                line = (f"event: {name}\n" if name else "") + "data: " + text + "\n\n"
+                self.wfile.write(line.encode("utf-8"))
+                self.wfile.flush()
+
+        next_ping = time.monotonic() + 4
+        try:
+            while True:
+                try:
+                    kind, data = job.events.get(timeout=0.4)
+                except queue.Empty:
+                    if self.app.stopping.is_set():
+                        kind, data = "error", 503
+                    else:
+                        # Do not finish a long non-streaming generation after a
+                        # client exits. A dropped socket is visible without writing.
+                        if select.select([self.connection], [], [], 0)[0] and not self.connection.recv(
+                            1, socket.MSG_PEEK
+                        ):
+                            break
+                        if streaming and time.monotonic() >= next_ping:
+                            events([])
+                            self.wfile.write(b": keep-alive\n\n")
+                            next_ping = time.monotonic() + 4
+                        continue
+                if kind == "error":
+                    if started:
+                        events([("error", {"type": "error", **error_body(self.route, data)})])
+                    else:
+                        self.failure(data)
+                    return
+                if kind == "count":
+                    return self.respond(200, dict(input_tokens=data))
+                if kind == "start":
+                    events(wire.start(data))
+                elif kind == "text":
+                    events(wire.text(data))
+                elif kind == "result":
+                    if streaming:
+                        events(wire.end(data))
+                    else:
+                        self.respond(200, wire.response(data))
+                    return
+        except (TimeoutError, ConnectionError):
+            pass
+        finally:
+            job.cancel.set()
+
+
+def session_path(port):
+    return home() / "live" / f"{port}.json"
+
+
+def serve(app, port, make_engine=Engine, announce=None):
+    server = HTTP(port, app)
+    port = server.server_port
+    state = session_path(port)
+    mon = app.monitor
+    address = f"http://127.0.0.1:{port}"
+    listener = None
+    try:
+        private_dir(home())
+        save(state, dict(url=address, model=app.spec.alias, pid=os.getpid(), token=app.token))
+        print("Atelier MLX ·", app.spec.alias, "·", address, flush=True)
+        threading.Thread(target=mon.watch, args=(app.stopping,), daemon=True).start()
+        listener = threading.Thread(target=server.serve_forever, args=(0.1,), daemon=True)
+        listener.start()
+        if announce:
+            announce(port)
+        app.work(make_engine)
+    finally:
+        app.stopping.set()
+        if mon.current:
+            mon.finalize(499)
+        mon.state = "stopped"
+        mon.waiting = 0
+        if mon.total or mon.file and mon.file.exists():
+            mon.persist()
+        if state.exists() and json.loads(state.read_bytes())["token"] == app.token:
+            state.unlink()
+        if listener and listener.is_alive():
+            server.shutdown()
+        server.server_close()
