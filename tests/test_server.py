@@ -88,6 +88,8 @@ class HTTPTests(HomeTest):
         self.enterContext(redirect_stdout(self.output))
         self.enterContext(redirect_stderr(self.output))
         self.enterContext(patch("atelier_mlx.telemetry.sample", return_value=dict(pressure=1)))
+        self.enterContext(patch("atelier_mlx.telemetry.gpu_sample", return_value={}))
+        self.enterContext(patch("atelier_mlx.telemetry.read_vm", return_value=None))
         t = threading.Thread(
             target=serve,
             args=(self.app, 0, lambda *_: self.worker, lambda p: setattr(self, "port", p)),
@@ -95,7 +97,15 @@ class HTTPTests(HomeTest):
         )
         t.start()
         self.addCleanup(self.shutdown, t)
-        eventually(lambda: self.port and self.app.monitor.state == "ready")
+        # Subsequent commands may capture process-wide stdout for JSON.
+        # Wait for the worker's startup print as well as its published state.
+        eventually(
+            lambda: (
+                self.port
+                and self.app.monitor.state == "ready"
+                and "Ready. Model startup" in self.output.getvalue()
+            )
+        )
 
     def shutdown(self, t):
         self.worker.release.set()

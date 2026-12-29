@@ -1,9 +1,12 @@
 import io
 import json
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stdout
 from dataclasses import replace
 from unittest.mock import Mock, patch
 
+from atelier_mlx.memory import Reading
 from atelier_mlx.server import Gateway
 from atelier_mlx.startup import loaded_engine
 from atelier_mlx.telemetry import Monitor, sample
@@ -81,10 +84,61 @@ class StartupTests(HomeTest):
 
     def setUp(self):
         super().setUp()
+        self.vm = self.enterContext(patch("atelier_mlx.telemetry.read_vm", return_value=None))
         self.read = self.enterContext(patch("atelier_mlx.telemetry.sample"))
         self.worker = Mock()
         self.make = Mock(return_value=self.worker)
         self.monitor = Monitor({}, record=False)
+
+    def test_vm_only_startup_checks_every_phase_without_sampling_gpu(self):
+        self.vm.side_effect = [Reading(level, 300, 6000) for level in (1, 2, 2, 2, 1)]
+        self.read.side_effect = AssertionError("Slow path on a healthy VM probe")
+
+        def run(turn, update):
+            update(phase="prefill")
+            update(phase="decode")
+
+        self.worker.run.side_effect = run
+        with loaded_engine(HYBRID, PLAN, self.make, self.monitor):
+            self.assertEqual(self.monitor.system["reclaimable_mib"], 6000)
+            self.assertEqual(self.monitor.bad, 0)
+            self.assertEqual(self.vm.call_count, 5)
+        self.read.assert_not_called()
+        self.worker.close.assert_called_once()
+
+    def test_hybrid_primer_stops_on_a_vm_swap_burst(self):
+        self.vm.side_effect = [Reading(1, n, 6000) for n in (30, 80, 542)]
+        self.read.side_effect = AssertionError("Slow path on a healthy VM probe")
+        self.worker.run.side_effect = lambda turn, update: update(phase="decode")
+        with self.assertRaises(RuntimeError):
+            with loaded_engine(HYBRID, PLAN, self.make, self.monitor):
+                self.fail("Swap burst during startup")
+        self.assertTrue(self.monitor.abort)
+        self.worker.reset.assert_called_once()
+        self.worker.close.assert_called_once()
+
+    def test_slow_gpu_sample_does_not_block_an_urgent_vm_check(self):
+        entered, stop = threading.Event(), threading.Event()
+        self.vm.side_effect = [Reading(1, 700, 20000), Reading(2, 740, 5000)]
+
+        def gpu():
+            entered.set()
+            self.assertTrue(stop.wait(4))
+            return {"gpu": 15}
+
+        with patch("atelier_mlx.telemetry.gpu_sample", gpu), ThreadPoolExecutor(2) as pool:
+            watching = pool.submit(self.monitor.watch, stop)
+            try:
+                self.assertTrue(entered.wait(2))
+                data = pool.submit(self.monitor.pulse).result(timeout=1)
+                self.assertEqual(data["reclaimable_mib"], 20000)
+            finally:
+                stop.set()
+            watching.result(timeout=2)
+        self.assertEqual(self.monitor.system["gpu"], 15)
+        self.assertEqual(self.monitor.system["swap_recent_mib"], 40)
+        self.assertEqual(self.monitor.system["reclaimable_mib"], 5000)
+        self.assertEqual(self.monitor.bad, 1)
 
     def test_load_warning_primes_in_isolation_then_rechecks_before_ready(self):
         self.read.side_effect = [memory(1), memory(2), memory(2), memory(1)]

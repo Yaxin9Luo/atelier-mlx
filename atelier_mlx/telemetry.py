@@ -54,10 +54,8 @@ def sanitize(row):
     return out
 
 
-def sample():
-    values = {"pressure": pressure()}
-    if not values["pressure"]:
-        return values
+def gpu_sample():
+    values = {}
     try:
         raw = subprocess.check_output(
             ["/usr/sbin/ioreg", "-r", "-c", "AGXAccelerator", "-l"], stderr=subprocess.DEVNULL, timeout=1
@@ -68,6 +66,14 @@ def sample():
                 values[key] = int(m[1]) if key == "gpu" else round(int(m[1]) / MIB)
     except (OSError, subprocess.SubprocessError):
         pass
+    return values
+
+
+def sample():
+    values = {"pressure": pressure()}
+    if not values["pressure"]:
+        return values
+    values.update(gpu_sample())
     # An unavailable GPU counter must not disable the swap guard.
     try:
         vm = subprocess.check_output(["/usr/bin/vm_stat"], timeout=1)
@@ -219,11 +225,17 @@ class Monitor:
             except (OSError, ValueError):
                 self.fault = True
 
-    def refresh(self, *, tick=False):
-        # Startup also samples synchronously. Serialize the entire read/publish
-        # pair so an older watcher sample cannot overwrite a newer ready check.
+    def refresh(self, *, tick=False, gpu=None):
+        # Read and publish pressure in the same critical section. A delayed
+        # GPU snapshot cannot overwrite a newer VM reading from the worker.
         with self.sample_lock:
-            data = sample()
+            vm = read_vm() if gpu is not None else None
+            if vm is not None:
+                data = dict(
+                    gpu, pressure=vm.pressure, swap_mib=vm.swapped, reclaimable_mib=vm.reclaimable
+                )
+            else:
+                data = sample()
             if "swap_mib" in data:
                 if self.swap is None:
                     self.swap = data["swap_mib"]
@@ -236,7 +248,7 @@ class Monitor:
                 data["swap_recent_mib"] = self.traffic.add(data["swap_mib"])
             elif "swap_recent_mib" in self.system:
                 data["swap_recent_mib"] = self.system["swap_recent_mib"]
-            if "reclaimable_mib" in self.system:
+            if vm is None and "reclaimable_mib" in self.system:
                 data["reclaimable_mib"] = self.system["reclaimable_mib"]
             level = data.get("pressure", 0)
             with self.lock:
@@ -279,12 +291,15 @@ class Monitor:
                 if sample.pressure >= 4:
                     self.abort = True
                 self._check_burst(self.system)
+                return self.system
 
     def watch(self, stop):
         due = 0
         while not stop.is_set():
             if time.monotonic() >= due:
-                self.refresh(tick=True)
+                # ioreg can take hundreds of milliseconds while the GPU is
+                # busy. Never hold sample_lock across it on the native path.
+                self.refresh(tick=True, gpu=gpu_sample())
                 due = time.monotonic() + (2 if self.current else 4)
             else:
                 self.pulse()

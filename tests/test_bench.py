@@ -46,6 +46,7 @@ class Paired:
 class BenchTests(HomeTest):
     def setUp(self):
         super().setUp()
+        self.enterContext(patch("atelier_mlx.telemetry.read_vm", return_value=None))
         self.memory = self.enterContext(patch("atelier_mlx.telemetry.sample"))
         self.memory.side_effect = lambda: dict(pressure=1, swap_mib=100)
 

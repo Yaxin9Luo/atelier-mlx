@@ -22,7 +22,9 @@ def loaded_engine(spec, plan, make_engine, monitor=None, stop=None, *, swap_base
     def guard():
         if stop.is_set() or mon.abort:
             raise RuntimeError("Startup interrupted by shutdown or memory guard")
-        system = mon.refresh()
+        # Only pressure and swap are relevant to admission. Poll both on
+        # every primer callback, including when a GPU sample is in flight.
+        system = mon.pulse() or mon.refresh()
         level = system.get("pressure")
         swap = system.get("swap_mib")
         if mon.abort or level not in (1, 2) or (level == 2 and swap is None):

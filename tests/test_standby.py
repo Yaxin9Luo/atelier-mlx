@@ -108,6 +108,7 @@ class StandbyTests(HomeTest):
             return worker
 
         for cm in (
+            patch("atelier_mlx.telemetry.read_vm", return_value=None),
             patch("atelier_mlx.telemetry.sample", return_value=dict(pressure=1, swap_mib=0)),
             patch(
                 "atelier_mlx.server.accelerator_bytes",
@@ -436,7 +437,17 @@ class StandbyTests(HomeTest):
     def test_idle_exit_still_applies_and_reload_swap_budget_is_per_load(self):
         app, make, machines, _ = self.fixture()
         app.idle = 0.3
-        app.work(make)
+        # Force distinct park / exit boundaries even if the OS doesn't
+        # schedule the test worker during the entire 0.06–0.3 s window.
+        with patch("atelier_mlx.server.time") as clock:
+            clock.monotonic.return_value = app.started
+
+            def advance(delay):
+                clock.monotonic.return_value += delay
+                self.assertLess(clock.monotonic.return_value, app.started + 2)
+
+            with patch.object(app.pending, "wait", side_effect=advance):
+                app.work(make)
         self.assertEqual(len(machines), 1)
         self.assertTrue(app.stopping.is_set())
         self.assertEqual(app.monitor.info["unloads"], 1)
