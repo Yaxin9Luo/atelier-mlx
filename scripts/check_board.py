@@ -27,6 +27,9 @@ def run():
             standby_freed_mib=16384,
             standby_active_mib=0,
             standby_counts=4,
+            host_reuses=2,
+            pressure_parks=1,
+            last_park="swap",
         )
         fixture["info"]["policy"].update(compact_tools=True, hot_mib=768, kv_bits=8)
         fixture["info"]["budget"] = layouts_for(65536, 153944064, 32768, 4096, 768)
@@ -37,6 +40,8 @@ def run():
         last.update(
             headroom=32768 - last["input"] - 512,
             requested_output=512,
+            tool_errors=1,
+            tool_results=3,
             compacted=1,
             excerpts=2,
             indexed_excerpts=1,
@@ -138,6 +143,9 @@ def run():
             assert "图像特征及网格" in page.locator("#residentUse").inner_text()
             assert "CPU 跳过分词" in page.locator("#windowUse").inner_text()
             assert "摘录" in page.locator(".mem-flow").first.inner_text()
+            assert "历史含 1 条工具报错" in page.locator(".mem-flow").first.inner_text()
+            assert "换出增长" in page.locator("#residentUse").inner_text()
+            assert "沿用分词器" in page.locator("#residentUse").inner_text()
             assert "精确复用" in page.locator("#windowUse").inner_text()
             assert "输出用尽" in page.locator(".mem-flow").nth(1).inner_text()
             assert "工具未解析" in page.locator(".mem-flow").nth(1).inner_text()
@@ -157,6 +165,7 @@ def run():
             page.screenshot(path=files / f"memory-{w}.png")
             page.locator(".mem-flow").first.click()
             assert "工具快照目标" in page.locator("#detail").inner_text()
+            assert "其中客户端标记失败" in page.locator("#detail").inner_text()
             assert "免读快照" in page.locator("#detail").inner_text()
             assert "分块对齐重算" in page.locator("#detail").inner_text()
             assert "107.9 MiB" in page.locator("#detail").inner_text()

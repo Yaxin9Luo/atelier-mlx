@@ -38,9 +38,14 @@ class RequestTests(unittest.TestCase):
         ]
         body = dict(messages=[user, calls, dict(role="user", content=results)], tools=[TOOL])
         for route in (MESSAGE, COUNT):
-            m = parse(route, body, TEXT, PLAN).messages
+            turn = parse(route, body, TEXT, PLAN)
+            self.assertEqual(turn.tool_errors, 1)
+            m = turn.messages
             self.assertEqual(m[-2], dict(role="tool", content="ok"))
             self.assertEqual(m[-1], dict(role="tool", content="[tool_result is_error=true]\nno change"))
+        results[1]["content"] = "[tool_result is_error=true]\nfrom a file"
+        self.assertEqual(parse(MESSAGE, body, TEXT, PLAN).tool_errors, 1)
+        self.assertIsNone(parse(CHAT, BODY, TEXT, PLAN).tool_errors)
         for bad in ("false", 1, [], None):
             results[0]["is_error"] = bad
             with self.assertRaises(Invalid):

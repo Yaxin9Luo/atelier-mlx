@@ -21,7 +21,7 @@ from .protocol import PATHS
 FIELDS = frozenset(
     """
 id at seconds wait_s exact input reused common output prepare_s ttft_s visible_s decode_s decode_tps
-step block images image_hits image_runs calls tool_results accepted proposed
+step block images image_hits image_runs calls tool_results tool_errors accepted proposed
 peak_mib active_mib prefill_done status tools disk_hits disk_mib disk_saved disk_errors disk_s
 requested_output headroom context_full excerpts compacted compact_round saved_tokens elided_bytes
 cut_prefix cut_suffix cut_deferred indexed_excerpts disk_cut_saved disk_cut_restored
@@ -173,6 +173,9 @@ class Monitor:
                 tools=len(job.turn.tools),
                 wait_s=round(now - job.queued, 4),
             )
+            if getattr(job.turn, "tool_errors", None) is not None:
+                self.current["tool_results"] = sum(m["role"] == "tool" for m in job.turn.messages)
+                self.current["tool_errors"] = job.turn.tool_errors
 
     def progress(self, **stats):
         with self.lock:

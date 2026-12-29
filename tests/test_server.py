@@ -119,6 +119,29 @@ class HTTPTests(HomeTest):
         finally:
             conn.close()
 
+    def test_history_errors_count_explicit_receipts_and_do_not_record_payloads(self):
+        calls = [dict(type="tool_use", id=i, name="Read", input={}) for i in ("a", "b")]
+        replies = [
+            dict(type="tool_result", tool_use_id="b", is_error=True, content="do not leak"),
+            dict(type="tool_result", tool_use_id="a", content="[tool_result is_error=true]"),
+        ]
+        body = dict(
+            messages=[
+                dict(role="user", content="repair"),
+                dict(role="assistant", content=calls),
+                dict(role="user", content=replies),
+            ]
+        )
+        for _ in range(2):
+            self.assertEqual(self.call(MESSAGE, body)[0], 200)
+        code, text = self.call("/api/status", headers={"X-Atelier": "board"})
+        self.assertEqual(code, 200)
+        self.assertNotIn("do not leak", text)
+        self.assertNotIn("is_error", text)
+        self.assertEqual(
+            [(r["tool_results"], r["tool_errors"]) for r in json.loads(text)["rows"]], [(2, 1), (2, 1)]
+        )
+
     def test_credential_origin_and_static_asset_boundaries(self):
         for url in ("/", "/app.css", "/app.js", "/mark.svg", "/health"):
             code, text = self.call(url, authorize=False)

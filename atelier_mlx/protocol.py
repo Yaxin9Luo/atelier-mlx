@@ -11,7 +11,7 @@ import json
 import math
 import re
 import secrets
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from . import calls
 from .config import safe_name
@@ -220,7 +220,7 @@ def _join_tools(messages, images):
             del msg["_reply"], msg["_media"]
 
 
-def normalized(route, body):
+def normalized(route, body, *, receipt_stats=None):
     system = body.get("instructions") if route == RESPONSES else body.get("system")
     seq = body["input"] if route == RESPONSES else body["messages"]
     if route == RESPONSES and isinstance(seq, str):
@@ -228,12 +228,15 @@ def normalized(route, body):
     check(isinstance(seq, list) and 0 < len(seq) <= 10000, "Expected a nonempty message list")
     msgs = []
     images = []
+    errors = 0
 
     def result(identifier, content, failed=False):
+        nonlocal errors
         start = len(images)
         text = text_blocks(content, images)
         check(type(failed) is bool, "Expected a boolean tool error flag")
         if failed:
+            errors += 1
             # The local Qwen template renders only tool content. Preserve
             # the host's failure bit in that same (untrusted) role.
             text = "[tool_result is_error=true]\n" + text
@@ -299,6 +302,10 @@ def normalized(route, body):
                 )
     check(any(m["role"] == "user" for m in msgs), "Expected at least one user turn")
     _join_tools(msgs, images)
+    if receipt_stats is not None and route in (MESSAGE, COUNT):
+        # Count explicit client flags only. A file can contain the exact
+        # error marker and histories can be replayed on multiple requests.
+        receipt_stats["tool_errors"] = errors
     return standard_messages(msgs), tools_for(body, route), images
 
 
@@ -317,6 +324,9 @@ class Turn:
     usage: bool = False
     preflight: bool = False
     next_tokens: int = 0
+    # Observability only. Identical rendered inputs across protocols remain
+    # equivalent even if one transport doesn't supply a failure bit.
+    tool_errors: int | None = field(default=None, compare=False)
 
 
 def parse(route, body, spec, plan, default="off", scope="local"):
@@ -355,7 +365,8 @@ def parse(route, body, spec, plan, default="off", scope="local"):
         check(0 <= temp <= 2 and 0 < top_p <= 1, "Invalid temperature or top_p")
         mode = mode_for(body, default)
         check(spec.vision or mode == "off", "This text model uses non-thinking mode")
-        msgs, tools, imgs = normalized(route, body)
+        receipt_stats = {}
+        msgs, tools, imgs = normalized(route, body, receipt_stats=receipt_stats)
         check(spec.vision or not imgs, "Images require a vision model")
         cap = body.get(
             "max_tokens",
@@ -377,6 +388,7 @@ def parse(route, body, spec, plan, default="off", scope="local"):
             bool((body.get("stream_options") or {}).get("include_usage")),
             preflight,
             growth,
+            **receipt_stats,
         )
     except Invalid:
         raise

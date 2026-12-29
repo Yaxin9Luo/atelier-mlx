@@ -99,7 +99,7 @@ class Repair:
                 pass
         return dict(intact=intact, changed=changed, parseable=syntax, reference=same and intact)
 
-    def observed(self, work, messages):
+    def observed(self, work, messages, failures=None):
         """Count only calls with a paired, non-error receipt from this client.
 
         A subsequent request can repeat the entire transcript. Return flags
@@ -113,13 +113,13 @@ class Repair:
                 if i >= len(messages) or messages[i]["role"] != "tool":
                     break
                 body = messages[i].get("content", "")
-                if (
-                    not isinstance(body, str)
-                    or not body
-                    or body.startswith("[tool_result is_error=true]")
-                ):
+                if not isinstance(body, str) or not body:
                     continue
                 fn = call["function"]
+                if body.startswith("[tool_result is_error=true]"):
+                    if failures is not None:
+                        failures.add(failure_kind(fn["name"], body))
+                    continue
                 path = fn["arguments"].get("file_path")
                 if path in (self.source, str(work / self.source)):
                     if fn["name"] == "Edit":
@@ -129,6 +129,26 @@ class Repair:
                 elif fn["name"] == "Read" and path in (self.tests, str(work / self.tests)):
                     flags.add("read_test")
         return flags
+
+
+def failure_kind(name, body):
+    """Keep a closed set of diagnostics, never the returned text or arguments."""
+    if name not in ("Read", "Edit"):
+        return "other"
+    lower = body.lower()
+    for kind, markers in (
+        ("not_read", ("has not been read", "must be read", "read it first")),
+        ("stale", ("modified since", "changed since")),
+        ("ambiguous", ("multiple matches", "more than one match", "found multiple")),
+        ("unchanged", ("no changes", "exactly the same", "identical")),
+        ("missing_text", ("string to replace not found", "old_string not found")),
+        ("invalid", ("validation", "invalid input", "required parameter")),
+        ("missing_file", ("does not exist", "no such file", "file not found")),
+        ("denied", ("permission", "denied", "not allowed")),
+    ):
+        if any(marker in lower for marker in markers):
+            return name.lower() + "_" + kind
+    return name.lower() + "_other"
 
 
 TASKS = {
@@ -217,6 +237,7 @@ def exercise(alias, cases, context=16384, cap=768, *, excerpts=False, standby=Fa
     )
     requests = []
     receipts = set()
+    failures = set()
     active = None
 
     class Observed(Engine):
@@ -225,7 +246,7 @@ def exercise(alias, cases, context=16384, cap=768, *, excerpts=False, standby=Fa
                 return super().run(turn, *args, **kwargs)
             if turn.scope != active or len(requests) >= 18:
                 raise MemoryStop("Unexpected request or trial cap reached")
-            receipts.update(task.observed(work, turn.messages))
+            receipts.update(task.observed(work, turn.messages, failures))
             result = super().run(turn, *args, **kwargs)
             names = [p.get("name") for p in result.parts]
             requests.append(
@@ -289,6 +310,7 @@ def exercise(alias, cases, context=16384, cap=768, *, excerpts=False, standby=Fa
                 task = TASKS[case]
                 requests.clear()
                 receipts.clear()
+                failures.clear()
                 before = app.monitor.total
                 with tempfile.TemporaryDirectory() as directory:
                     top = Path(directory).resolve()
@@ -335,6 +357,7 @@ def exercise(alias, cases, context=16384, cap=768, *, excerpts=False, standby=Fa
                     read_source="read_source" in receipts,
                     read_test="read_test" in receipts,
                     edited_source="edited_source" in receipts,
+                    failure_kinds=sorted(failures),
                     complete=(
                         code == 0
                         and all(r["status"] == 200 for r in rows)

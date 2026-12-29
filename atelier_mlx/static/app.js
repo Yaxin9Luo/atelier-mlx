@@ -299,6 +299,7 @@
       else if (q.status >= 400) notes.push("未完成");
       if (q.output_limit) notes.push("输出用尽");
       if (q.tool_rejected) notes.push("工具未解析");
+      if (q.tool_errors) notes.push("历史含 " + number(q.tool_errors) + " 条工具报错");
       if (q.pressure_trim) notes.push("内存退让");
       if (q.retained_input) notes.push("中断后保留输入 " + number(q.retained_input));
       if (q.fork_prefix) notes.push("保留主任务");
@@ -452,6 +453,10 @@
       if (r.context_full) stats.push(["窗口不足", "请先压缩历史或减小输出预算"]);
       if (r.output_limit) stats.push(["到达输出上限", "检查单轮上限和剩余窗口"]);
       if (r.tool_rejected) stats.push(["未解析工具批次", "未向客户端发出操作"]);
+      if (r.tool_results) {
+        stats.push(["本次输入中的工具回执", number(r.tool_results) + " 条"]);
+        if (r.tool_errors != null) stats.push(["其中客户端标记失败", number(r.tool_errors) + " 条 · 含历史"]);
+      }
       if (Number.isFinite(r.common) && Number.isFinite(r.reused)) {
         stats.push(["公共前缀 · 重算", number(r.common) + " · " + number(r.common - r.reused) + " token"]);
       }

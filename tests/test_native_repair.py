@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from scripts.check_native_repair import TASKS
+from scripts.check_native_repair import TASKS, failure_kind
 
 
 class NativeRepairTests(unittest.TestCase):
@@ -64,7 +64,16 @@ class NativeRepairTests(unittest.TestCase):
             dict(role="tool", content="unrelated"),
             dict(role="assistant", tool_calls=[call("Edit", task.source)]),
         ]
-        self.assertEqual(task.observed(work, messages), {"read_source"})
+        failures = set()
+        self.assertEqual(task.observed(work, messages, failures), {"read_source"})
+        self.assertEqual(failures, {"read_missing_file"})
         messages[2]["content"] = "fixture"
         messages.append(dict(role="tool", content="edited"))
         self.assertEqual(task.observed(work, messages), {"read_source", "read_test", "edited_source"})
+
+    def test_failure_counters_never_emit_paths_arguments_or_free_text(self):
+        self.assertEqual(
+            failure_kind("Edit", "String to replace not found: private"), "edit_missing_text"
+        )
+        self.assertEqual(failure_kind("Edit", "/private/location"), "edit_other")
+        self.assertEqual(failure_kind("unexpected name", "anything"), "other")
