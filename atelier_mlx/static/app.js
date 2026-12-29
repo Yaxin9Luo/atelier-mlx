@@ -448,6 +448,7 @@
       if (r.disk_skips) stats.push(["内存保护跳过恢复", number(r.disk_skips) + " 次"]);
       if (r.disk_root_saved) stats.push(["SSD 共享前缀写入", number(r.disk_root_saved)]);
       if (r.disk_root_hit) stats.push(["SSD 共享前缀恢复", number(r.disk_root_hit)]);
+      if (r.disk_tool_hit) stats.push(["SSD 工具分叉恢复", number(r.disk_tool_hit)]);
       if (r.aligned_replay != null) stats.push(["分块对齐重算", number(r.aligned_replay) + " token"]);
       if (r.disk_rows) stats.push(["SSD 末段 KV 行 · 继承位置", number(r.disk_rows) + " · " + number(r.disk_base)]);
       if (r.fork_prefix) stats.push(["分支共享位置", number(r.fork_prefix) + " token"]);

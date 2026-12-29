@@ -538,7 +538,16 @@ def exercise(path):
         backend.reset()
         replay, row = window(large, 3, **marks)
         assert row["disk_root_hit"] == 545 and row["disk_parts"] == 3 and original == replay
+        assert row["disk_tool_hit"] == 797 and {545, 797}.issubset(backend.bank.marks)
         storage = backend.disk
+        # After the exact retry both subsequent rewrites must be possible
+        # from RAM, even when the gap is below the disk-gain threshold.
+        backend.disk = None
+        replies = {}
+        for fork in (797, 545):
+            revised = large[:fork] + [90] * 370
+            replies[fork], row = window(revised, 3, **marks)
+            assert row["reused"] == fork and not row.get("disk_hits")
         for fork in (545, 797):
             backend.disk = storage
             backend.reset()
@@ -547,7 +556,7 @@ def exercise(path):
             assert row["disk_hits"] == fork and row["reused"] == fork
             backend.disk = None
             backend.reset()
-            assert resumed == window(revised, 3, **marks)[0]
+            assert resumed == replies[fork] == window(revised, 3, **marks)[0]
         # A template root has priority over the expendable trim mark.
         backend.reset()
         backend.disk = Snapshots("priority-" + str(bits), 32, interval=512)

@@ -157,6 +157,7 @@ class Vision:
                 stats,
                 resident=live,
                 root=durable,
+                tool=tool if older else None,
                 retained=pins,
                 source=self.bank.state,
                 marks=self.bank.marks,

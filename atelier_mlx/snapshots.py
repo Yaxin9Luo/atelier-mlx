@@ -171,8 +171,8 @@ def attention_layer(state):
     return next(c for c in state if hasattr(c, "offset"))
 
 
-def _restore(chain, state, *, root=None, retained=None, source=None, skip=0):
-    """Rebuild KV in row order. Retain at most one exact schema ancestor."""
+def _restore(chain, state, *, keep=(), retained=None, source=None, skip=0):
+    """Rebuild KV in row order, keeping the requested recurrent boundaries."""
     import mlx.core as mx
 
     parts = {
@@ -231,12 +231,12 @@ def _restore(chain, state, *, root=None, retained=None, source=None, skip=0):
         # Only use a real ancestor of this exact byte-checked chain. Nothing
         # can be published into the active bank until the entire load passes.
         if page != chain[-1]:
-            if page.end == root and retained is not None:
+            if page.end in keep and retained is not None:
                 for i, layer in enumerate(state):
                     if not hasattr(layer, "offset"):
                         layer.cache = [tensors[f"{i}.{j}"] for j in range(len(layer.cache))]
                         mx.eval(layer.cache)
-                retained[root] = save_linear(state)
+                retained[page.end] = save_linear(state)
             tensors.clear()
     if len(chain) > 1:
         for key, columns in parts.items():
@@ -246,9 +246,11 @@ def _restore(chain, state, *, root=None, retained=None, source=None, skip=0):
     mx.eval(list(tensors.values()))
     unpack(tensors, state, chain[-1].end)
     if retained:
-        for (_, old, _, _), (_, live, _, _) in zip(retained[root], save_linear(state), strict=True):
-            if any(a.shape != b.shape or a.dtype != b.dtype for a, b in zip(old, live, strict=True)):
-                raise ValueError("Invalid schema checkpoint")
+        current = save_linear(state)
+        for saved in retained.values():
+            for (_, old, _, _), (_, live, _, _) in zip(saved, current, strict=True):
+                if any(a.shape != b.shape or a.dtype != b.dtype for a, b in zip(old, live, strict=True)):
+                    raise ValueError("Invalid ancestor checkpoint")
     return state
 
 
@@ -330,7 +332,7 @@ class Snapshots:
             cursors.remove(victim)
             victim.path.unlink()
 
-    def _shared(self, chain, live, source, root, marks):
+    def _shared(self, chain, live, source, keep, marks):
         """Count complete parent pages held by this exact attention stack.
 
         Matching token IDs alone are insufficient. The active chain must
@@ -345,7 +347,7 @@ class Snapshots:
             if (
                 page != owner
                 or page.end > limit
-                or (page.end == root and (not marks or root not in marks))
+                or (page.end in keep and (not marks or page.end not in marks))
                 or self.verified.get(page.uid) != self._stamp(page)
             ):
                 break
@@ -362,6 +364,7 @@ class Snapshots:
         *,
         resident=None,
         root=None,
+        tool=None,
         retained=None,
         source=None,
         marks=None,
@@ -372,6 +375,12 @@ class Snapshots:
         leaf or insufficient headroom must not displace a usable RAM prefix.
         """
         self.written_page = None
+        # On an exact retry, preserve both upcoming log changes in the same
+        # two RAM slots as cold prefill. The earlier mark alone can be too
+        # close to the later one to qualify for a subsequent SSD read.
+        keep = ()
+        if retained is not None and root:
+            keep = (root, tool) if tool and root < tool and not anchors else (root,)
         minimum = 1 if resident is None else resident + MIN_DISK_GAIN
         if len(ids) <= minimum:
             return None
@@ -398,7 +407,7 @@ class Snapshots:
                     size = sum(s[2] for s in stamps)
                     if size > self.limit:
                         continue
-                    skip = self._shared(chain, resident, source, root, marks)
+                    skip = self._shared(chain, resident, source, keep, marks)
                     avoided = sum(s[2] for s in stamps[:skip])
                     vm = read_vm()
                     # Account for loaded parts plus contiguous destinations.
@@ -409,13 +418,11 @@ class Snapshots:
                     ):
                         stats["disk_skips"] = stats.get("disk_skips", 0) + 1
                         continue
-                    pins = {}
-                    if retained is not None and any(c.end == root for c in chain[:skip]):
-                        pins[root] = marks[root]
+                    pins = {c.end: marks[c.end] for c in chain[:skip] if c.end in keep}
                     state = _restore(
                         chain,
                         make_empty(),
-                        root=root if retained is not None else None,
+                        keep=keep,
                         retained=pins,
                         source=source,
                         skip=skip,
@@ -448,7 +455,10 @@ class Snapshots:
                         stats["disk_delta"] = page.end - resident
                     if retained is not None and pins:
                         retained.update(pins)
-                        stats["disk_root_hit"] = root
+                        if root in pins:
+                            stats["disk_root_hit"] = root
+                        if tool in pins and tool != root:
+                            stats["disk_tool_hit"] = tool
                     return page.end, state
                 except CACHE_ERRORS:
                     # A corrupt leaf must not hide a usable ancestor.

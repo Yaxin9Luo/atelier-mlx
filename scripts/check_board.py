@@ -62,6 +62,7 @@ def run():
             tool_anchor=1620,
             trim_anchor=960,
             disk_trim_saved=960,
+            disk_tool_hit=1250,
             cache_mib=622.5,
             kv_mib=182.5,
             recurrent_mib=440,
@@ -199,6 +200,7 @@ def run():
             assert "3 条在用 · 本次节省 104 token" in page.locator("#detail").inner_text()
             assert "旧摘录快照目标" in page.locator("#detail").inner_text()
             assert "SSD 旧摘录前缀写入" in page.locator("#detail").inner_text()
+            assert "SSD 工具分叉恢复" in page.locator("#detail").inner_text()
             assert "入队到首 token" in page.locator("#detail").inner_text()
             assert "SSD 摘录边界" in page.locator("#detail").inner_text()
             assert "已核验并恢复" in page.locator("#detail").inner_text()
