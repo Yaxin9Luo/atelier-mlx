@@ -30,6 +30,14 @@
 
 `--agent-context` 仅设置当前 shell 的 Claude Code 原生提前压缩提示。按可用输入的 80% 取整成百分比，32,768 总窗口、4,096 输出上限时得到 22%。客户端的参考窗口为 100,000，服务实际接受的总窗口仍是 32,768。Claude Code 自己决定是否、何时请求摘要，工具结果可能一次跨过阈值。SDK、版本和模型识别都会影响行为。参见 [Claude Code 环境变量](https://code.claude.com/docs/en/env-vars)中的 `CLAUDE_CODE_AUTO_COMPACT_WINDOW` 和 `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`。
 
+如果服务已启用 `--compact-tools --keep-symbols --trim-excerpts`，客户端过早总结可能反而打断连续读取。32,768 总窗口、4,096 输出上限的本机实验中，可以把上面子 shell 内的 `settings=` 那行替换为下列命令，比较同一任务的触发时机。
+
+```sh
+settings=$(./atelier env claude --session project-a --agent-context --client-percent 36) || exit 1
+```
+
+`--client-percent` 取 1 到 100 的整数，分母是客户端的 100,000 参考窗口。服务端不会因此接受更长的请求。在 [96 份大小不同的文件回放](../benchmarks/memory.md#coordinating-the-client-with-server-excerpts)中，22、36、40 分别触发了 36、12、1 次摘要。40 在最高点只剩 325 个位置的余量。这个实验固定了模型回复。实际使用要比较摘要内容、读到的文件、请求拒绝和任务结果。只调高阈值可能让下一次工具返回超窗。未启用工具摘录、窗口尺寸不同或经常读图时，先保留默认行为。
+
 本地环境导出同时关闭动态归因头，限制单轮输出，并用 `X-Atelier-Session` 指定缓存范围。子 shell 内会覆盖已有的 `ANTHROPIC_CUSTOM_HEADERS`。不同项目、不同互不信任的会话请显式分配不同范围。标签只用于本机缓存隔离，不能替代认证。子 shell 退出会清除对应的环境变量，服务密钥在服务重启后才真正轮换。
 
 Codex CLI 请使用[完整的进程参数](clients.md#codex-cli)。只设置环境变量会遗漏模型提供商和窗口设置。服务端按真实模板、图片展开和本次输出上限进行最终检查。

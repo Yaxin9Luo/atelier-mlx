@@ -78,6 +78,26 @@ These are real Claude Code 2.1.358 file reads and Qwen3.8-27B token counts with 
 python -m scripts.check_native_compact qwen27 --enforce --parts 64 --rows 720
 ```
 
+### Coordinating the client with server excerpts
+
+We varied the native summary trigger **with all three server excerpt options enabled**. A value of 40 sets the client's override to 40% of its 100,000 reference. That hint does not change the maximum accepted input of 28,672. Each cell shows **successful summary responses / HTTP context refusals**. Failed exits are marked separately.
+
+| Read sequence | Unset | 22 | 36 | 40 |
+| --- | ---: | ---: | ---: | ---: |
+| 64 × 720 rows | 0 / 0 | 3 / 0, exited at file 6 | 3 / 0 | 1 / 0 |
+| 96 files, 64 to 720 rows | 1 / 1 | 36 / 0 | 12 / 0 | 1 / 0 |
+| 80 files, bursts up to 980 rows | 1 / 1 | 31 / 0 | 7 / 0 | 7 / 0 |
+
+The [14 runs](agent/client_timing.csv) include 32 and 44 on the uniform file sequence, with 19 and 1 summaries respectively. The unset uniform case reuses the same run as the last column above. We then tested 36 and 40 against the two variable file sequences. All completed trials admitted every source row at least once and retained both requested fields in the last input. On the mixed sequence, 40 had only 325 positions to spare at its peak. At 36 the margin was 3,184. No universal trigger follows from these cases.
+
+These runs used the same scripted summaries and real client reads as above. They do not include a model-generated summary's time, quality or variable length. The mixed trace at 40 still changed 807,020 suffix positions across the session. A reduction in summary count does not establish a proportional speedup. The optional client override leaves the default behavior unchanged.
+
+```sh
+python -m scripts.check_native_compact qwen27 --cadence large
+python -m scripts.check_native_compact qwen27 --cadence mixed
+python -m scripts.check_native_compact qwen27 --cadence burst
+```
+
 ### Can the model read a retained value?
 
 Eight constructed histories ask for the last value of a setting from the first tool result. Six have unmarked assignments or calls, one uses prose only, and one has a labeled decision. Each contains an earlier value or a similar name. The final request is decoded once per arm in a fresh Qwen3-4B cache. Scores require the exact digits, with no tool calls. The [final inputs and answer flags](agent/symbol_answers.csv) record both tokenizers and the actual 4B generations.
@@ -97,6 +117,24 @@ python -m scripts.measure_receipts qwen4 --symbols
 python -m scripts.measure_receipts qwen27 --symbols --render-only
 python -m scripts.check_streamed qwen27 --symbol-batch 0
 python -m scripts.check_streamed qwen27 --symbol-batch 1
+```
+
+### What survives a second shortening?
+
+The [same eight questions with 14 logs](agent/trim_answers.csv) use a 4,096-position window, a 512-position reply reserve and an actual request for 32 output tokens. Both arms retain named fields, take nine cuts and excerpt 13 logs. The ordinary inputs still fit the small requested reply. Only the second arm leaves room for the full configured reply. Every final 4B decode starts with an empty KV stack, alternating order by question.
+
+| After 14 logs | 4B positions | 4B exact | 4B generation total | 27B positions | 27B exact path |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Named excerpts | 28,792 | 7/8 | 36.016 s | 31,641 | 7/8 |
+| Plus `--trim-excerpts` | 23,248 | 7/8 | 28.696 s | 26,601 | 7/8 |
+
+The time is the sum of eight final model requests per arm, excluding planning, earlier turns and startup. This single interleaved pass gives no steady-state latency estimate. The [27B path test](agent/trim_paths27.csv) uses all 64 layers, fixed answer candidates through EOS and eight-layer agreement checks as above. Both models missed the same prose-only field in both arms. No change to the serving default follows from these synthetic examples.
+
+```sh
+python -m scripts.measure_receipts qwen4 --trim-excerpts
+python -m scripts.measure_receipts qwen27 --render-only --trim-excerpts
+python -m scripts.check_streamed qwen27 --trim-batch 0
+python -m scripts.check_streamed qwen27 --trim-batch 1
 ```
 
 ### A short side question and a long client session

@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 from statistics import mean, median
 
-from .agent_replay import EVIDENCE, require, table
+from .agent_replay import EVIDENCE, require, sum_field, table
 
 
 def branches(root):
@@ -635,6 +635,45 @@ def symbol_cli(root):
     return report
 
 
+def window_requests(r):
+    ok = [int(n) for n in str(r["admitted"]).split()]
+    refused = [int(n) for n in str(r["refused"] or "").split()]
+    require(min(ok) > 0 and max(ok) <= 32768 - 4096, "Bad accepted request")
+    require(all(n + 4096 > 32768 for n in refused), "Bad rejection")
+    require(0 <= r.get("summary_errors", 0) <= r["rejections"] == len(refused), "Missing context error")
+    require(max(ok) <= r["suffix"] <= sum(ok), "Impossible suffix total")
+    require(0 <= r["cuts"] < len(ok), "Invalid client summaries")
+    return ok, refused
+
+
+def client_timing(root):
+    rows = table("client_timing", "layout pct", root)
+    require(len(rows) == 14, "Missing client controls")
+    result = {}
+    for name, files, lines in (("large", 64, 46080), ("mixed", 96, 35568), ("burst", 80, 31184)):
+        group = {}
+        for pct in (0, 22, 32, 36, 40, 44) if name == "large" else (0, 22, 36, 40):
+            r = rows[name, pct]
+            ok, refused = window_requests(r)
+            require(r["files"] == files and r["required_rows"] == lines, "Wrong fixture")
+            require(len(ok) == r["verified_reads"] + 1 + r["cuts"], "Missing read request")
+            require(0 <= r["full_files"] <= r["verified_reads"] <= files, "Invalid source coverage")
+            require(0 <= r["unique_rows"] <= lines, "Invalid row count")
+            require(r["peak_attempt"] == max(ok + refused), "Invalid peak")
+            done = r["exit_code"] == 0 and r["full_files"] == files and r["unique_rows"] == lines
+            require(bool(r["complete"]) == done, "Invalid completion")
+            group[pct] = dict(
+                passed=bool(done and r["decision"] and r["detail"]),
+                files=r["full_files"],
+                summaries=r["cuts"],
+                overflows=len(refused),
+                headroom=32768 - 4096 - r["peak_attempt"],
+                changed=r["suffix"],
+            )
+        result[name] = group
+    return result
+
+
 def enforced_windows(root):
     """Requests the real Read client saw rejected, including summary calls."""
     rows = table("enforced_windows", "files rows_per_file early excerpts trim", root)
@@ -651,16 +690,7 @@ def enforced_windows(root):
                 "trim": (0, 1, 1),
             }.items():
                 r = rows[count, lines, *flags]
-                ok = [int(n) for n in str(r["admitted"]).split()]
-                refused = [int(n) for n in str(r["refused"] or "").split()]
-                require(min(ok) > 0 and max(ok) <= 32768 - 4096, "Bad accepted request")
-                require(all(n + 4096 > 32768 for n in refused), "Bad rejection")
-                require(
-                    0 <= r["summary_errors"] <= r["rejections"] == len(refused),
-                    "Missing context error",
-                )
-                require(max(ok) <= r["suffix"] <= sum(ok), "Impossible suffix total")
-                require(0 <= r["cuts"] < len(ok), "Invalid client summaries")
+                ok, refused = window_requests(r)
                 require(0 <= r["full_files"] <= r["tails_received"] <= count, "Bad read coverage")
                 require(
                     r["full_files"] * lines <= r["unique_rows"] <= r["required_rows"] == count * lines,
@@ -693,6 +723,46 @@ def enforced_windows(root):
     return report
 
 
+def trim_answers(root):
+    rows = table("trim_answers", "case arm", root)
+    paths = table("trim_paths27", "case arm", root)
+    require(len(paths) == len(rows) == 16 and rows.keys() == paths.keys(), "Incomplete long controls")
+    report = {}
+    for arm in ("symbols", "trim"):
+        trimmed = arm == "trim"
+        series = [r for r in rows.values() if r["arm"] == arm]
+        require(len(series) == 8, "Wrong control size")
+        matches = 0
+        for x in series:
+            case = x["case"]
+            ref = rows[case, "symbols"]
+            path = paths[case, arm]
+            require(0 < path["peak_mib"] <= 4096 and path["candidate"] == 4, "Unexpected probe")
+            require(x["logs"] == 14 and x["excerpts"] == 13, "Unexpected trace")
+            require(x["cuts4"] == x["cuts27"] == 9, "Unexpected cuts")
+            require(
+                not x["stale_visible"] and x["value_visible"] == ref["value_visible"], "Evidence drift"
+            )
+            require(0 < x["output4"] <= 32 and x["seconds4"] > 0 and x["exact4"] in (0, 1), "Bad decode")
+            for name in ("4", "27"):
+                n = x["input" + name]
+                require(0 < n <= 4096 - 32 and (n <= 4096 - 512) == trimmed, "Wrong reserve")
+                saved = x["extra_saved" + name]
+                require(
+                    0 <= x["trimmed" + name] <= 11 and bool(x["trimmed" + name]) == trimmed, "Bad cut"
+                )
+                require(saved == ref["input" + name] - n and bool(saved) == trimmed, "Wrong savings")
+            matches += checked_path(path, paths[case, "symbols"], x["input27"], x["excerpts"])
+        report[arm] = dict(
+            positions4=sum_field(series, "input4"),
+            positions27=sum_field(series, "input27"),
+            seconds4=round(sum_field(series, "seconds4"), 3),
+            exact4=sum_field(series, "exact4"),
+            paths27=matches,
+        )
+    return report
+
+
 def analyze(root=EVIDENCE):
     return dict(
         branches=branches(root),
@@ -715,7 +785,9 @@ def analyze(root=EVIDENCE):
         client_windows=client_windows(root),
         symbol_cli=symbol_cli(root),
         enforced_windows=enforced_windows(root),
+        client_timing=client_timing(root),
         symbol_answers=symbol_answers(root),
+        trim_answers=trim_answers(root),
     )
 
 

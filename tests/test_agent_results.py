@@ -11,6 +11,22 @@ from scripts.measure_tools import verify_pair
 
 
 class AgentResultsTests(TestCase):
+    def test_summary_triggers_do_not_change_the_enforced_window(self):
+        rows = memory()["client_timing"]
+        self.assertFalse(rows["large"][22]["passed"])
+        self.assertEqual(rows["mixed"][40]["headroom"], 325)
+        self.assertEqual(rows["mixed"][22]["summaries"], 36)
+        self.assertEqual(rows["burst"][0]["overflows"], 1)
+        self.assertTrue(all(x[40]["passed"] and not x[40]["overflows"] for x in rows.values()))
+
+    def test_second_stage_cut_paths_and_reply_reserve(self):
+        data = memory()["trim_answers"]
+        for arm in data.values():
+            self.assertEqual(arm["paths27"], 7)
+            self.assertEqual(arm["exact4"], 7)
+        self.assertEqual(data["symbols"]["positions27"] - data["trim"]["positions27"], 5040)
+        self.assertEqual(data["symbols"]["positions4"] - data["trim"]["positions4"], 5544)
+
     def test_coverage_is_independent_of_final_response_and_error_count(self):
         from scripts.check_native_compact import Coverage
 
@@ -22,6 +38,14 @@ class AgentResultsTests(TestCase):
         c.observe("Batch 0 entry 00000 ends in a stable record.")
         c.observe("Batch 0 entry 00001 ends in a stable record.")
         self.assertEqual(c.totals()["full_files"], 1)
+        mixed = Coverage(2, (1, 2))
+        mixed.observe("Batch 0 entry 00000 ends in a stable record. " + last)
+        mixed.observe("Batch 1 entry 00001 ends in a stable record.")
+        self.assertEqual(
+            mixed.totals(), dict(tails_received=2, full_files=1, unique_rows=2, required_rows=3)
+        )
+        with self.assertRaises(ValueError):
+            Coverage(2, (3,))
 
         controls = memory()["enforced_windows"]
         for group in controls.values():

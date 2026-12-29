@@ -231,6 +231,11 @@ def parser():
         help="opt in to Claude Code's early native auto-compaction for this local window",
     )
     env.add_argument(
+        "--client-percent",
+        type=number(1, 100),
+        help="override the --agent-context trigger (1–100%% of Claude Code's 100k reference, no change to the local window)",
+    )
+    env.add_argument(
         "--session", default="local", help="use a distinct cache namespace for each project"
     )
     state = command("status", "Show counters for the running service")
@@ -297,14 +302,15 @@ def doctor(as_json):
         print("No weights linked. Try './atelier demo' or './atelier link NAME LOCAL_DIR'.")
 
 
-def claude_limits(context, cap):
+def claude_limits(context, cap, *, percent=None):
     """Translate a local budget to the client's 100k reference window.
 
     This is a trigger hint, never a guarantee about a large incoming tool
     result. Claude Code owns compaction and may reserve additional positions.
     """
-    percent = compact_at(context, cap) // 1000
-    if not 1 <= percent <= 100:
+    if percent is None:
+        percent = compact_at(context, cap) // 1000
+    if type(percent) is not int or not 1 <= percent <= 100:
         raise ValueError("The local budget cannot be expressed as a percentage of 100000")
     return dict(CLAUDE_CODE_AUTO_COMPACT_WINDOW="100000", CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=str(percent))
 
@@ -425,8 +431,10 @@ def client(a):
                 raise ValueError("Invalid local limits")
             if a.agent_context and a.client != "claude":
                 raise ValueError("--agent-context is for Claude Code. Use ATELIER_COMPACT_AT with Codex")
+            if a.client_percent is not None and not a.agent_context:
+                raise ValueError("--client-percent requires env claude --agent-context")
             if a.client == "claude":
-                early = claude_limits(context, cap) if a.agent_context else {}
+                early = claude_limits(context, cap, percent=a.client_percent) if a.agent_context else {}
                 print("unset ANTHROPIC_API_KEY")
                 values = dict(
                     ANTHROPIC_AUTH_TOKEN=token,

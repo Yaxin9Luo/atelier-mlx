@@ -30,6 +30,12 @@ class PolicyTests(HomeTest):
         limits = cli.claude_limits(32768, 4096)
         self.assertEqual(limits["CLAUDE_CODE_AUTO_COMPACT_WINDOW"], "100000")
         self.assertEqual(limits["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"], "22")
+        tuned = cli.claude_limits(32768, 4096, percent=40)
+        self.assertEqual(tuned["CLAUDE_CODE_AUTO_COMPACT_WINDOW"], "100000")
+        self.assertEqual(tuned["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"], "40")
+        for invalid in (0, -1, 101, True, 34.5, "33"):
+            with self.assertRaises(ValueError):
+                cli.claude_limits(32768, 4096, percent=invalid)
         with self.assertRaises(ValueError):
             cli.claude_limits(1024, 512)
 

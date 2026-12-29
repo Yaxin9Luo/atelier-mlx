@@ -383,6 +383,21 @@ class HTTPTests(HomeTest):
         self.assertEqual(self.app.monitor.total, 0)
         self.assertFalse(self.worker.seen)
 
+    def test_explicit_client_hint_preserves_actual_limits(self):
+        args = ["--port", str(self.port), "--client-percent", "40"]
+        for client, extra in (("claude", []), ("codex", ["--agent-context"]), ("openai", [])):
+            out = io.StringIO()
+            with redirect_stdout(out), redirect_stderr(io.StringIO()):
+                self.assertEqual(cli.main(["env", client, *args, *extra]), 1)
+            self.assertFalse(out.getvalue())
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(cli.main(["env", "claude", "--agent-context", *args]), 0)
+        self.assertIn("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=40", out.getvalue())
+        self.assertIn("ATELIER_CONTEXT=" + str(PLAN.context), out.getvalue())
+        self.assertIn("ATELIER_OUTPUT=" + str(PLAN.output), out.getvalue())
+        self.assertEqual(self.app.monitor.total, 0)
+
     def test_cli_only_connects_to_local_live_instance(self):
         for cmd in ("ask", "status", "env"):
             args = {

@@ -135,14 +135,14 @@ def body(case, turn):
     )
 
 
-def render(case, spec, small, full, tok, arm):
+def render(case, spec, small, full, tok, arm, *, logs=8):
     windows = ToolWindows(select=original if arm == "first" else observations)
     raw = arm == "full"
     plan = full if raw else small
-    if arm == "symbols":
-        plan = replace(plan, keep_symbols=True)
-    cuts = 0
-    for i in [8] if raw else range(1, 9):
+    if arm in ("symbols", "trim"):
+        plan = replace(plan, keep_symbols=True, trim_excerpts=arm == "trim")
+    cuts = extra = 0
+    for i in [logs] if raw else range(1, logs + 1):
         t = parse(MESSAGE, body(case, i), spec, plan, scope=case.name)
         viewed = []
 
@@ -158,6 +158,7 @@ def render(case, spec, small, full, tok, arm):
             if cut:
                 windows.commit(t.scope, cut)
             cuts += stats["compacted"]
+            extra += stats.get("trim_saved", 0)
         plan.check(len(ids), t.cap)
     # A deferred edit may have been tokenized, then rejected. Select the
     # actual transmitted rendering rather than the last attempted one.
@@ -170,6 +171,8 @@ def render(case, spec, small, full, tok, arm):
         cuts=cuts,
         excerpts=stats.get("excerpts", 0),
     )
+    if logs != 8:
+        row.update(logs=logs, trimmed=stats.get("trimmed_excerpts", 0), extra_saved=extra)
     if isinstance(case, Setting):
         row.update(
             value_visible=case.binding in tool,
@@ -324,7 +327,7 @@ def measure_branch(spec, hw, small):
     print(json.dumps(dict(system=system)))
 
 
-def run(alias, render_only, indexes=False, branch=False, symbols=False):
+def run(alias, render_only, indexes=False, branch=False, symbols=False, trim=False):
     h, spec = Hardware.detect(), resolve(alias)
     small = replace(policy(spec, h, 4096, 512, block=1), compact_tools=True)
     if indexes:
@@ -334,13 +337,18 @@ def run(alias, render_only, indexes=False, branch=False, symbols=False):
     full = policy(spec, h, 16384, 512, block=1)
     cases = SETTINGS if symbols else CASES
     arms = ("full", "base", "symbols") if symbols else ("full", "first", "selected")
+    logs = 8
+    if trim:
+        # Both arms can still decode the actual 32-token answer. Only the
+        # trim arm can reclaim the larger configured output reserve.
+        logs, cases, arms = 14, SETTINGS, ("symbols", "trim")
     if render_only:
         from mlx_lm.utils import load_tokenizer
 
         tok = load_tokenizer(spec.path)
         for case in cases:
             for arm in arms:
-                _, row = render(case, spec, small, full, tok, arm)
+                _, row = render(case, spec, small, full, tok, arm, logs=logs)
                 print(json.dumps(row), flush=True)
         return
     require_runtime(spec, h)
@@ -351,7 +359,7 @@ def run(alias, render_only, indexes=False, branch=False, symbols=False):
             for arm in arms if i % 2 == 0 else reversed(arms):
                 guard()
                 engine.reset()
-                turn, row = render(case, spec, small, full, engine.backend.tok, arm)
+                turn, row = render(case, spec, small, full, engine.backend.tok, arm, logs=logs)
                 result = engine.run(turn, update=guard)
                 if result.stats["input"] != row["input"] or result.stats["reused"]:
                     raise RuntimeError("Unexpected serving inputs or reuse")
@@ -374,7 +382,10 @@ if __name__ == "__main__":
     modes.add_argument("--indexes", action="store_true", help="CPU microbenchmark, no model loads")
     modes.add_argument("--branch", action="store_true", help="Control for same-session task switching")
     p.add_argument("--symbols", action="store_true", help="Probe requested fields in source excerpts")
+    p.add_argument("--trim-excerpts", action="store_true", help="Compare two depths over 14 logs")
     args = p.parse_args()
     if args.symbols and (args.branch or args.indexes):
         p.error("--symbols supports --render-only or a model run")
-    run(args.model, args.render_only, args.indexes, args.branch, args.symbols)
+    if args.trim_excerpts and (args.symbols or args.branch or args.indexes):
+        p.error("--trim-excerpts supports --render-only or a model run")
+    run(args.model, args.render_only, args.indexes, args.branch, args.symbols, args.trim_excerpts)

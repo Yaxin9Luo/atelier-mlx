@@ -102,7 +102,7 @@ def prepare(spec, hw, cases, formats, indent=False):
     return trials
 
 
-def receipts(spec, hw, batch, *, symbols=False):
+def receipts(spec, hw, batch, *, symbols=False, trim=False):
     """Fixed candidates for two sets of four pairs, using native KV."""
     from mlx_lm.utils import load_tokenizer
 
@@ -112,13 +112,17 @@ def receipts(spec, hw, batch, *, symbols=False):
     trials = []
     cases = SETTINGS if symbols else CASES
     arms = ("base", "symbols") if symbols else ("first", "selected")
+    if trim:
+        cases, arms = SETTINGS, ("symbols", "trim")
     for case in cases[batch * 4 : batch * 4 + 4]:
         target = tok.encode(case.exact, add_special_tokens=False) + [int(tok.eos_token_id)]
         for arm in arms:
-            turn, row = render(case, spec, small, full, tok, arm)
+            turn, row = render(case, spec, small, full, tok, arm, logs=14 if trim else 8)
             ids = qwen_tokens(tok, turn.messages, turn.tools, turn.mode)
             if len(ids) != row["input"] or row["cuts"] < 2:
                 raise ValueError("Mismatched tool window")
+            if trim and bool(row["trimmed"]) != (arm == "trim"):
+                raise ValueError("Second-stage trim did not activate as expected")
             trials.append(Trial(f"{case.name}/{arm}", ids, target, row["excerpts"]))
     if len(trials) != 8 or sum(len(t.prompt) + len(t.target) for t in trials) > 36000:
         raise ValueError("Unexpected number of probes or combined positions")
@@ -342,6 +346,7 @@ def run(
     free_log=None,
     shapes=False,
     symbol_batch=None,
+    trim_batch=None,
 ):
     import mlx.core as mx
     from mlx_vlm.utils import load_model
@@ -363,6 +368,8 @@ def run(
             trials = receipts(spec, hw, receipt_batch)
         elif symbol_batch is not None:
             trials = receipts(spec, hw, symbol_batch, symbols=True)
+        elif trim_batch is not None:
+            trials = receipts(spec, hw, trim_batch, trim=True)
         else:
             trials = prepare(spec, hw, cases, formats, indent)
             if shapes:
@@ -450,6 +457,9 @@ if __name__ == "__main__":
         "--symbol-batch", type=int, choices=(0, 1), help="Check one cohort of paired name probes"
     )
     source.add_argument(
+        "--trim-batch", type=int, choices=(0, 1), help="Check one cohort after 14 build logs"
+    )
+    source.add_argument(
         "--free-log",
         choices=[c.name for c in CASES],
         help="Greedy decode for one log pair, max 10 tokens. Reads the checkpoint once per step.",
@@ -466,10 +476,10 @@ if __name__ == "__main__":
         choices=("16g64", "8g64", "8g32", "4g64", "4g32"),
     )
     a = p.parse_args()
-    if (a.receipt_batch is not None or a.symbol_batch is not None or a.free_log) and (
+    if (any(v is not None for v in (a.receipt_batch, a.symbol_batch, a.trim_batch)) or a.free_log) and (
         a.cases or a.formats or a.indent
     ):
-        p.error("Use --receipt-batch, --symbol-batch or --free-log on its own")
+        p.error("Use batch or free-log checks on their own")
     run(
         a.model,
         a.cases or ["retention-1", "edit-1"],
@@ -482,4 +492,5 @@ if __name__ == "__main__":
         a.free_log,
         a.shapes,
         a.symbol_batch,
+        a.trim_batch,
     )

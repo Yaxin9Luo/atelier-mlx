@@ -35,6 +35,8 @@ DECISION = "AURELIA_903"
 DETAIL = "replica_port = 47293"
 CONTEXT = 32768
 OUTPUT = 4096
+MIXED_ROWS = (380, 720, 64, 260, 540, 90, 720, 190)
+BURST_ROWS = (380, 80, 200, 980, 100, 980, 320, 640, 90, 128)
 ROW = re.compile(r"Batch (\d+) entry (\d{5}) ends in a stable record\.")
 
 
@@ -43,25 +45,27 @@ class Coverage:
 
     def __init__(self, files, length):
         self.seen = [set() for _ in range(files)]
-        self.length = length
+        self.lengths = (length,) * files if isinstance(length, int) else tuple(length)
+        if len(self.lengths) != files or not files or min(self.lengths) < 1:
+            raise ValueError("Need positive row counts for every file")
 
     def observe(self, rendered):
         for f, line in ROW.findall(rendered):
             i, j = int(f), int(line)
-            if 0 <= i < len(self.seen) and 0 <= j < self.length:
+            if 0 <= i < len(self.seen) and 0 <= j < self.lengths[i]:
                 self.seen[i].add(j)
         # These two values replace ordinary rows in the first file.
-        if DETAIL in rendered:
+        if self.lengths[0] > 72 and DETAIL in rendered:
             self.seen[0].add(72)
-        if "DECISION: active project = " + DECISION in rendered:
+        if self.lengths[0] > 190 and "DECISION: active project = " + DECISION in rendered:
             self.seen[0].add(190)
 
     def totals(self):
         return dict(
-            tails_received=sum(self.length - 1 in x for x in self.seen),
-            full_files=sum(len(x) == self.length for x in self.seen),
+            tails_received=sum(n - 1 in x for n, x in zip(self.lengths, self.seen, strict=True)),
+            full_files=sum(len(x) == n for n, x in zip(self.lengths, self.seen, strict=True)),
             unique_rows=sum(len(x) for x in self.seen),
-            required_rows=self.length * len(self.seen),
+            required_rows=sum(self.lengths),
         )
 
 
@@ -76,7 +80,10 @@ def exercise(
     enforce=False,
     rows_per_file=380,
     trim=False,
+    trigger=None,
 ):
+    if trigger is not None and (not early or not 1 <= trigger <= 100):
+        raise ValueError("The client trigger needs an enabled percentage override")
     path = executable("claude")
     notes = []
     refusals = []
@@ -93,7 +100,9 @@ def exercise(
             (top / name).mkdir(mode=0o700)
         targets = [top / "work" / f"part-{i}.txt" for i in range(parts_count)]
         for i, p in enumerate(targets):
-            rows = [f"Batch {i} entry {j:05d} ends in a stable record.\n" for j in range(rows_per_file)]
+            rows = [
+                f"Batch {i} entry {j:05d} ends in a stable record.\n" for j in range(coverage.lengths[i])
+            ]
             if evidence and i == 0:
                 rows[72] = DETAIL + "\n"
                 rows[190] = "DECISION: active project = " + DECISION + "\n"
@@ -200,7 +209,7 @@ def exercise(
                 CLAUDE_CODE_ATTRIBUTION_HEADER="0",
             )
             if early:
-                env.update(claude_limits(CONTEXT, OUTPUT))
+                env.update(claude_limits(CONTEXT, OUTPUT, percent=trigger))
             args += [
                 "--tools",
                 "Read",
@@ -278,16 +287,42 @@ def main():
     p.add_argument("--enforce", action="store_true", help="send actual HTTP context errors")
     p.add_argument("--rows", type=int, choices=(380, 720), default=380)
     p.add_argument("--parts", type=int, choices=(8, 16, 24, 64), default=8)
+    p.add_argument(
+        "--cadence",
+        choices=("large", "mixed", "burst"),
+        help="stress client summary timing with named excerpts and trim",
+    )
     args = p.parse_args()
+    if args.cadence and (args.enforce or args.compare_tools or args.rows != 380 or args.parts != 8):
+        p.error("--cadence selects its own enforced workloads")
     if (args.rows != 380 or args.parts > 24) and not args.enforce:
         p.error("changing --rows or reading 64 files requires --enforce")
     if args.parts != 8 and not args.compare_tools and not args.enforce:
-        p.error("--parts requires --compare-tools")
+        p.error("--parts requires --compare-tools or --enforce")
+    if args.enforce and args.compare_tools:
+        p.error("--enforce runs its own controls")
     model = resolve(args.model)
     tok = load_tokenizer(model.path)
+    if args.cadence:
+        lengths = {"large": (720,) * 64, "mixed": MIXED_ROWS * 12, "burst": BURST_ROWS * 8}[args.cadence]
+        # Off means the client's defaults. The 100k reference positions
+        # behind this hint never change the gateway's local 32k ceiling.
+        for pct in (0, 22, 32, 36, 40, 44) if args.cadence == "large" else (0, 22, 36, 40):
+            record = exercise(
+                tok,
+                early=bool(pct),
+                excerpts=True,
+                focus=True,
+                trim=True,
+                evidence=True,
+                parts_count=len(lengths),
+                enforce=True,
+                rows_per_file=lengths,
+                trigger=pct or None,
+            )
+            print(json.dumps(dict(pc=pct, count=len(lengths), **record)), flush=True)
+        return
     if args.enforce:
-        if args.compare_tools:
-            p.error("--enforce runs its own controls")
         for early, focus, trim in (
             (False, False, False),
             (True, False, False),
