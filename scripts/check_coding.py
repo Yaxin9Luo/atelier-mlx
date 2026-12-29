@@ -105,7 +105,7 @@ def shape(source):
     return ast.dump(tree)
 
 
-def check(root, task, *, final=False):
+def check(root, task, *, final=False, failure_hint="Review the boundary assertions in checks.py."):
     # Never import an arbitrary model patch. Copy only the validated AST into
     # a separate temporary directory containing our unmodified test code.
     try:
@@ -130,7 +130,7 @@ def check(root, task, *, final=False):
             stdin=subprocess.DEVNULL,
         )
         if result.returncode:
-            return "FAIL. Review the boundary assertions in checks.py."
+            return "FAIL. " + failure_hint
     return "PASS"
 
 

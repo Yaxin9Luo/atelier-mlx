@@ -14,7 +14,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from atelier_mlx.handoff import Handoff, WindowBudget
+from atelier_mlx.handoff import Handoff, ReadReceipts, WindowBudget
 
 if __package__:
     from .check_coding import TASKS, Local, Task, check, tool
@@ -113,15 +113,28 @@ class Release:
         self.memory = Handoff.restore(store, self.scope, GOAL)
         self.reconcile()
 
-    def start(self, target):
+    def start(self, target, *, verify_reads=False):
         self.focus = target
         self.events = []
+        self.reads = ReadReceipts(("release.txt", target)) if verify_reads else None
+        self.awaiting = {}
         return f"Apply the approved {target[:-3]} rule to {target} now."
+
+    def delivered(self):
+        if self.reads:
+            for path, data in self.awaiting.items():
+                self.reads.delivered(path, data)
+        self.awaiting.clear()
 
     def test(self, path, *, final=False):
         with tempfile.TemporaryDirectory() as tmp:
             (Path(tmp) / "rules.py").write_bytes((self.root / path).read_bytes())
-            return check(Path(tmp), self.targets[path], final=final)
+            return check(
+                Path(tmp),
+                self.targets[path],
+                final=final,
+                failure_hint=f"Check {path} against the rule in release.txt.",
+            )
 
     def perform(self, name, args):
         path = args.get("path")
@@ -129,8 +142,23 @@ class Release:
             self.events.append(
                 "policy" if path == "release.txt" else ("source" if path == self.focus else "other")
             )
-            return (self.root / path).read_text()
+            data = (self.root / path).read_bytes()
+            if self.reads and path in self.reads.paths:
+                self.awaiting[path] = data
+            return data.decode()
         if name == "edit_file" and path == self.focus:
+            if self.reads:
+                # This fixture owns its temp directory exclusively. A real
+                # editor would compare and write under its workspace lock.
+                current = {p: (self.root / p).read_bytes() for p in self.reads.paths}
+                missing = self.reads.missing(current)
+                if missing:
+                    self.events.append("blocked")
+                    return (
+                        f"No change made to {path}. Call read_file on each missing input first: "
+                        + ", ".join(missing)
+                        + ". Then submit the edit against the unchanged file."
+                    )
             old, new = args.get("old"), args.get("new")
             source = (self.root / path).read_text()
             if (
@@ -146,6 +174,13 @@ class Release:
                     self.memory.observe(path, data, edited=True)
                     self.events.append("edit")
                     return "File updated."
+            self.events.append("invalid")
+            if isinstance(old, str) and old and source.count(old) != 1:
+                return (
+                    f"No change made to {path}. The old text matched {source.count(old)} times. "
+                    "Use read_file to copy a unique, exact substring, including whitespace."
+                )
+            return f"No change made to {path}. Use a nonempty old substring and a short replacement."
         if name == "run_tests":
             result = self.test(self.focus)
             self.events.append("pass" if result == "PASS" else "fail")
@@ -153,6 +188,15 @@ class Release:
             return result
         self.events.append("invalid")
         return "Invalid request. Check filename and exact source."
+
+    def result(self, call):
+        content = self.perform(call["name"], call["input"])
+        return dict(
+            type="tool_result",
+            tool_use_id=call["id"],
+            content=content,
+            is_error=self.events[-1] in ("blocked", "invalid"),
+        )
 
     def passed(self):
         before = self.events[: self.events.index("edit")] if "edit" in self.events else []
@@ -165,7 +209,19 @@ class Release:
         )
 
 
-def trial(client, *, phases=4, restart=True, cut=True, adaptive=False, emit=None, max_turns=8, cap=384):
+def trial(
+    client,
+    *,
+    phases=4,
+    restart=True,
+    cut=True,
+    adaptive=False,
+    emit=None,
+    max_turns=8,
+    cap=384,
+    focused=False,
+    verify_reads=False,
+):
     """Explicit task boundaries, no automatic insertion of text by the server."""
     if not 1 <= phases <= len(CASES):
         raise ValueError("Invalid phase count")
@@ -183,7 +239,7 @@ def trial(client, *, phases=4, restart=True, cut=True, adaptive=False, emit=None
         scope = "release-0"
         for i, target in enumerate(list(project.targets)[:phases]):
             start = time.monotonic()
-            task = project.start(target)
+            task = project.start(target, verify_reads=verify_reads)
             start_over = bool(i and cut and restart and i == phases // 2)
             if start_over:
                 project.restart()
@@ -223,9 +279,10 @@ def trial(client, *, phases=4, restart=True, cut=True, adaptive=False, emit=None
                 return n
 
             candidate = history + [dict(role="user", content=task)]
+            inspect = ("release.txt", target) if focused else ()
             # Never send forgotten history after a cold restoration.
             if cut and i and (start_over or not adaptive or window.rotate(size(candidate))):
-                history = project.memory.begin(task, count=size, budget=limit)
+                history = project.memory.begin(task, count=size, budget=limit, inspect=inspect)
             else:
                 history = candidate
             del candidate
@@ -237,12 +294,15 @@ def trial(client, *, phases=4, restart=True, cut=True, adaptive=False, emit=None
                 if n > limit and cut and adaptive and rows and rescues < 2:
                     try:
                         history = project.memory.begin(
-                            task, count=size, budget=limit, last_exchange=history[-2:]
+                            task, count=size, budget=limit, last_exchange=history[-2:], inspect=inspect
                         )
                     except ValueError:
                         stop = "protected_group_too_large"
                         break
                     rescues += 1
+                    if project.reads:
+                        # Only the last complete pair was carried forward.
+                        project.reads = ReadReceipts(project.reads.paths)
                     n = size(history)
                 if n > limit:
                     stop = "window"
@@ -259,6 +319,8 @@ def trial(client, *, phases=4, restart=True, cut=True, adaptive=False, emit=None
                     stop = "output_limit"
                     break
                 parts = reply["content"]
+                # Calls issued together have not seen one another's results.
+                project.delivered()
                 history.append(dict(role="assistant", content=parts))
                 calls = [p for p in parts if p["type"] == "tool_use"]
                 if not calls:
@@ -267,20 +329,15 @@ def trial(client, *, phases=4, restart=True, cut=True, adaptive=False, emit=None
                 if len(calls) > 6:
                     stop = "call_limit"
                     break
-                results = [
-                    dict(
-                        type="tool_result",
-                        tool_use_id=p["id"],
-                        content=project.perform(p["name"], p["input"]),
-                    )
-                    for p in calls
-                ]
+                results = [project.result(p) for p in calls]
                 history.append(dict(role="user", content=results))
             passed = bool(stop == "done" and project.passed())
             if passed and rows:
                 window.observe(rows[0]["input"], max(r["input"] for r in rows))
             info = dict(
                 phase=i + 1,
+                focused=focused,
+                verify_reads=verify_reads,
                 passed=passed,
                 cuts=project.memory.cuts,
                 restored=start_over,
@@ -315,6 +372,10 @@ def main():
     group.add_argument("--adaptive", action="store_true", help="use recent tool growth to choose cuts")
     p.add_argument("--max-tokens", type=int, default=384)
     p.add_argument("--no-restart", action="store_true")
+    p.add_argument("--verify-reads", action="store_true", help="reject edits on unseen or stale inputs")
+    p.add_argument(
+        "--focused", action="store_true", help="list the current phase's required files at handoff"
+    )
     a = p.parse_args()
     result = trial(
         Local(a.port),
@@ -322,6 +383,8 @@ def main():
         restart=not a.no_restart,
         cut=not a.no_handoff,
         adaptive=a.adaptive,
+        focused=a.focused,
+        verify_reads=a.verify_reads,
         cap=a.max_tokens,
         emit=lambda r: print(json.dumps(r), flush=True),
     )

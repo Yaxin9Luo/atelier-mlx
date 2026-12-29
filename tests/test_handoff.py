@@ -1,7 +1,7 @@
 import json
 from pathlib import Path
 
-from atelier_mlx.handoff import MAX_FILES, Handoff, WindowBudget
+from atelier_mlx.handoff import MAX_FILES, Handoff, ReadReceipts, WindowBudget
 from scripts.check_coding import TASKS, Project, check
 from scripts.check_long_agent import Release
 
@@ -9,6 +9,43 @@ from .support import HomeTest
 
 
 class ContinuityTests(HomeTest):
+    def test_edits_require_current_bytes_and_a_previous_tool_turn(self):
+        project = Release(self.folder)
+        path = "shipping.py"
+        project.start(path, verify_reads=True)
+        edit = dict(path=path, old="> 5000", new=">= 5000")
+        original = (self.folder / path).read_bytes()
+        project.perform("read_file", dict(path="release.txt"))
+        project.perform("read_file", dict(path=path))
+        self.assertIn("No change", project.perform("edit_file", edit))
+        self.assertEqual((self.folder / path).read_bytes(), original)
+        project.delivered()
+        (self.folder / path).write_bytes(original + b"# changed\n")
+        self.assertIn(path, project.perform("edit_file", edit))
+        project.perform("read_file", dict(path=path))
+        project.delivered()
+        self.assertEqual(project.perform("edit_file", edit), "File updated.")
+        self.assertEqual(project.perform("run_tests", {}), "PASS")
+        self.assertTrue(project.passed())
+        project.start(path, verify_reads=True)
+        self.assertIn("No change", project.perform("edit_file", edit))
+
+    def test_missing_or_changed_file_invalidates_receipt_until_read_again(self):
+        proof = ReadReceipts(("a.py", "b.py"))
+        original = {"a.py": b"one", "b.py": b"two"}
+        self.assertEqual(proof.missing(original), ("a.py", "b.py"))
+        for path, data in original.items():
+            proof.delivered(path, data)
+        self.assertFalse(proof.missing(original))
+        self.assertEqual(proof.missing({"b.py": b"two"}), ("a.py",))
+        self.assertEqual(proof.missing(original), ("a.py",))
+        self.assertNotIn(b"two", proof.seen.values())
+        with self.assertRaises(ValueError):
+            proof.delivered("other.py", b"other")
+        for paths in ([], ["../p"], "a.py"):
+            with self.assertRaises(ValueError):
+                ReadReceipts(paths)
+
     def test_mid_phase_cannot_orphan_a_parallel_result(self):
         messages = [
             dict(
@@ -55,6 +92,8 @@ class ContinuityTests(HomeTest):
         work.observe("tests/fee.py", b"second input")
         work.tested("fee", True)
         self.assertTrue(work.verified("fee"))
+        state = json.loads(work.summary().splitlines()[-1])
+        self.assertEqual(state["files"], {"src/fee.py": "previously_edited", "tests/fee.py": "tracked"})
         path = work.write(self.folder)
         self.assertEqual(path.stat().st_mode & 0o777, 0o600)
         for text in (data.decode(), self.goal):
@@ -62,6 +101,9 @@ class ContinuityTests(HomeTest):
             self.assertNotIn(text, work.summary())
         fresh = Handoff.restore(self.folder, "fixture", self.goal)
         self.assertFalse(fresh.verified("fee"))
+        missing = json.loads(fresh.summary().splitlines()[-1])
+        self.assertEqual(set(missing["files"].values()), {"recheck"})
+        self.assertEqual(missing["tests"], {})
         fresh.observe("src/fee.py", data)
         self.assertFalse(fresh.verified("fee"))
         fresh.observe("tests/fee.py", b"second input")
@@ -84,6 +126,31 @@ class ContinuityTests(HomeTest):
         with self.assertRaises(ValueError):
             work.begin("Continue", count=lambda _: 71, budget=70)
         self.assertEqual(work.cuts, 50)
+
+    def test_focused_handoff_keeps_required_reads_and_unresolved_paths(self):
+        work = self.work
+        for p in ("policy.md", "current.py", "prior.py", "issue.md"):
+            work.observe(p, b"private")
+        work.tested("regression", False)
+        focus = ["policy.md", "current.py", "policy.md"]
+        prompt = work.begin("Next task", inspect=focus)
+        data = json.loads(prompt[1]["content"].splitlines()[-1])
+        self.assertEqual(data["read_before_editing"], focus[:2])
+        self.assertEqual(data["other_files_omitted"], 2)
+        self.assertEqual(data["tests"], {"regression": "fail"})
+        self.assertNotIn("prior.py", prompt[1]["content"])
+        self.assertEqual(prompt[0]["content"], self.goal)
+        work.invalidate("issue.md")
+        data = json.loads(work.summary(inspect=focus).splitlines()[-1])
+        self.assertEqual(data["files"]["issue.md"], "recheck")
+        self.assertEqual(data["tests"], {})
+        for invalid in (["missing.py"], "../bad", [".."], [42]):
+            with self.assertRaises(ValueError):
+                work.begin("Next task", inspect=invalid)
+        self.assertEqual(work.cuts, 1)
+
+    def test_bounded_manifest_and_relative_names(self):
+        work = self.work
         for n in range(MAX_FILES):
             work.observe(f"src/p{n}.py", b"ok")
         with self.assertRaises(ValueError):

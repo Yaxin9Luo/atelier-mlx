@@ -113,6 +113,35 @@ def identity(project, contract):
     return digest((safe_name(project) + "\0" + contract).encode())
 
 
+class ReadReceipts:
+    """Client-side, phase-local evidence for a read-before-edit contract.
+
+    Call delivered only for complete file bytes actually sent to the model,
+    never for a file hash, excerpt or a tool in the same batch as the edit.
+    Check missing against freshly read bytes inside the host's write lock.
+    The host still owns authorization, atomic edits and all file access.
+    Receipts deliberately do not survive a new context.
+    """
+
+    def __init__(self, paths):
+        if not isinstance(paths, (list, tuple)) or not 1 <= len(paths) <= MAX_FILES:
+            raise ValueError("Supply the phase's required inputs")
+        self.paths = tuple(dict.fromkeys(reference(p) for p in paths))
+        self.seen = {}
+
+    def delivered(self, path, data):
+        if path not in self.paths or not isinstance(data, bytes):
+            raise ValueError("Expected a complete required input")
+        self.seen[path] = digest(data)
+
+    def missing(self, current):
+        for path in self.paths:
+            data = current.get(path)
+            if not isinstance(data, bytes) or digest(data) != self.seen.get(path):
+                self.seen.pop(path, None)
+        return tuple(path for path in self.paths if path not in self.seen)
+
+
 class Handoff:
     """A bounded file manifest and validation receipts for a client-controlled task.
 
@@ -162,27 +191,40 @@ class Handoff:
     def verified(self, name):
         return not self.pending and self.checks.get(name) is True
 
-    def summary(self):
+    def summary(self, *, inspect=()):
         """Deterministic data only. Include neither a free-form model summary nor log text."""
 
         def state(name):
             if name in self.pending:
                 return "recheck"
-            return "edited" if name in self.changed else "read"
+            # A client hashing the workspace has no evidence that the model
+            # ever saw the file. Never turn a fingerprint into a read receipt.
+            return "previously_edited" if name in self.changed else "tracked"
 
+        if not isinstance(inspect, (tuple, list)) or any(
+            reference(path) not in self.files for path in inspect
+        ):
+            raise ValueError("Select required reads from the watched files")
+        targets = tuple(dict.fromkeys(inspect))
+        # A phase can select its own inputs without replaying the full file
+        # inventory. Never hide unresolved paths, or tests failing elsewhere.
+        visible = set(targets) | self.pending if targets else self.files
         status = {
-            "files": {p: state(p) for p in sorted(self.files)},
+            "files": {p: state(p) for p in sorted(visible)},
             "tests": {}
             if self.pending
             else {k: "pass" if v else "fail" for k, v in self.checks.items()},
         }
+        if targets:
+            status["read_before_editing"] = targets
+            status["other_files_omitted"] = len(self.files) - len(visible)
         return (
             "Local client checkpoint. Earlier tool data is omitted. "
             "Re-read original files for details. Unlisted tests are unverified.\n"
             + json.dumps(status, sort_keys=True, separators=(",", ":"))
         )
 
-    def begin(self, next_request, *, count=None, budget=None, last_exchange=None):
+    def begin(self, next_request, *, count=None, budget=None, last_exchange=None, inspect=()):
         """Explicit new phase. The client supplies the *current* task and every
         ongoing user condition in its contract. No automatic message deletion.
         """
@@ -190,7 +232,7 @@ class Handoff:
             raise ValueError("Supply the next request")
         messages = [
             dict(role="user", content=self.contract),
-            dict(role="assistant", content=self.summary()),
+            dict(role="assistant", content=self.summary(inspect=inspect)),
             dict(role="user", content=next_request),
         ]
         if last_exchange is not None:

@@ -229,9 +229,14 @@ def normalized(route, body):
     msgs = []
     images = []
 
-    def result(identifier, content):
+    def result(identifier, content, failed=False):
         start = len(images)
         text = text_blocks(content, images)
+        check(type(failed) is bool, "Expected a boolean tool error flag")
+        if failed:
+            # The local Qwen template renders only tool content. Preserve
+            # the host's failure bit in that same (untrusted) role.
+            text = "[tool_result is_error=true]\n" + text
         msgs.append(dict(role="tool", content=text, _reply=identifier, _media=(start, len(images))))
 
     if system:
@@ -285,7 +290,7 @@ def normalized(route, body):
                     if pending:
                         msgs.append(dict(role=role, content=text_blocks(pending, images)))
                         pending = []
-                    result(b.get("tool_use_id"), b.get("content"))
+                    result(b.get("tool_use_id"), b.get("content"), b.get("is_error", False))
                 else:
                     pending.append(b)
             if pending or not content:

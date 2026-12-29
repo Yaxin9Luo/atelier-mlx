@@ -29,6 +29,23 @@ PNG = "data:image/png;base64,dGVzdA=="
 
 
 class RequestTests(unittest.TestCase):
+    def test_error_bit_stays_on_the_failed_parallel_result(self):
+        user = {"role": "user", "content": "Edit the files."}
+        calls = dict(role="assistant", content=[dict(ARGS, id=i) for i in ("a", "b")])
+        results = [
+            dict(type="tool_result", tool_use_id="b", content="no change", is_error=True),
+            dict(type="tool_result", tool_use_id="a", content="ok", is_error=False),
+        ]
+        body = dict(messages=[user, calls, dict(role="user", content=results)], tools=[TOOL])
+        for route in (MESSAGE, COUNT):
+            m = parse(route, body, TEXT, PLAN).messages
+            self.assertEqual(m[-2], dict(role="tool", content="ok"))
+            self.assertEqual(m[-1], dict(role="tool", content="[tool_result is_error=true]\nno change"))
+        for bad in ("false", 1, [], None):
+            results[0]["is_error"] = bad
+            with self.assertRaises(Invalid):
+                parse(MESSAGE, body, TEXT, PLAN)
+
     def test_parallel_results_keep_identity_across_all_transports(self):
         expected = None
         for seq in (("a", "b"), ("b", "a")):
