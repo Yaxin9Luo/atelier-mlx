@@ -219,6 +219,8 @@ flowchart TD
 
 写代码和等测试通常比发送请求的间隔长。可以让本地端口继续工作，同时把统一内存交还给其他程序。
 
+内存余量按 `vm_stat` 的空闲页加文件页近似。Mach 的 [`free_count`](https://github.com/apple-oss-distributions/xnu/blob/main/osfmk/kern/host.c#L757-L766) 包含预读页，而[预读入队](https://github.com/apple-oss-distributions/xnu/blob/main/osfmk/vm/vm_resident.c#L5545-L5546)时也会增加文件页计数。这里先从 `free_count` 减去 `speculative_count`，再加 `external_page_count`。这仍是估算，部分文件页不能立刻回收。实际使用时还要留出其他应用和临时张量的空间。
+
 ```sh
 ./atelier serve qwen27 --start-standby --cache-idle 120 --standby-after 300 \
     --context 16384 --max-output 2048 --cache-edits --no-record

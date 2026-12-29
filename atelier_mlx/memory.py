@@ -71,10 +71,14 @@ def read_vm() -> Reading | None:
     ) or length.value != c.sizeof(level):
         return None
     swapped = c.c_uint64.from_buffer(words, 30 * 4).value
-    free, files = words[0], words[34]
-    if min(free, files) < 0 or level.value not in (1, 2, 4):
+    # XNU host.c includes speculative pages in free_count. vm_page_speculate
+    # also adds them to the pageable external count. Match vm_stat's free
+    # column before adding file-backed pages, or a read-ahead during loading
+    # can credit the same physical memory twice.
+    free, speculative, files = words[0], words[23], words[34]
+    if min(free - speculative, speculative, files) < 0 or level.value not in (1, 2, 4):
         return None
-    return Reading(level.value, swapped * page // MIB, (free + files) * page // MIB)
+    return Reading(level.value, swapped * page // MIB, (free - speculative + files) * page // MIB)
 
 
 class Swaps:

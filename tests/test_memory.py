@@ -8,6 +8,26 @@ from .support import HYBRID
 
 
 class FenceTests(TestCase):
+    def test_mach_speculative_pages_are_in_both_free_and_external_totals(self):
+        # 16 KiB pages on Apple Silicon. Values are the same fields returned
+        # by HOST_VM_INFO64 in 32-bit word order, including 64-bit swapouts.
+        class Kernel:
+            def host_statistics64(self, host, flavor, words, n):
+                n._obj.value = 40
+                words[0] = 341671 + 152099
+                words[22] = 30986  # purgeable count is a different field
+                words[23] = 152099
+                words[30] = 1485723
+                words[34] = 989009
+                return 0
+
+            def sysctlbyname(self, key, level, length, value, size):
+                level._obj.value = 1
+                return 0
+
+        with patch("atelier_mlx.memory._native", return_value=(Kernel(), 1, 16384)):
+            self.assertEqual(read_vm(), Reading(1, 23214, (341671 + 989009) // 64))
+
     def test_monotone_sliding_counter(self):
         track = Swaps()
         self.assertEqual(track.add(22000, 0), 0)
