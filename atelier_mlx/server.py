@@ -22,6 +22,7 @@ from pathlib import Path
 
 from .config import home, private_dir, save
 from .engine import Engine
+from .memory import MemoryStop
 from .protocol import (
     COUNT,
     MAX_BODY,
@@ -64,10 +65,6 @@ class Job:
         except queue.Full:
             self.cancel.set()
             raise ConnectionAbortedError() from None
-
-
-class MemoryStop(RuntimeError):
-    pass
 
 
 class Gateway:
@@ -147,7 +144,7 @@ class Gateway:
         mon = self.monitor
         if job.cancel.is_set():
             return
-        if mon.system.get("pressure") != 1:
+        if mon.backoff:
             job.send("error", 429)
             return
         if job.route == COUNT:
@@ -174,7 +171,7 @@ class Gateway:
             if (
                 not reduced
                 and metrics.get("phase") in ("prefill", "decode")
-                and (mon.system.get("pressure") == 2 or mon.system.get("swap_tick_mib", 0) >= 256)
+                and (mon.backoff or mon.system.get("swap_tick_mib", 0) >= 256)
             ):
                 reduced = True
                 released = engine.trim_working_set()
@@ -239,7 +236,7 @@ class Gateway:
         mon = self.monitor
         current = mon.system
         pressure = current.get("pressure") != 1
-        swapping = current.get("swap_tick_mib", 0) >= 256
+        swapping = mon.backoff or current.get("swap_tick_mib", 0) >= 256
         expired = (
             self.cache_idle
             and self.last_inference is not None

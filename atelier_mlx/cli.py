@@ -25,6 +25,7 @@ from .config import (
     safe_name,
     save,
 )
+from .memory import read_vm, start_budget
 from .server import Gateway, serve, session_path
 from .telemetry import device_lock, load_run
 from .tune import calibrate, choose_plan
@@ -166,6 +167,7 @@ def parser():
 
 def doctor(as_json):
     hw = Hardware.detect()
+    memory = read_vm()
     info = dict(
         version=__version__,
         python=sys.version.split()[0],
@@ -174,11 +176,16 @@ def doctor(as_json):
         packages=packages(),
         models=[],
     )
+    if memory:
+        info["free_file_mib"] = memory.reclaimable
     for alias in registry():
         try:
             m = resolve(alias)
             plan, tuned = choose_plan(m, hw)
-            info["models"].append(dict(m.public(), plan=plan.public(), tuned=bool(tuned)))
+            item = dict(m.public(), plan=plan.public(), tuned=bool(tuned), minimum_mib=start_budget(m))
+            if memory:
+                item["headroom_ok"] = memory.pressure == 1 and memory.reclaimable >= start_budget(m)
+            info["models"].append(item)
         except (OSError, KeyError, ValueError, TypeError):
             info["models"].append(dict(alias=alias, error="check files, budget and config"))
     if as_json:
@@ -188,6 +195,8 @@ def doctor(as_json):
         f"Atelier MLX {__version__}   {hw.chip}   {info['machine']['memory_gib']:g} GiB   pressure {info['pressure']}"
     )
     print("  ".join(k + " " + (v or "—") for k, v in info["packages"].items()))
+    if memory:
+        print(f"Free + file-backed {memory.reclaimable} MiB · estimate before model load")
     for item in info["models"]:
         if item.get("error"):
             print(item["alias"], item["error"])
@@ -196,7 +205,10 @@ def doctor(as_json):
         print(
             f"  {item['alias']} · {item['family']} {item['bits']}-bit · {item['weights_gib']} GiB · "
             f"context {p['context']} · output {p['output']} · prefill {p['prefill']} · "
-            f"block {p['block']}/{p['long_block']} · " + ("tuned" if item["tuned"] else "default")
+            f"block {p['block']}/{p['long_block']} · "
+            + ("tuned" if item["tuned"] else "default")
+            + f" · load floor {item['minimum_mib']} MiB"
+            + (" · WAIT for more free memory" if item.get("headroom_ok") is False else "")
         )
     if not info["models"]:
         print("No weights linked. Try './atelier demo' or './atelier link NAME LOCAL_DIR'.")

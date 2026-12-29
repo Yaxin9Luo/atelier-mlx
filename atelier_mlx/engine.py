@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from .cache import common
 from .config import MIB
 from .context import ToolWindows
+from .memory import WorkerGuard
 from .protocol import ContextFull, Invalid, Visible, qwen_tokens
 from .resident import Branches
 
@@ -27,6 +28,7 @@ def noop(*args, **kwargs):
 
 class Engine:
     def __init__(self, spec, policy):
+        self.guard = WorkerGuard(spec)
         os.environ.update(
             HF_HUB_OFFLINE="1",
             TRANSFORMERS_OFFLINE="1",
@@ -171,11 +173,15 @@ class Engine:
     def run(self, turn, update=noop, emit=noop, *, keep_tokens=False):
         import mlx.core as mx
 
+        def progress(**metrics):
+            self.guard.check()
+            update(**metrics)
+
         mx.synchronize()
         mx.clear_cache()
         mx.reset_peak_memory()
         start = time.monotonic()
-        update(phase="prepare")
+        progress(phase="prepare")
         stats = {}
         before = self.windows.cuts.copy() if self.policy.compact_tools else None
         ids, anchors = self.prepare(turn, stats=stats)
@@ -194,7 +200,7 @@ class Engine:
         finish = None
         try:
             for token, part, reason in self.backend.generate(
-                ids, anchors, turn, self.policy, stats, update
+                ids, anchors, turn, self.policy, stats, progress
             ):
                 finish = reason
                 now = time.monotonic()
@@ -203,7 +209,7 @@ class Engine:
                     first = now
                     stats.update(ttft_s=round(first - start, 5))
                 visible.add(part)
-                update(
+                progress(
                     phase="decode",
                     output=len(tokens),
                     ttft_s=stats["ttft_s"],

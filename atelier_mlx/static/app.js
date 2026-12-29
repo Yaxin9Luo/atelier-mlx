@@ -197,6 +197,9 @@
         ["SSD 恢复位置", data.info.ssd_mib ? number(sum(completed, "disk_hits")) : "关闭"],
         ...(data.info.ssd_step ? [["增量写入间隔", number(data.info.ssd_step) + " token"]] : []),
         ["进程内清空 · 退让及过期回收", number(resets) + " · " + MiB(freed)],
+        ...(data.system.swap_recent_mib == null ? [] : [
+          ["近 8 秒整机换出 · 峰值", MiB(data.system.swap_recent_mib) + " · " + MiB(data.info.peak_swap_8s_mib || 0)],
+        ]),
       ]));
     const recent = rows.slice(-40).reverse();
     $("memoryRange").textContent = "最近 " + recent.length + " 次 · 点击查看明细";
@@ -505,6 +508,8 @@
     if (data.write_error) warnings.push("无法保存本地计数");
     if (data.system.timing_unstable)
       warnings.push("基准期间内存压力升高、发生换出或读数不全，保留用时，不报告加速比");
+    else if (data.info.memory_stop === "swap") warnings.push("8 秒内整机换出达到 512 MiB，触发保护卸载");
+    else if (data.system.swap_recent_mib >= 128) warnings.push("近期整机换出较多，暂缓接收新请求");
     else if (data.system.pressure >= 2) warnings.push("整机内存压力升高，暂缓接收新请求");
     else if (data.state === "pressure") warnings.push("内存压力读数不可用，暂缓接收新请求");
     if (data.total > data.rows.length + (data.current ? 1 : 0))

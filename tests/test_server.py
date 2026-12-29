@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 from atelier_mlx import cli
 from atelier_mlx.engine import Completion
+from atelier_mlx.memory import Reading
 from atelier_mlx.protocol import CHAT, COUNT, MESSAGE, RESPONSES, Invalid
 from atelier_mlx.server import Gateway, Job, serve, session_path
 from atelier_mlx.telemetry import load_run
@@ -285,6 +286,35 @@ class HTTPTests(HomeTest):
 
 
 class GuardTests(HomeTest):
+    @patch("atelier_mlx.telemetry.read_vm")
+    def test_spike_backoff_and_abort_during_decode(self, read):
+        app = Gateway(TEXT, PLAN, MAC, record=False)
+        app.monitor.state = "ready"
+        read.side_effect = [Reading(1, 2000 + x, 3000) for x in (0, 200, 512)]
+        app.monitor.pulse()
+        worker = Synthetic()
+        trims = []
+        worker.trim_working_set = lambda: trims.append(1) or 0
+
+        def generate(turn, update, emit):
+            app.monitor.pulse()
+            update(phase="decode")
+            self.assertEqual(app.submit(Job(request(), CHAT)), 429)
+            self.assertFalse(app.stopping.is_set())
+            app.monitor.pulse()
+            update(phase="decode")
+            self.fail("Should have stopped the live request")
+
+        worker.run = generate
+        job = Job(request(), CHAT)
+        with redirect_stderr(io.StringIO()):
+            app.execute(worker, job)
+        self.assertEqual(trims, [1])
+        self.assertTrue(app.stopping.is_set())
+        self.assertEqual(job.events.get_nowait(), ("error", 503))
+        self.assertEqual(app.submit(Job(request(), CHAT)), 503)
+        self.assertEqual(worker.resets, 1)
+
     def test_memory_warning_in_generation_only_sheds_idle_branches_once(self):
         app = Gateway(TEXT, PLAN, MAC, record=False)
         app.monitor.system = {"pressure": 1}

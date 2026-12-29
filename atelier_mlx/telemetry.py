@@ -15,6 +15,7 @@ import time
 from contextlib import contextmanager
 
 from .config import MIB, home, load_json, pressure, private_dir, safe_name, save
+from .memory import PAUSE, UNLOAD, Swaps, read_vm
 from .protocol import PATHS
 
 FIELDS = frozenset(
@@ -134,6 +135,7 @@ class Monitor:
         self.fault = False
         self.swap = None
         self.last_swap = None
+        self.traffic = Swaps()
         self.abort = False
         self.bad = 0
 
@@ -143,9 +145,14 @@ class Monitor:
             if self.state == "ready":
                 if self.abort:
                     return "stopping"
-                if self.system.get("pressure") != 1:
+                if self.backoff:
                     return "pressure"
             return self.state
+
+    @property
+    def backoff(self):
+        system = self.system
+        return system.get("pressure") != 1 or system.get("swap_recent_mib", 0) >= PAUSE
 
     def begin(self, job):
         with self.lock:
@@ -185,7 +192,7 @@ class Monitor:
             if self.current:
                 current = dict(self.current, seconds=round(time.monotonic() - self.start, 3))
             return dict(
-                info=self.info,
+                info=self.info.copy(),
                 state=self.availability,
                 waiting=self.waiting,
                 current=current,
@@ -216,6 +223,12 @@ class Monitor:
                     if self.last_swap is not None:
                         data["swap_tick_mib"] = max(0, data["swap_mib"] - self.last_swap)
                     self.last_swap = data["swap_mib"]
+            if tick and "swap_mib" in data:
+                data["swap_recent_mib"] = self.traffic.add(data["swap_mib"])
+            elif "swap_recent_mib" in self.system:
+                data["swap_recent_mib"] = self.system["swap_recent_mib"]
+            if "reclaimable_mib" in self.system:
+                data["reclaimable_mib"] = self.system["reclaimable_mib"]
             level = data.get("pressure", 0)
             with self.lock:
                 self.system = data
@@ -225,12 +238,48 @@ class Monitor:
                     self.bad += 1
                 if level >= 4 or (self.bad >= 3 and data.get("swap_mib", 0) > 3072):
                     self.abort = True
+                self._check_burst(data)
                 return data
 
+    def _check_burst(self, data):
+        recent = data.get("swap_recent_mib", 0)
+        if recent:
+            self.info["peak_swap_8s_mib"] = max(recent, self.info.get("peak_swap_8s_mib", 0))
+        if recent >= UNLOAD:
+            self.info["memory_stop"] = "swap"
+            self.abort = True
+
+    def pulse(self):
+        """Check the VM without waiting for the next full GPU sample."""
+        with self.sample_lock:
+            sample = read_vm()
+            if sample is None:
+                return
+            if self.swap is None:
+                self.swap = sample.swapped
+            swapped = max(0, sample.swapped - self.swap)
+            recent = self.traffic.add(swapped)
+            with self.lock:
+                self.system = dict(
+                    self.system,
+                    pressure=sample.pressure,
+                    swap_mib=swapped,
+                    swap_recent_mib=recent,
+                    reclaimable_mib=sample.reclaimable,
+                )
+                if sample.pressure >= 4:
+                    self.abort = True
+                self._check_burst(self.system)
+
     def watch(self, stop):
+        due = 0
         while not stop.is_set():
-            self.refresh(tick=True)
-            stop.wait(2 if self.current else 4)
+            if time.monotonic() >= due:
+                self.refresh(tick=True)
+                due = time.monotonic() + (2 if self.current else 4)
+            else:
+                self.pulse()
+            stop.wait(0.25 if self.current else 0.5)
 
 
 def load_run(name):
