@@ -37,6 +37,26 @@ python -m scripts.check_streamed qwen27 --receipt-batch 1
 python -m scripts.check_streamed qwen27 --free-log bilingual
 ```
 
+### Source fields across tool cuts
+
+An unmarked `replica_port = 47293` and a labeled project decision occur in the first file. Claude Code 2.1.358 reads 8 or 24 temporary files using its real Read tool. The local Qwen3.8-27B tokenizer measures every input, including requests for summaries. The client gets 32,768 positions with 4,096 reserved. A scripted responder copies only visible evidence into its summaries. This is an optimistic test of **input retention**. No inference or timing is involved.
+
+| 24 reads | Peak input | Requests over budget | Client summaries | Server cuts | Both facts in last input |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Full replay | 197,002 | 21 | 0 | 0 | Yes, beyond budget |
+| Earlier client summary | 27,233 | 0 | 9 | 0 | Yes |
+| Tool excerpts | 22,676 | 0 | 0 | 11 | Missing port |
+| Excerpts with `--keep-symbols` | 22,666 | 0 | 0 | 11 | Yes |
+| Client and excerpts | 18,849 | 0 | 9 | 4 | Yes |
+| Client and both options | 18,843 | 0 | 9 | 4 | Yes |
+
+The [8-file and 24-file controls](agent/symbol_cli.csv) both lost the port in the excerpts-only arm. Counting an oversized request means continuing in a fixture where a real service would reject it. Path spelling varies between temporary directories, so the small peak differences between adjacent controls carry no speed or compression claim. The changed suffix total in the 24-file run with symbol retention alone was 201,528 positions, above the uncut 197,002. Smaller peak context need not mean less prefill work. The server can preserve a named fragment in a tool result it receives, but cannot undo a lossy client summary.
+
+```sh
+python -m scripts.check_native_compact qwen27 --compare-tools --parts 8
+python -m scripts.check_native_compact qwen27 --compare-tools --parts 24
+```
+
 ### A short side question and a long client session
 
 With [4B and a 512 MiB idle budget](agent/turnback4.csv), a client grows a log, asks an unrelated question in the same session and returns to its previous question. A single saved cut lost the earlier rendering despite a RAM hit. Keeping matching cuts restored the original 2,527 positions. Both strategies passed all ten requests each, including a final retry. Two alternating laps give a latency example, with other work active on the Mac.

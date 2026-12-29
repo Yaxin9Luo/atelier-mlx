@@ -350,8 +350,11 @@ class Policy:
     grouped_kv: bool = False
     kv_group: int = 64
     aligned_prefill: bool = False
+    keep_symbols: bool = False
 
     def __post_init__(self):
+        if type(self.keep_symbols) is not bool or self.keep_symbols and not self.compact_tools:
+            raise ValueError("--keep-symbols requires --compact-tools")
         if type(self.aligned_prefill) is not bool:
             raise ValueError("Invalid prefill alignment")
         if type(self.grouped_kv) is not bool or (self.grouped_kv and self.kv_bits not in (4, 8)):
@@ -393,6 +396,8 @@ class Policy:
             data.pop("cache_edits")
         if not self.compact_tools:
             data.pop("compact_tools")
+        if not self.keep_symbols:
+            data.pop("keep_symbols")
         if not self.hot_mib:
             data.pop("hot_mib")
         if self.kv_bits == 16:

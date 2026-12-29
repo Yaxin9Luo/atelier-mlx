@@ -27,9 +27,11 @@ from atelier_mlx.telemetry import device_lock
 if __package__:
     from .measure_precision import edits, retention
     from .measure_receipts import CASES, render
+    from .symbol_cases import SETTINGS
 else:
     from measure_precision import edits, retention
     from measure_receipts import CASES, render
+    from symbol_cases import SETTINGS
 
 
 @dataclass(frozen=True)
@@ -100,7 +102,7 @@ def prepare(spec, hw, cases, formats, indent=False):
     return trials
 
 
-def receipts(spec, hw, batch):
+def receipts(spec, hw, batch, *, symbols=False):
     """Fixed candidates for two sets of four pairs, using native KV."""
     from mlx_lm.utils import load_tokenizer
 
@@ -108,9 +110,11 @@ def receipts(spec, hw, batch):
     small = replace(policy(spec, hw, 4096, 512, block=1), compact_tools=True)
     full = policy(spec, hw, 16384, 512, block=1)
     trials = []
-    for case in CASES[batch * 4 : batch * 4 + 4]:
+    cases = SETTINGS if symbols else CASES
+    arms = ("base", "symbols") if symbols else ("first", "selected")
+    for case in cases[batch * 4 : batch * 4 + 4]:
         target = tok.encode(case.exact, add_special_tokens=False) + [int(tok.eos_token_id)]
-        for arm in ("first", "selected"):
+        for arm in arms:
             turn, row = render(case, spec, small, full, tok, arm)
             ids = qwen_tokens(tok, turn.messages, turn.tools, turn.mode)
             if len(ids) != row["input"] or row["cuts"] < 2:
@@ -329,7 +333,16 @@ def score_free(trial, tokens, tok):
     )
 
 
-def run(model, cases, formats, indent=False, receipt_batch=None, free_log=None, shapes=False):
+def run(
+    model,
+    cases,
+    formats,
+    indent=False,
+    receipt_batch=None,
+    free_log=None,
+    shapes=False,
+    symbol_batch=None,
+):
     import mlx.core as mx
     from mlx_vlm.utils import load_model
 
@@ -348,6 +361,8 @@ def run(model, cases, formats, indent=False, receipt_batch=None, free_log=None, 
                 raise ValueError("Expected both log arms")
         elif receipt_batch is not None:
             trials = receipts(spec, hw, receipt_batch)
+        elif symbol_batch is not None:
+            trials = receipts(spec, hw, symbol_batch, symbols=True)
         else:
             trials = prepare(spec, hw, cases, formats, indent)
             if shapes:
@@ -432,6 +447,9 @@ if __name__ == "__main__":
         "--receipt-batch", type=int, choices=(0, 1), help="Check one native-KV log cohort"
     )
     source.add_argument(
+        "--symbol-batch", type=int, choices=(0, 1), help="Check one cohort of paired name probes"
+    )
+    source.add_argument(
         "--free-log",
         choices=[c.name for c in CASES],
         help="Greedy decode for one log pair, max 10 tokens. Reads the checkpoint once per step.",
@@ -448,8 +466,10 @@ if __name__ == "__main__":
         choices=("16g64", "8g64", "8g32", "4g64", "4g32"),
     )
     a = p.parse_args()
-    if (a.receipt_batch is not None or a.free_log) and (a.cases or a.formats or a.indent):
-        p.error("Use --receipt-batch or --free-log on its own")
+    if (a.receipt_batch is not None or a.symbol_batch is not None or a.free_log) and (
+        a.cases or a.formats or a.indent
+    ):
+        p.error("Use --receipt-batch, --symbol-batch or --free-log on its own")
     run(
         a.model,
         a.cases or ["retention-1", "edit-1"],
@@ -461,4 +481,5 @@ if __name__ == "__main__":
         a.receipt_batch,
         a.free_log,
         a.shapes,
+        a.symbol_batch,
     )

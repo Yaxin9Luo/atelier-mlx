@@ -29,6 +29,14 @@ class AgentResultsTests(TestCase):
         self.assertEqual(a["branch_encoding"]["qwen27/620/retry"], [9.701, 0.159])
         self.assertEqual(a["client_windows"]["claude"]["peaks"], [64340, 26078])
         self.assertEqual(a["client_windows"]["codex"]["peaks"], [20083, 10876])
+        for n, peak, cuts in [(8, 18032, 3), (24, 22666, 11)]:
+            group = a["symbol_cli"][n]
+            self.assertEqual(group["uncut"]["oversized"], n - 3)
+            self.assertEqual(group["symbols"]["server"], cuts)
+            self.assertEqual(group["symbols"]["peak"], peak)
+            self.assertEqual(group["tools"]["port"], 0)
+            self.assertEqual(group["symbols"]["port"], 1)
+            self.assertEqual(group["all"]["port"], 1)
         for run in a["client_windows"].values():
             self.assertEqual(run["oversized"], [5, 0])
             self.assertEqual(run["cuts"], 3)

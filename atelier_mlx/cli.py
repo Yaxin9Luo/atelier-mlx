@@ -145,6 +145,11 @@ def parser():
         help="allow lossy excerpts of older, completed text tool results near the context limit",
     )
     launch.add_argument(
+        "--keep-symbols",
+        action="store_true",
+        help="with --compact-tools, try to keep two short fragments matching names in the opening user turn",
+    )
+    launch.add_argument(
         "--cache-edits",
         action="store_true",
         help="hybrid only: spend extra prefill and memory to reuse repeated edits near the end",
@@ -671,8 +676,8 @@ def execute(a):
                 if not spec.vision:
                     raise ValueError("--cache-edits requires a hybrid model. Text KV can already rewind")
                 plan = replace(plan, cache_edits=True)
-            if a.compact_tools:
-                plan = replace(plan, compact_tools=True)
+            if a.compact_tools or a.keep_symbols:
+                plan = replace(plan, compact_tools=a.compact_tools, keep_symbols=a.keep_symbols)
                 print(
                     "Opt-in tool compaction: older tool outputs may be excerpted. Keep the full history in your client.",
                     flush=True,

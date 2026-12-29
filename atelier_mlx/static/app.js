@@ -343,6 +343,7 @@
       ...(data.info.wake_refusals ? [["内存不足暂缓唤醒", number(data.info.wake_refusals) + " 次"]] : []),
       ["断开后保留已计算的文本输入", p.resume_input ? "已启用" : "关闭"],
       ["旧工具结果摘录", p.compact_tools ? "启用 · 有损" : "关闭"],
+      ...(p.keep_symbols ? [["优先保留首轮点名的代码片段", "每条摘录至多两处"]] : []),
       ["默认思考档位", data.info.mode],
     ];
     const startup = data.info.startup;
@@ -451,6 +452,7 @@
       if (r.park_anchor) stats.push(["切换时可保留边界", number(r.park_anchor) + " token"]);
       if (r.visual_mib) stats.push(["图像特征及网格", fmt(r.visual_mib, " MiB", 2)]);
       if (r.excerpts) stats.push(["摘录条数 · 本次新省", number(r.excerpts) + " · " + number(r.saved_tokens || 0) + " token"]);
+      if (r.symbol_lines) stats.push(["摘录匹配代码标识符", number(r.symbol_lines) + " 处"]);
       if (r.indexed_excerpts) stats.push(["沿用摘录位置", number(r.indexed_excerpts) + " 条 · 跳过重新筛选"]);
       if (r.disk_cut_saved || r.disk_cut_restored) stats.push(["SSD 摘录边界", [r.disk_cut_restored && "已核验并恢复", r.disk_cut_saved && "已保存"].filter(Boolean).join(" · ")]);
       if (r.cut_suffix != null) stats.push(["新摘录前后 · 相同开头 / 变化后缀", number(r.cut_prefix) + " / " + number(r.cut_suffix) + " token"]);

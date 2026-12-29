@@ -33,7 +33,7 @@ def run():
             reserve_mib=1024,
             room_refusals=1,
         )
-        fixture["info"]["policy"].update(compact_tools=True, hot_mib=768, kv_bits=8)
+        fixture["info"]["policy"].update(compact_tools=True, keep_symbols=True, hot_mib=768, kv_bits=8)
         fixture["info"]["budget"] = layouts_for(65536, 153944064, 32768, 4096, 768)
         fixture["rows"][-2].update(output_limit=1, tool_rejected=1)
         for i, row in enumerate(fixture["rows"]):
@@ -49,6 +49,7 @@ def run():
             compacted=1,
             excerpts=2,
             indexed_excerpts=1,
+            symbol_lines=1,
             aligned_replay=49,
             wait_s=0.87,
             disk_cut_saved=1,
@@ -175,6 +176,7 @@ def run():
             assert "分块对齐重算" in page.locator("#detail").inner_text()
             assert "107.9 MiB" in page.locator("#detail").inner_text()
             assert "沿用摘录位置" in page.locator("#detail").inner_text()
+            assert "摘录匹配代码标识符" in page.locator("#detail").inner_text()
             assert "入队到首 token" in page.locator("#detail").inner_text()
             assert "SSD 摘录边界" in page.locator("#detail").inner_text()
             assert "已核验并恢复" in page.locator("#detail").inner_text()

@@ -73,6 +73,12 @@ Try a local budget probe before sending large inputs. In a second terminal, run
 
 The second command accepts a Messages request on stdin. Count the same history, tools, images and scope you will actually use. `atelier.fits` describes the window, not free RAM. A fitting standby request also reports `atelier.wake.estimated_room` and `minimum_mib`. The server checks again before loading. A successful count can report an oversized prompt. No generation or reservation follows a count.
 
+### What survives repeated compaction?
+
+Keep the authoritative transcript in the client. Start with the client's own handoff and keep a record of decisions, affected files and checks to rerun. Use `--compact-tools` only if you can tolerate incomplete older results. The service can excerpt long, completed text results. It leaves the newest tool exchange and all user instructions intact. If you know which settings matter at the start, `--compact-tools --keep-symbols` also looks for up to two matching source fragments per excerpt. The extra text consumes context.
+
+For example, the opening request can name `replica_port`. A later assignment to this name in a tool log may survive a cut. Matching uses text and can pick up unrelated variables or comments. Confirm the value from the actual file. The [paired controls](../benchmarks/memory.md#source-fields-across-tool-cuts) show where this helped and where only the client can preserve evidence.
+
 ## Measure
 
 With the server stopped, `./atelier bench qwen4 --repeat 3 --open` compares two kinds of prefix reuse with empty caches. It excludes model loading and a warm-up. Identical generated token IDs are required for timing ratios. `./atelier tune qwen4` separately calibrates prefill chunks on short synthetic prompts. With a draft head, `tune` compares verification widths instead. Use `--no-profile` on the next launch to ignore the result.

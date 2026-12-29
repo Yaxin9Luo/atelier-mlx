@@ -501,6 +501,52 @@ def client_windows(root):
     return report
 
 
+def symbol_cli(root):
+    """Compare literal retention, not generated answers or accelerator work."""
+    rows = table("symbol_cli", "verified_reads early excerpts focus", root)
+    require(len(rows) == 12, "Missing tool-reading control")
+    report = {}
+    for count in (8, 24):
+        group = {}
+        for key, (early, excerpts, focus) in {
+            "uncut": (0, 0, 0),
+            "client": (1, 0, 0),
+            "tools": (0, 1, 0),
+            "both": (1, 1, 0),
+            "symbols": (0, 1, 1),
+            "all": (1, 1, 1),
+        }.items():
+            row = rows[count, early, excerpts, focus]
+            ns = [int(t) for t in row["positions"].split()]
+            require(len(ns) == count + 1 + row["cuts"] and min(ns) > 0, "Incomplete CLI sequence")
+            require(
+                0 < row["cuts"] <= row["resumes"] <= count
+                if early
+                else row["cuts"] == row["resumes"] == 0,
+                "Inconsistent summary count",
+            )
+            require(
+                0 < row["advances"] <= count and 0 < row["peak_excerpts"] < count
+                if excerpts
+                else row["advances"] == row["peak_excerpts"] == 0,
+                "Unexpected excerpt count",
+            )
+            require(max(ns) <= row["suffix"] <= sum(ns), "Impossible changed prefix accounting")
+            missed = sum(n + 4096 > 32768 for n in ns)
+            require(bool(missed) == (key == "uncut"), "Check input budget")
+            require(row["decision"] == 1 and row["detail"] in (0, 1), "Missing retained evidence")
+            group[key] = dict(
+                peak=max(ns),
+                oversized=missed,
+                client=row["cuts"],
+                server=row["advances"],
+                suffix=row["suffix"],
+                port=row["detail"],
+            )
+        report[count] = group
+    return report
+
+
 def analyze(root=EVIDENCE):
     return dict(
         branches=branches(root),
@@ -519,6 +565,7 @@ def analyze(root=EVIDENCE):
         wake=wake(root),
         branch_encoding=branch_encoding(root),
         client_windows=client_windows(root),
+        symbol_cli=symbol_cli(root),
     )
 
 

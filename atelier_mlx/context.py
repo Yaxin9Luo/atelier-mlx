@@ -15,6 +15,7 @@ from .cache import common
 from .capacity import compact_at
 from .config import attention_stride
 from .protocol import compact
+from .symbols import evidence, requested_names
 
 
 def preview_budget(turn, n, policy, spec, *, stats=None):
@@ -59,6 +60,7 @@ def preview_budget(turn, n, policy, spec, *, stats=None):
             unchanged_prefix=stats.get("cut_prefix", n),
             changed_suffix=stats.get("cut_suffix", 0),
             deferred=bool(stats.get("cut_deferred")),
+            symbol_lines=stats.get("symbol_lines", 0),
         )
     return report
 
@@ -96,13 +98,23 @@ class Excerpt:
     size: int
     digest: str
     spans: tuple
+    symbol_lines: int = 0
 
     @classmethod
-    def locate(cls, text, select):
+    def locate(cls, text, select, names=None):
         data = text.encode()
-        return cls(
-            len(data), hashlib.sha256(data).hexdigest()[:16], tuple(select(text, 144, len(text) - 128))
-        )
+        end = len(text) - 128
+        spans = list(select(text, 144, end))
+        extra = evidence(text, 144, end, names, spans) if names else []
+        if extra:
+            merged = []
+            for start, stop in sorted(spans + extra):
+                if merged and start <= merged[-1][1]:
+                    merged[-1] = (merged[-1][0], max(merged[-1][1], stop))
+                else:
+                    merged.append((start, stop))
+            spans = merged
+        return cls(len(data), hashlib.sha256(data).hexdigest()[:16], tuple(spans), len(extra))
 
     def render(self, text, position):
         marker = (
@@ -116,11 +128,11 @@ class Excerpt:
         return short if len(short.encode()) < self.size else text
 
 
-def receipt(text, position, *, select=observations):
+def receipt(text, position, *, select=observations, names=None):
     """Remain in the tool role. The digest identifies the original, not its meaning."""
     if len(text) <= 512:
         return text
-    return Excerpt.locate(text, select).render(text, position)
+    return Excerpt.locate(text, select, names).render(text, position)
 
 
 def exchanges(messages):
@@ -184,6 +196,7 @@ class ToolWindows:
         groups = exchanges(turn.messages)
         if turn.images or not groups:
             return encode(turn.messages), {}, None
+        names = requested_names(turn.messages) if policy.keep_symbols else None
         # The most recent complete group is protected, even if the next call is partial.
         end = groups[-2].stop if len(groups) > 1 else 0
         ends = {size for scope, size, _ in self.cuts if scope == turn.scope and size <= end}
@@ -214,7 +227,7 @@ class ToolWindows:
                     index = ranges.get(i)
                     reused = index is not None
                     if index is None:
-                        index = Excerpt.locate(raw, self.select)
+                        index = Excerpt.locate(raw, self.select, names)
                         if len(ranges) < 256:
                             ranges[i] = index
                     short = index.render(raw, i)
@@ -222,6 +235,8 @@ class ToolWindows:
                         if reused:
                             stats["indexed_excerpts"] = stats.get("indexed_excerpts", 0) + 1
                         stats["excerpts"] += 1
+                        if index.symbol_lines:
+                            stats["symbol_lines"] = stats.get("symbol_lines", 0) + index.symbol_lines
                         stats["elided_bytes"] += index.size - len(short.encode())
                         msgs[i] = dict(msgs[i], content=short)
 
@@ -241,7 +256,7 @@ class ToolWindows:
                         continue
                     for i in group:
                         raw = msgs[i]["content"]
-                        short = receipt(raw, i, select=self.select)
+                        short = receipt(raw, i, select=self.select, names=names)
                         if short == raw:
                             continue
                         probe = msgs[:i] + [dict(msgs[i], content=short)]

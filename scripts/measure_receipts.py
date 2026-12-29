@@ -24,8 +24,10 @@ from atelier_mlx.telemetry import device_lock, timing_window
 
 if __package__:
     from .check_context import INSPECT, trace
+    from .symbol_cases import SETTINGS, Setting
 else:
     from check_context import INSPECT, trace
+    from symbol_cases import SETTINGS, Setting
 
 
 OLD = re.compile(
@@ -137,6 +139,8 @@ def render(case, spec, small, full, tok, arm):
     windows = ToolWindows(select=original if arm == "first" else observations)
     raw = arm == "full"
     plan = full if raw else small
+    if arm == "symbols":
+        plan = replace(plan, keep_symbols=True)
     cuts = 0
     for i in [8] if raw else range(1, 9):
         t = parse(MESSAGE, body(case, i), spec, plan, scope=case.name)
@@ -165,9 +169,15 @@ def render(case, spec, small, full, tok, arm):
         input=len(ids),
         cuts=cuts,
         excerpts=stats.get("excerpts", 0),
-        decision=case.decision in tool,
-        result=case.result in tool,
     )
+    if isinstance(case, Setting):
+        row.update(
+            value_visible=case.binding in tool,
+            stale_visible=case.stale in tool,
+            symbol_lines=stats.get("symbol_lines", 0),
+        )
+    else:
+        row.update(decision=case.decision in tool, result=case.result in tool)
     return replace(t, messages=final), row
 
 
@@ -314,7 +324,7 @@ def measure_branch(spec, hw, small):
     print(json.dumps(dict(system=system)))
 
 
-def run(alias, render_only, indexes=False, branch=False):
+def run(alias, render_only, indexes=False, branch=False, symbols=False):
     h, spec = Hardware.detect(), resolve(alias)
     small = replace(policy(spec, h, 4096, 512, block=1), compact_tools=True)
     if indexes:
@@ -322,12 +332,14 @@ def run(alias, render_only, indexes=False, branch=False):
     if branch:
         return measure_branch(spec, h, small)
     full = policy(spec, h, 16384, 512, block=1)
+    cases = SETTINGS if symbols else CASES
+    arms = ("full", "base", "symbols") if symbols else ("full", "first", "selected")
     if render_only:
         from mlx_lm.utils import load_tokenizer
 
         tok = load_tokenizer(spec.path)
-        for case in CASES:
-            for arm in ("full", "first", "selected"):
+        for case in cases:
+            for arm in arms:
                 _, row = render(case, spec, small, full, tok, arm)
                 print(json.dumps(row), flush=True)
         return
@@ -335,8 +347,8 @@ def run(alias, render_only, indexes=False, branch=False):
     guard = guard_for_comparison()
     guard()
     with device_lock(), loaded_engine(spec, full, Engine) as engine, timing_window() as system:
-        for i, case in enumerate(CASES):
-            for arm in ("full", "first", "selected") if i % 2 == 0 else ("selected", "first", "full"):
+        for i, case in enumerate(cases):
+            for arm in arms if i % 2 == 0 else reversed(arms):
                 guard()
                 engine.reset()
                 turn, row = render(case, spec, small, full, engine.backend.tok, arm)
@@ -361,5 +373,8 @@ if __name__ == "__main__":
     modes.add_argument("--render-only", action="store_true")
     modes.add_argument("--indexes", action="store_true", help="CPU microbenchmark, no model loads")
     modes.add_argument("--branch", action="store_true", help="Control for same-session task switching")
+    p.add_argument("--symbols", action="store_true", help="Probe requested fields in source excerpts")
     args = p.parse_args()
-    run(args.model, args.render_only, args.indexes, args.branch)
+    if args.symbols and (args.branch or args.indexes):
+        p.error("--symbols supports --render-only or a model run")
+    run(args.model, args.render_only, args.indexes, args.branch, args.symbols)
