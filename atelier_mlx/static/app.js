@@ -311,6 +311,8 @@
       if (q.identical_rounds) notes.push("工具调用和回执连续 " + number(q.identical_rounds) + " 轮相同");
       else if (q.repeated_batches) notes.push("相同工具参数连续出现 " + number(q.repeated_batches) + " 轮");
       if (q.pressure_trim) notes.push("内存退让");
+      if (q.reserve_trim) notes.push("预留空间不足，回收缓存");
+      if (q.reserve_lost) notes.push("预留空间不足，生成中断");
       if (q.retained_input) notes.push("中断后保留输入 " + number(q.retained_input));
       if (q.fork_prefix) notes.push("保留主任务");
       if (q.compacted) notes.push("摘录 −" + number(q.saved_tokens));
@@ -351,6 +353,7 @@
       ...(data.info.reserve_mib ? [
         ["为其他程序预留", MiB(data.info.reserve_mib)],
         ["已加载时暂缓生成", number(data.info.room_refusals || 0) + " 次"],
+        ["生成中让出预留内存", number(data.info.reserve_interruptions || 0) + " 次"],
       ] : []),
       ...(data.info.wake_refusals ? [["内存不足暂缓唤醒", number(data.info.wake_refusals) + " 次"]] : []),
       ...(data.info.deferred_loads ? [["加载中退回待机", number(data.info.deferred_loads) + " 次"]] : []),
@@ -472,6 +475,10 @@
       if (r.disk_rows) stats.push(["SSD 末段 KV 行 · 继承位置", number(r.disk_rows) + " · " + number(r.disk_base)]);
       if (r.fork_prefix) stats.push(["分支共享位置", number(r.fork_prefix) + " token"]);
       if (r.pressure_trim) stats.push(["请求中内存退让", r.pressure_step ? "后续分块上限 " + number(r.pressure_step) : "已释放可回收缓存"]);
+      if (r.prefill_checks) stats.push(["预填充层间检查", number(r.prefill_checks) + " 次"]);
+      if (r.prefill_interval_s) stats.push(["预填充最长连续计算", fmt(r.prefill_interval_s, " s", 3)]);
+      if (r.reserve_trim) stats.push(["预留不足时回收缓存", MiB(r.reserve_freed_mib || 0)]);
+      if (r.reserve_lost) stats.push(["生成中断", "预留内存不足，已放弃本次缓存"]);
       if (r.parked_prefix) stats.push(["缩存位置 · 释放", number(r.parked_prefix) + " · " + fmt(r.park_saved_mib, " MiB", 1)]);
       if (r.idle_trim_mib) stats.push(["分支间腾出空间", fmt(r.idle_trim_mib, " MiB", 1)]);
       if (r.tokenizer_reused) stats.push(["CPU 跳过分词", number(r.tokenizer_reused) + " token"]);

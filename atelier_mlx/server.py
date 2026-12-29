@@ -25,7 +25,7 @@ from .capacity import estimate, request_budget, wake_budget
 from .config import MIB, home, private_dir, save
 from .context import preview_budget
 from .engine import Counter, Engine, WakeInput
-from .memory import PAUSE, InsufficientRoom, MemoryStop, read_vm
+from .memory import PAUSE, InsufficientRoom, MemoryStop, ReserveLost, read_vm
 from .protocol import (
     COUNT,
     MAX_BODY,
@@ -44,6 +44,7 @@ from .wire import Wire, error_body
 
 ASSETS = Path(__file__).with_name("static")
 ADMIT = {"ready", "unloading", "standby", "reloading"}
+PARK_AFTER_REQUEST = object()
 FILE_TYPES = {
     "/": ("index.html", "text/html"),
     "/app.css": ("app.css", "text/css"),
@@ -375,6 +376,23 @@ class Gateway:
             mon.finalize(429, memory_refused=1, request_floor_mib=exc.floor)
             with contextlib.suppress(ConnectionAbortedError):
                 job.send("error", 429)
+        except ReserveLost:
+            # The model already had to discard the interrupted turn. Unlike
+            # a pre-admission refusal, do not keep the weights resident.
+            park = bool(self.start_standby or self.standby_after) and not mon.abort
+            code = 429 if park else 503
+            with mon.lock:
+                mon.info["reserve_interruptions"] = mon.info.get("reserve_interruptions", 0) + 1
+                if park:
+                    mon.state = "unloading"
+                    mon.info["last_park"] = "reserve"
+                else:
+                    self.stopping.set()
+            mon.finalize(code, reserve_lost=1)
+            with contextlib.suppress(ConnectionAbortedError):
+                job.send("error", code)
+            if park:
+                return PARK_AFTER_REQUEST
         except ConnectionAbortedError:
             # Only a validated input prefix can outlive this aborted stream.
             # Standalone fixture backends may only have reset().
@@ -756,7 +774,9 @@ class Gateway:
                     continue
                 try:
                     self._short_since = None
-                    self.execute(engine, job)
+                    if self.execute(engine, job) is PARK_AFTER_REQUEST:
+                        park = True
+                        return True
                 except ConnectionAbortedError:
                     pass
                 finally:

@@ -33,6 +33,8 @@
 
 ## CPU 计数与按需加载
 
+`python -m scripts.check_active_reserve qwen4 --retry` 通过临时本地 HTTP 服务验证生成中断。真实预填充开始之后，测试只把工作线程看到的余量下调至预留值以下，不分配额外内存。检查请求被中断、权重释放、CPU 仍能计数、新请求从空缓存正常完成。单次加载的混合模型检查用 `python -m scripts.check_active_reserve qwen27 --reserve-mib 5632`。`--retry` 会额外加载一次权重。`scripts.check_hybrid` 使用微型随机模型检查层间取消和普通路径的缓存逐字节一致性。
+
 ```sh
 .venv/bin/python -m scripts.check_standby qwen4 --preflight-only
 .venv/bin/python -m scripts.check_standby qwen27 --preflight-only

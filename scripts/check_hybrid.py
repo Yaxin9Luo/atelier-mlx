@@ -145,6 +145,7 @@ def exercise(path):
         hot=0,
         temp=0,
         top_p=1.0,
+        guarded=False,
         update=None,
     ):
         turn = SimpleNamespace(
@@ -172,7 +173,9 @@ def exercise(path):
             row["trim_anchor"] = trim
         tokens = [
             v[0]
-            for v in backend.generate(full, anchors, turn, policy, row, update or (lambda **k: None))
+            for v in backend.generate(
+                full, anchors, turn, policy, row, update or (lambda **k: None), guarded=guarded
+            )
         ]
         assert len(tokens) == turn.cap
         return tokens, row
@@ -704,6 +707,53 @@ def exercise(path):
     lm = backend.model.language_model
     original_layers = list(lm.layers)
     try:
+        # Three layer groups expose two interrupt points in a single
+        # prefill chunk. The zero-copy state views must agree on every byte.
+        backend.reset()
+        backend.disk = None
+        lm.model.layers = original_layers * 6
+        for bits in (16, 8, 4):
+            before = None
+            for guarded in (False, True):
+                backend.reset()
+                produced, row = window(seq[:384], 3, bits=bits, step=128, guarded=guarded)
+                assert row.get("prefill_checks", 0) == (4 if guarded else 0)
+                cache = backend.bank.state
+                tensors = pack(cache, state_position(cache))
+                if before is not None:
+                    output, original = before
+                    assert produced == output and original.keys() == tensors.keys()
+                    assert all(
+                        mx.array_equal(original[k].view(mx.uint8), tensors[k].view(mx.uint8)).item()
+                        for k in original
+                    )
+                before = produced, tensors
+            for abort_at in (1, 2, 3):
+                backend.reset()
+
+                def cancel_group(at=abort_at, **metrics):
+                    if metrics.get("prefill_checks") == at:
+                        raise ConnectionAbortedError()
+
+                try:
+                    window(seq[:384], 3, bits=bits, step=128, guarded=True, update=cancel_group)
+                except ConnectionAbortedError:
+                    assert not backend.bank.state and not backend.bank.marks
+                    assert backend.interrupt(seq[:384]) == 0
+                else:
+                    raise AssertionError("Missed layer-group interruption")
+            resumed, row = window(seq[:384], 3, bits=bits, step=128, guarded=True)
+            assert resumed == produced and not row["reused"]
+            backend.reset()
+            standard, _ = window(seq[:640], 3, bits=bits, step=512)
+            backend.reset()
+            chunks, row = window(seq[:640], 3, bits=bits, step=512, guarded=True)
+            assert chunks == standard and row["prefill_checks"] == 5
+            assert row["prefill_interval_s"] >= 0
+        print(
+            "prefill reserve checks matched tokens and cache bytes at 16/8/4 bits, 9 mid-chunk aborts discarded"
+        )
+        backend.reset()
         lm.model.layers = original_layers * 2
         trials = []
         for bits, group in ((16, 64), (8, 64), (4, 64), (4, 32)):

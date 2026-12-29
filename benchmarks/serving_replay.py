@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections import defaultdict
+from statistics import median
 
 from .agent_replay import EVIDENCE, groups, require, sum_field, table, work
 
@@ -166,6 +167,54 @@ def lookup_hybrid(root):
             peaks.append(max(r["peak_mib"] for r in rows))
         result[series] = dict(widths=list(widths), tps=rates, peak=peaks)
     return result
+
+
+def prefill_groups(root):
+    data = table("prefill_groups", "length first lap group", root)
+    lengths = {k[0] for k in data}
+    require(
+        {128, 768} <= lengths <= {128, 256, 512, 768} and len(data) == 24 * len(lengths),
+        "Missing prefill checks",
+    )
+    results = {}
+    for length in sorted(lengths):
+        total = {}
+        for width in (0, 8, 4):
+            runs = [data[length, i, lap, width] for i in (0, 16, 32, 48) for lap in (1, 2)]
+            for row in runs:
+                require(
+                    row["checked"] == 33 and row["points"] == 16 // (width or 16),
+                    "Wrong checkpoint coverage",
+                )
+                require(
+                    0 < row["longest_ms"] <= row["total_ms"] <= row["longest_ms"] * row["points"] + 0.01,
+                    "Inconsistent prefill time",
+                )
+            total[width] = sum_field(runs, "total_ms")
+            results[f"{length}/{width}"] = dict(
+                checked=sum_field(runs, "checked"),
+                median_max=round(median(r["longest_ms"] for r in runs), 2),
+                largest=max(r["longest_ms"] for r in runs),
+                relative=round(total[width] / total[0], 4),
+            )
+    return results
+
+
+def interruptions(root):
+    rows = table("interrupted27", "fixture", root)
+    require(set(rows) == {("isolated",), ("package",)}, "Wrong interrupted controls")
+    for (label,), r in rows.items():
+        require(
+            r["dependencies"] == int(label == "package") and r["status_errors"] == 1,
+            "Not an interruption",
+        )
+        require(
+            r["completed_forwards"] > 0 and r["reads"] >= 2 and r["edits"] == 0, "Incomplete diagnostic"
+        )
+        require(r["fault_returned"] == r["assertion_returned"] == 1, "Missing line evidence")
+        require(r["pressure_at_stop"] in (1, 2) and 0 < r["stop_free_mib"] < 4608, "Invalid stop")
+        require(r["wall_s"] > 0 and r["system_swap_delta_mib"] >= 0, "Invalid environment")
+    return {k[0]: r["completed_forwards"] for k, r in rows.items()}
 
 
 def verifier_layers(root):
@@ -550,6 +599,8 @@ def repairs(model, root, trials):
 
 def analyze(root=EVIDENCE):
     return dict(
+        prefill_groups=prefill_groups(root),
+        interrupted=interruptions(root),
         standby_counts=standby_counts(root),
         windows=cost_windows(root),
         physical4=physical("4", root),

@@ -11,7 +11,7 @@ from .capacity import request_budget
 from .config import MIB, load_json
 from .context import ToolWindows
 from .encoding import TextSpans, supports
-from .memory import InsufficientRoom, WorkerGuard, read_vm
+from .memory import InsufficientRoom, ReserveLost, WorkerGuard, read_vm
 from .protocol import ContextFull, Invalid, Visible, qwen_tokens
 from .resident import Branches
 from .snapshots import Snapshots
@@ -428,13 +428,34 @@ class Engine:
             raise Invalid("Invalid template, media or input + output context budget") from e
         return ids, anchors
 
+    def _running_guard(self, sample):
+        """Give back optional state before ending an admitted turn."""
+        if not self.reserve_mib or sample is None or sample.reclaimable >= self.reserve_mib:
+            return None
+        freed = self.trim_working_set()
+        fresh = read_vm()
+        if not fresh or fresh.pressure != 1 or fresh.reclaimable < self.reserve_mib:
+            raise ReserveLost("Available memory fell below the active reserve")
+        return freed
+
     def run(self, turn, update=noop, emit=noop, *, keep_tokens=False, wake=None):
         import mlx.core as mx
 
         self.retained_input = 0
 
         def progress(**metrics):
-            self.guard.check()
+            sample = self.guard.check()
+            if metrics.get("phase") in ("prefill", "decode"):
+                if self.reserve_mib and metrics.get("prefill_checks") and sample is None:
+                    # A short layer group can fall between the worker's
+                    # rate-limited swap polls. Still check the opted-in margin.
+                    sample = read_vm()
+                released = self._running_guard(sample)
+                if released is not None:
+                    stats["reserve_trim"] = metrics["reserve_trim"] = 1
+                    stats["reserve_freed_mib"] = metrics["reserve_freed_mib"] = round(
+                        stats.get("reserve_freed_mib", 0) + released / MIB, 2
+                    )
             update(**metrics)
 
         mx.synchronize()
@@ -462,7 +483,8 @@ class Engine:
         tokens = []
         first = None
         finish = None
-        stream = self.backend.generate(ids, anchors, turn, self.policy, stats, progress)
+        extra = {"guarded": True} if self.reserve_mib and self.spec.vision else {}
+        stream = self.backend.generate(ids, anchors, turn, self.policy, stats, progress, **extra)
         if self.policy.grouped_kv:
             from .backends.packed import stream as packed_stream
 
@@ -516,9 +538,11 @@ class Engine:
                 # Never keep a partly rebuilt branch after a failed recovery.
                 self.discard_active()
             raise
-        except BaseException:
+        except BaseException as exc:
             try:
                 stream.close()
             finally:
                 self.reset()
+                if isinstance(exc, ReserveLost) and before is not None:
+                    self.windows.cuts = before
             raise

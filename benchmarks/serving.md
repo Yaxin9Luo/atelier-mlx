@@ -74,6 +74,8 @@ A separate [diagnostic series](agent/repair_evidence.csv) used just the extra-pa
 
 The first 27B attempt returned 118,309 cached positions out of 125,526 across 17 completed forwards. It issued 21 reads and zero edits in 151.56 seconds. There were unsuccessful reads, including a missing file. An extra test-only memory guard interrupted the next request when estimated room dropped to 3,501 MiB, below its 3,584 MiB floor. It was also close to the 18-forward test limit. This was an **interrupted trial**. There was no exact-repeat instrumentation then.
 
+Two [later 27B attempts](agent/interrupted27.csv) requested full reads. In the isolated fixture both needed lines were returned before forward 2. After the two initial reads the model requested three dependencies. By forward 9 the history contained nine tool errors and there had been no edit. The paths changed so an identical-round stop would miss the sequence. Adding package sources delivered both lines again, but that run stopped during the second prefill. This comparison is **inconclusive**. In the latter window macOS recorded 1,463 MiB of additional system-wide swap-out between the first load sample and the stop. We cannot attribute all of it to this worker. Both interruptions preceded the in-chunk guard below.
+
 On 4B, two initial controls recorded file reads only. In five later observations we also checked whether the failing assertion and faulty assignment appeared in the correct file's successful tool response before the first attempted edit, or by the end for a run with no edit.
 
 | 4B request | Trials | Fault returned | Assertion returned | Both | Exact repair |
@@ -85,6 +87,22 @@ On 4B, two initial controls recorded file reads only. In five later observations
 Each pair includes one isolated fixture and one with additional package sources. No repeat limit fired. The controls changed the user request or the available files. A complete read did deliver both lines, but it did not produce a reference match. These counts cannot establish why the larger model stalled or whether localization helps other repositories.
 
 To exercise the line check run `.venv/bin/python -m scripts.check_native_repair qwen4 --cases budget --standby --max-identical-rounds 3 --trace-counts`. Add `--dependencies` for the package fixture. Try `--test-line` or `--full-read` independently. The report retains only counters and closed categories. Never execute the proposed edits to reproduce this check.
+
+### Making a long prefill interruptible
+
+With a positive `--reserve-mib`, the hybrid worker evaluates the cache graph in groups of four layers for chunks of 512 positions or more and eight layers for shorter chunks. It samples memory between groups. Only a completed token chunk becomes a reusable cursor. The same token boundaries and projections are used. Changes in other applications can still outpace sampling.
+
+In the [27B layer comparison](agent/prefill_groups.csv) each section of 16 layers received identical activations in both forward and reverse arm order. Hidden outputs were passed between sections. The 72 measured calls checked 2,376 hidden and cache tensors against the reference without a mismatch. Columns show the **median longest uninterrupted interval** within a section and the change in aggregate cache-evaluation time for the selected grouping. They exclude model load, output materialization for the next section and final generation.
+
+| Positions per chunk | One evaluation | Groups of eight | Groups of four | Selected grouping cost |
+|---:|---:|---:|---:|---:|
+| 128 | 165.51 ms | 88.19 ms | 44.72 ms | +1.3% |
+| 512 | 1,278.10 ms | 699.75 ms | 353.90 ms | −0.5% |
+| 768 | 1,060.03 ms | 561.80 ms | 285.50 ms | +2.0% |
+
+The 512-position run overlapped heavier activity, with individual four-layer intervals up to 620 ms. Compare the arms **within** a run. The small time differences are not evidence of a throughput improvement. All three runs reported zero additional system swap-out. To reproduce, run `python -m scripts.check_prefill_groups qwen27 --length 768` and repeat with 512 and 128.
+
+On the small hybrid test model, cancellation at three points for each KV precision left no usable partial cursor. The next cold runs matched the uninterrupted outputs. On the actual 4B server, lowering the observed allowance in a controlled test interrupted the job after 512 of 1,562 input positions. It took 0.071 s to reach standby in this run and the MLX allocator reported zero active MiB. CPU counts still worked. A separate manual retry reused zero positions and answered correctly. See `python -m scripts.check_active_reserve qwen4 --retry`.
 
 ### Consecutive tool calls
 

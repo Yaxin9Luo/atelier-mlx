@@ -8,6 +8,32 @@ from .support import HYBRID
 
 
 class FenceTests(TestCase):
+    def test_late_prefill_group_is_never_admitted_after_a_mid_chunk_interruption(self):
+        from types import SimpleNamespace
+
+        from atelier_mlx.backends.vision import settle_prefill
+
+        layers = [SimpleNamespace(state=i) for i in range(19)]
+        groups = []
+        checks = []
+
+        def stop():
+            checks.append(len(groups))
+            if len(checks) == 2:
+                raise MemoryStop()
+
+        with self.assertRaises(MemoryStop):
+            settle_prefill(layers, groups.append, stop)
+        self.assertEqual([len(x) for x in groups], [8, 8])
+        self.assertEqual(checks, [1, 2])
+        groups.clear()
+        settle_prefill(layers, groups.append, lambda: None)
+        self.assertEqual([len(x) for x in groups], [8, 8, 3])
+        self.assertEqual(sum(groups, []), list(range(19)))
+        groups.clear()
+        settle_prefill(layers, groups.append)
+        self.assertEqual(groups, [list(range(19))])
+
     def test_mach_speculative_pages_are_in_both_free_and_external_totals(self):
         # 16 KiB pages on Apple Silicon. Values are the same fields returned
         # by HOST_VM_INFO64 in 32-bit word order, including 64-bit swapouts.

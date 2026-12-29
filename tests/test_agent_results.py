@@ -21,6 +21,16 @@ class AgentResultsTests(TestCase):
         self.assertEqual(data["qwen27/4/1"], dict(exact=1, new=1973, extra=14, ttft=15.778))
         self.assertEqual(data["qwen27/4/0"]["exact"], 0)
 
+    def test_prefill_intervals_and_interrupted_sessions_have_separate_denominators(self):
+        data = serving()
+        self.assertEqual(data["interrupted"], {"package": 1, "isolated": 9})
+        groups = data["prefill_groups"]
+        self.assertEqual(groups["768/4"]["checked"], 264)
+        self.assertEqual(groups["768/4"]["median_max"], 285.5)
+        self.assertEqual(groups["768/0"]["median_max"], 1060.03)
+        self.assertLess(groups["768/4"]["largest"], groups["768/8"]["largest"])
+        self.assertGreater(groups["768/4"]["relative"], 1.0)
+
     def test_numbered_location_answers_and_greedy_paths(self):
         self.assertEqual(
             memory()["location_answers"],

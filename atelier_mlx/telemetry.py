@@ -26,6 +26,7 @@ repeated_batches identical_rounds failed_rounds
 peak_mib active_mib prefill_done status tools disk_hits disk_mib disk_saved disk_errors disk_s
 requested_output headroom context_full excerpts compacted compact_round saved_tokens elided_bytes
 request_floor_mib credited_mib memory_refused
+reserve_trim reserve_freed_mib reserve_lost prefill_checks prefill_interval_s
 cut_prefix cut_suffix cut_deferred indexed_excerpts disk_cut_saved disk_cut_restored symbol_lines source_lines
 recalled_lines recall_tokens recall_suffix recall_deferred
 trimmed_excerpts trim_saved

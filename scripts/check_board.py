@@ -62,6 +62,10 @@ def run():
             failed_rounds=1,
             request_floor_mib=1188,
             credited_mib=32,
+            prefill_checks=14,
+            prefill_interval_s=0.3247,
+            reserve_trim=1,
+            reserve_freed_mib=147,
             compacted=1,
             excerpts=6,
             trimmed_excerpts=3,
@@ -224,6 +228,9 @@ def run():
             assert "摘录匹配代码标识符" in page.locator("#detail").inner_text()
             assert "摘录匹配文件行号" in page.locator("#detail").inner_text()
             assert "追问补回历史源码" in page.locator("#detail").inner_text()
+            assert "预填充层间检查" in page.locator("#detail").inner_text()
+            assert "预填充最长连续计算" in page.locator("#detail").inner_text()
+            assert "预留不足时回收缓存" in page.locator("#detail").inner_text()
             assert "相对原摘录变化的后缀" in page.locator("#detail").inner_text()
             assert "3 条在用 · 本次节省 104 token" in page.locator("#detail").inner_text()
             assert "旧摘录快照目标" in page.locator("#detail").inner_text()

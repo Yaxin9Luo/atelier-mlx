@@ -101,6 +101,10 @@ class MemoryStop(RuntimeError):
     """Resource guard tripped. The caller must unload the model."""
 
 
+class ReserveLost(MemoryStop):
+    """An admitted turn lost the explicit reserve. Discard its partial work."""
+
+
 class InsufficientRoom(RuntimeError):
     """A valid request can be retried. The active prefix is still intact."""
 

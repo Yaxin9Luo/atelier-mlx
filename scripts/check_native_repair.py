@@ -291,6 +291,7 @@ def exercise(
     max_identical_rounds=0,
     max_failed_rounds=0,
     tiled_verify=False,
+    reserve_mib=0,
     trace_counts=False,
     dependencies=False,
     test_line=False,
@@ -393,6 +394,7 @@ def exercise(
             standby_after=2 if standby else 0,
             max_identical_rounds=max_identical_rounds,
             max_failed_rounds=max_failed_rounds,
+            reserve_mib=reserve_mib,
         )
         ports = []
         worker = pool.submit(serve, app, 0, Observed, ports.append)
@@ -480,6 +482,10 @@ def exercise(
                     failed_refusals=stopped,
                     max_failed_seen=max(r.get("failed_rounds", 0) for r in rows),
                     tiled_verify=tiled_verify,
+                    reserve_mib=reserve_mib,
+                    reserve_lost=sum(r.get("reserve_lost", 0) for r in rows),
+                    prefill_checks=sum(r.get("prefill_checks", 0) for r in rows),
+                    prefill_interval_s=max(r.get("prefill_interval_s", 0) for r in rows),
                     max_repeated_batches=max(r.get("repeated_batches", 0) for r in rows),
                     max_identical_seen=max(r.get("identical_rounds", 0) for r in rows),
                     complete=(
@@ -563,6 +569,7 @@ if __name__ == "__main__":
     p.add_argument("--max-identical-rounds", type=int, default=0)
     p.add_argument("--max-failed-rounds", type=int, default=0)
     p.add_argument("--tiled-verify", action="store_true")
+    p.add_argument("--reserve-mib", type=int, default=0)
     p.add_argument(
         "--trace-counts",
         action="store_true",
@@ -586,6 +593,7 @@ if __name__ == "__main__":
             max_identical_rounds=a.max_identical_rounds,
             max_failed_rounds=a.max_failed_rounds,
             tiled_verify=a.tiled_verify,
+            reserve_mib=a.reserve_mib,
             trace_counts=a.trace_counts,
             dependencies=a.dependencies,
             test_line=a.test_line,

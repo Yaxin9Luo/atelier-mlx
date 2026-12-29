@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 from ..cache import Checkpoints, attention_format, state_position
 from ..config import MIB, load_json
 from ..resident import Prompt, parking_limit, seal, shrink
@@ -26,6 +28,21 @@ def materialize_text(model, evaluate, check):
             evaluate([layer.parameters() for layer in group])
             check(start + len(group), len(layers))
     evaluate(model.parameters())
+
+
+def settle_prefill(state, evaluate, check=None, *, group=8):
+    """Drain an existing lazy cache graph in layer groups, not smaller token chunks.
+
+    The host updates offsets during graph construction. Until the *last*
+    group is done, these are not a valid checkpoint, even on cancellation.
+    """
+    if check is None or len(state) <= group:
+        evaluate([c.state for c in state])
+        return
+    for start in range(0, len(state), group):
+        evaluate([c.state for c in state[start : start + group]])
+        if start + group < len(state):
+            check()
 
 
 class Vision:
@@ -131,7 +148,7 @@ class Vision:
             mx.arange(len(ids), dtype=mx.int32)[None, None, :], (3, 1, len(ids))
         ), mx.zeros((1, 1), dtype=mx.int32)
 
-    def generate(self, ids, anchors, turn, policy, stats, update):
+    def generate(self, ids, anchors, turn, policy, stats, update, *, guarded=False):
         import mlx.core as mx
         from mlx_vlm.generate.ar import generate_step
 
@@ -141,6 +158,21 @@ class Vision:
         def step(pos):
             target = policy.chunk(pos)
             return min(target, 256) if self.conserve else target
+
+        def measure_interval():
+            elapsed = time.perf_counter() - before
+            stats["prefill_interval_s"] = max(stats.get("prefill_interval_s", 0), round(elapsed, 5))
+
+        def progress_inside_chunk():
+            nonlocal before
+            measure_interval()
+            stats["prefill_checks"] = stats.get("prefill_checks", 0) + 1
+            update(
+                phase="prefill",
+                prefill_checks=stats["prefill_checks"],
+                prefill_interval_s=stats["prefill_interval_s"],
+            )
+            before = time.perf_counter()
 
         lm = m.language_model
         lm._rope_deltas = None
@@ -254,6 +286,7 @@ class Vision:
                 if pos < fork < pos + size:
                     size = fork - pos
             right = pos + size
+            before = time.perf_counter()
             x = mx.array([ids[pos:right]])
             features = self.vision.chunk(ids, pos, right) if imgs else None
             lm(
@@ -264,7 +297,21 @@ class Vision:
                 rope_deltas=d,
                 skip_logits=True,
             )
-            mx.eval([c.state for c in state])
+            try:
+                # On the measured 27B a long chunk crossed half a second
+                # per eight layers. Keep smaller chunks on the cheaper path.
+                settle_prefill(
+                    state,
+                    mx.eval,
+                    progress_inside_chunk if guarded else None,
+                    group=4 if size >= 512 else 8,
+                )
+            except BaseException:
+                # interrupt() must not seal a cursor advanced only by lazy
+                # graph construction. No partially evaluated group survives.
+                self.bank.clear()
+                raise
+            measure_interval()
             del x, features
             pos = right
             if pos == size:
@@ -293,7 +340,11 @@ class Vision:
                 new,
                 before_fork=pos in forks or pos == self.bank.parking or pos <= reuse.common < next_end,
             )
-            update(phase="prefill", prefill_done=pos - matched)
+            update(
+                phase="prefill",
+                prefill_done=pos - matched,
+                prefill_interval_s=stats["prefill_interval_s"],
+            )
             if self.conserve or n_in > 32768:
                 mx.clear_cache()
         if pos > matched:

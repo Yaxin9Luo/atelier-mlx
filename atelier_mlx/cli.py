@@ -92,7 +92,7 @@ def parser():
             "--reserve-mib",
             type=number(0, 1048576),
             default=0 if cmd is launch else None,
-            help="extra MiB for other apps at load and admission (0 disables)"
+            help="extra MiB for other apps at load, admission and during generation. May interrupt a request (0 disables)"
             if cmd is launch
             else "estimate a cold standby wake with this many MiB for other apps. Use 0 for no margin",
         )

@@ -11,7 +11,7 @@ from unittest.mock import Mock, patch
 
 from atelier_mlx.context import ToolWindows
 from atelier_mlx.engine import Counter, Engine
-from atelier_mlx.memory import PAUSE, UNLOAD, InsufficientRoom, MemoryStop, Reading
+from atelier_mlx.memory import PAUSE, UNLOAD, InsufficientRoom, MemoryStop, Reading, ReserveLost
 from atelier_mlx.protocol import CHAT, COUNT, Invalid
 from atelier_mlx.resident import Prompt
 from atelier_mlx.server import Gateway, Job
@@ -43,6 +43,73 @@ class Offline(Synthetic):
 
 
 class StandbyTests(HomeTest):
+    def test_losing_an_active_reserve_unloads_and_resumes_the_next_queued_request(self):
+        app, make, workers, _ = self.fixture()
+        self.enterContext(patch("atelier_mlx.telemetry.read_vm", return_value=Reading(1, 0, 8192)))
+        app.standby_after = 300
+        app.reserve_mib = 768
+        next_job = Job(request(), CHAT)
+
+        def interrupt(turn, update, emit):
+            update(phase="prefill", input=1024, prefill_done=0, prefill_checks=1)
+            self.assertEqual(app.submit(next_job), 200)
+            raise ReserveLost()
+
+        def factory(*args):
+            machine = make(*args)
+            if len(workers) == 1:
+                machine.run = interrupt
+            return machine
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            work = pool.submit(app.work, factory)
+            try:
+                eventually(lambda: app.monitor.state == "ready")
+                first = Job(request(), CHAT)
+                self.assertEqual(app.submit(first), 200)
+                self.assertEqual(first.events.get(timeout=2), ("error", 429))
+                eventually(lambda: len(app.monitor.rows) == 2)
+                self.assertEqual([r["status"] for r in app.monitor.rows], [429, 200])
+                self.assertEqual(app.monitor.rows[0]["reserve_lost"], 1)
+                self.assertEqual(app.monitor.rows[0]["prefill_checks"], 1)
+                self.assertEqual(app.monitor.info["reserve_interruptions"], 1)
+                self.assertEqual(app.monitor.info["pressure_parks"], 1)
+                self.assertEqual(app.monitor.info["reloads"], 1)
+                self.assertEqual(len(workers), 2)
+                self.assertIsNone(workers[0]())
+                self.assertFalse(app.stopping.is_set())
+            finally:
+                app.stopping.set()
+                app.pending.set()
+                work.result(timeout=4)
+
+    def test_nonrecoverable_active_reserve_loss_stops_without_capability_to_park(self):
+        app, make, _, _ = self.fixture()
+        app.standby_after = 0
+        machine = make(app.spec, PLAN)
+        machine.run = Mock(side_effect=ReserveLost())
+        app.monitor.system = {"pressure": 1}
+        request_job = Job(request(), CHAT)
+        app.execute(machine, request_job)
+        self.assertEqual(request_job.events.get_nowait(), ("error", 503))
+        self.assertTrue(app.stopping.is_set())
+
+    def test_active_reserve_applies_only_on_a_sample_and_first_reclaims_spares(self):
+        engine = Engine.__new__(Engine)
+        engine.trim_working_set = Mock(return_value=12345)
+        self.assertIsNone(engine._running_guard(Reading(1, 0, 999)))
+        engine.reserve_mib = 1000
+        self.assertIsNone(engine._running_guard(None))
+        self.assertIsNone(engine._running_guard(Reading(1, 0, 1000)))
+        engine.trim_working_set.assert_not_called()
+        with patch("atelier_mlx.engine.read_vm", return_value=Reading(1, 0, 1100)) as refresh:
+            self.assertEqual(engine._running_guard(Reading(1, 0, 999)), 12345)
+            for after in (Reading(1, 0, 999), Reading(2, 0, 1100), None):
+                refresh.return_value = after
+                with self.assertRaises(ReserveLost):
+                    engine._running_guard(Reading(1, 0, 999))
+        self.assertEqual(engine.trim_working_set.call_count, 4)
+
     def test_reserved_wake_preserves_counter_and_accepts_the_next_request(self):
         app, make, machines, vm = self.fixture()
         app.start_standby = True
