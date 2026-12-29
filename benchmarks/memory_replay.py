@@ -217,6 +217,16 @@ def shapes(root):
     )
 
 
+def checked_path(path, peer, positions, excerpts):
+    require(path["input"] == positions and path["excerpts"] == excerpts, "Wrong probe input")
+    require(all(path[k] == peer[k] for k in ("batch", "candidate")), "Unpaired probe")
+    require(path["depth"] == 64 and path["prefix_control"] == 8, "Missing hybrid controls")
+    require(path["bits"] == 16 and not path["swap_mib"], "Invalid native probe")
+    require(0 <= path["greedy_prefix"] <= path["candidate"] and path["nll"] >= 0, "Invalid path")
+    require(path["verified"] == (path["greedy_prefix"] == path["candidate"]), "Wrong match")
+    return path["verified"]
+
+
 def receipts(root):
     runs = table("receipts4", "case arm", root)
     layout = table("loglayout27", "case arm", root)
@@ -252,13 +262,7 @@ def receipts(root):
         for row in b:
             path = paths[row["case"], arm]
             peer = paths[row["case"], "first"]
-            require(all(path[k] == row[k] for k in ("input", "excerpts")), "Wrong probe input")
-            require(all(path[k] == peer[k] for k in ("batch", "candidate")), "Unpaired probe")
-            require(path["depth"] == 64 and path["prefix_control"] == 8, "Missing hybrid controls")
-            require(path["bits"] == 16 and not path["swap_mib"], "Invalid native probe")
-            require(0 <= path["greedy_prefix"] <= path["candidate"] and path["nll"] >= 0, "Invalid path")
-            require(path["verified"] == (path["greedy_prefix"] == path["candidate"]), "Wrong match")
-            n += path["verified"]
+            n += checked_path(path, peer, row["input"], row["excerpts"])
         result[arm]["paths27"] = n
         free = generated["bilingual", arm]
         fixed = paths["bilingual", arm]
@@ -503,8 +507,16 @@ def client_windows(root):
 
 def symbol_answers(root):
     rows = table("symbol_answers", "case arm", root)
+    paths = table("symbol_paths27", "case arm", root)
     names = {"python", "json", "yaml", "cn", "cli", "call", "prose", "marked"}
     require(len(rows) == 3 * len(names), "Incomplete field probes")
+    require(len(paths) == 2 * len(names), "Incomplete 27B field paths")
+    for batch in (0, 1):
+        cohort = [r for r in paths.values() if r["batch"] == batch]
+        require(len(cohort) == 8, "Missing paired cohort")
+        require(
+            all(0 < r["peak_mib"] <= 4096 and r["candidate"] == 4 for r in cohort), "Invalid field probe"
+        )
     report = {}
     for arm in ("full", "base", "symbols"):
         group = [rows[n, arm] for n in sorted(names)]
@@ -523,6 +535,13 @@ def symbol_answers(root):
             k: sum(x[k] for x in group)
             for k in ("input4", "input27", "value_visible", "symbol_lines", "exact4")
         }
+        if arm != "full":
+            report[arm]["paths27"] = sum(
+                checked_path(
+                    paths[x["case"], arm], paths[x["case"], "base"], x["input27"], x["excerpts"]
+                )
+                for x in group
+            )
     return report
 
 

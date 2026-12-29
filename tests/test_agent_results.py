@@ -35,6 +35,8 @@ class AgentResultsTests(TestCase):
         self.assertEqual(probes["symbols"]["symbol_lines"], 6)
         self.assertEqual(probes["symbols"]["input4"] - probes["base"]["input4"], 58)
         self.assertEqual(probes["symbols"]["input27"] - probes["base"]["input27"], 66)
+        self.assertNotIn("paths27", probes["full"])
+        self.assertEqual([probes[k]["paths27"] for k in ("base", "symbols")], [1, 7])
         for n, peak, cuts in [(8, 18032, 3), (24, 22666, 11)]:
             group = a["symbol_cli"][n]
             self.assertEqual(group["uncut"]["oversized"], n - 3)

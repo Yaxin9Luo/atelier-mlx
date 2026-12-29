@@ -69,9 +69,13 @@ Eight constructed histories ask for the last value of a setting from the first t
 
 Position totals sum the eight final prompts per arm. The two short arms used three cuts over eight requests and preserved the same last two tool results. Name matching kept six additional values for 58 extra positions on 4B and 66 on 27B. Both excerpt policies dropped the prose-only fact. The whole log included both the old and the current settings. The 4B model missed the CLI option and the marked decision on that arm. These development probes isolate a specific risk of excerpting, with no inference about overall coding success.
 
+Qwen3.8-27B passed the [exact path check](agent/symbol_paths27.csv) on 1/8 ordinary excerpts and 7/8 with name matching. For each fixed three-digit answer we checked the top next-token choice at every position through EOS, stopping credit at the first disagreement. The two cohorts traversed all 64 layers in groups of four, with a resident eight-layer control. Both reported a peak MLX allocation of 3,413 MiB and zero new system swap-outs. This protocol cannot score alternate answers or predict serving throughput. There was no full-history 27B generation in this test.
+
 ```sh
 python -m scripts.measure_receipts qwen4 --symbols
 python -m scripts.measure_receipts qwen27 --symbols --render-only
+python -m scripts.check_streamed qwen27 --symbol-batch 0
+python -m scripts.check_streamed qwen27 --symbol-batch 1
 ```
 
 ### A short side question and a long client session
