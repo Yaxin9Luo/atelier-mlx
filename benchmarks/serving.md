@@ -1,0 +1,53 @@
+# What does a local coding client actually save?
+
+These are development checks on the same [M4 Max 36 GiB setup](agent27.md). Keep the Qwen3-4B controls separate from Qwen3.8-27B. No cloud inference or paid judge. System load varied. Recalculate the tables with `python3 -m benchmarks.serving_replay`. The [CSV files](agent/) deliberately omit user data, generated code, model answers and raw token IDs. Replay checks the counters, pairing and recorded verdicts. To recheck model behavior, run the corresponding scripts on a Mac with registered weights.
+
+## When to change the history
+
+The first test uses real tokenizers and **scripted** pairs of tool calls. The client records file digests and hands work to a new transcript when the projected next step needs more space. The optional excerpt policy keeps the latest group and shortens earlier text results. The original schedule took any reduction near 80% usage. The guarded policy waits until the saving covers both the 20% reserve and the suffix that would change. It still tries smaller reductions under the hard limit. See [memory policy](../docs/agent-memory.md).
+
+| Client + server | Phases fitted | Client handoffs | Server cut advances | Changed suffix positions |
+| --- | ---: | ---: | ---: | ---: |
+| Structured handoff only | 2,080 | 371 | 0 | 1,916,471 |
+| Handoff + eager excerpts | 2,080 | 316 | 351 | 2,443,148 |
+| Handoff + guarded excerpts | 2,080 | 346 | 51 | 2,071,789 |
+
+The guarded policy lowered the changed suffix total by 15.2% relative to eager rewriting, with 30 extra handoffs. It won this comparison on all 15 configurations. Handoffs alone had the smallest suffix total. When the client can own accurate task state, start there. Excerpts are opt-in because they can hide important old observations.
+
+A suffix counts positions after the common input prefix. It does not model rollback boundaries, generated rows, summary quality, GPU time or coding accuracy. The rule was developed with some of these synthetic patterns. No held-out benchmark claim. [rewrite.csv](agent/rewrite.csv) includes every configuration, explicit restart and file drift counts. The 4K test excludes bursts that can exceed the window even with a fresh history.
+
+```bash
+for shape in normal slim mixed burst
+do
+  python -m scripts.measure_windows qwen4 qwen27 --compare-cuts --shape "$shape"
+  python -m scripts.measure_windows qwen27 --compare-cuts --shape "$shape" \
+    --context 32768 --output 4096 --phases 192 --restart-every 64
+  if [ "$shape" != burst ]; then
+    python -m scripts.measure_windows qwen27 --compare-cuts --shape "$shape" \
+      --context 4096 --output 512 --phases 96 --restart-every 0
+  fi
+done
+```
+
+On a separate **real 4B forward pass** (`python -m scripts.measure_compaction qwen4 --compare-cuts --repeat 1` and again with `--repeat 2`) all eight answers in each lap matched the task and paired token IDs. The [observed](agent/physical4.csv) cut count fell from five to three per lap. Fresh prefill positions fell only from 9,311 to 9,217 (1.0%). Peak MLX memory rose from 3,066 to 3,232 MiB. Elapsed seconds (eager / guarded) were 15.28 / 13.09, 8.07 / 8.32, then 8.59 / 8.53 with reversed order. This does not establish a latency advantage. Larger live histories can cost more memory. The earlier hybrid boundary experiment used the eager schedule, reproducible with `--eager`.
+
+## Revisiting work on Qwen3-4B
+
+- **A → B → A.** One branch overlapped just 273 of 1,854 positions. With optional disk history the engine restored 1,726 from a two-file chain. First token took 2.543 s with the short live prefix, 0.369 s with disk recovery (0.178 s disk time), 0.018 s on a full warm retry. The two earlier writes took 0.152 s and 0.200 s. A different scope reused zero. [Return counters](agent/return4.csv) · `python -m scripts.check_return qwen4`.
+- **Disconnect.** A late retry with `--resume-input` reused 1,594 of 1,595 input positions, reaching the first token in 0.028 s vs 2.378 s with the default discard. Changing the last instruction reused 2,409 of 2,423. Early cancellation only captured 256 or 512 positions and one packed trial was slower than cold. All eight [checks](agent/interrupt4.csv) preserved the reply in the retry control and kept scopes separate. Run `python -m scripts.check_interrupt` against a local instance and repeat with `--edit` or `--early`. Enable input retention only for trusted single-user sessions.
+- **Growth.** Reserving large known appends layer by layer lowered the 8,723-position append peak from 3,891 MiB in both laps to 3,794 and 3,823 MiB. Timings varied. All 16 outputs matched. [Growth](agent/growth4.csv) · `python -m scripts.measure_growth qwen4`.
+
+## Copying and editing are different outcomes
+
+[Prompt lookup](agent/lookup4.csv) on Qwen3-4B, greedy warm decode, two laps per case, throughput computed as total tokens after the first divided by total decode seconds.
+
+| Request | Normal tok/s | Lookup 8 | Lookup 16 |
+| --- | ---: | ---: | ---: |
+| Direct source rewrite | 125.77 | 177.32 | 180.19 |
+| Full-file JSON tool call | 124.02 | 151.92 | 150.61 |
+| Small edit | 123.65 | 123.86 | 124.02 |
+| Generate new code | 127.30 | 127.96 | 128.49 |
+
+Thirty paired rows including six sampled checks preserved target tokens and tool payloads. For full-file JSON the code parsed but the strict reference formatting check failed in every arm. Lookup copies candidate tokens, it cannot correct the target model. Low-overlap tasks had little to copy. Use `python -m scripts.measure_lookup qwen4` and `python -m scripts.measure_lookup qwen4 --temperature 0.5 --top-p 0.9 --case rewrite full --laps 1`.
+
+In a separate [four-phase coding trial](agent/phases4.csv), none of seven 4B variations completed all phases. Requiring a read of current bytes before writing prevented stale edits, but even the version with actionable tool errors completed only three. One run skipped the policy while passing the public code checks, which still counts as failure. The rows record historical changes to wording, guardrails and feedback, including a rejected extra reminder. They are diagnostics, not independent samples. For the current version, serve with `--context 4096 --max-output 768 --compact-tools`, then run `python -m scripts.check_long_agent --max-tokens 768 --no-restart --focused --verify-reads`. The client owns these decisions. The server neither edits files nor bypasses read checks.

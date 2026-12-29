@@ -67,7 +67,9 @@ def probe(client, *, laps=8, lines=65, scope="retention", emit=None):
             temperature=0,
             top_p=1,
         )
-        predicted = client.call("/v1/messages/count_tokens", body, scope)["input_tokens"]
+        prediction = client.call("/v1/messages/count_tokens", dict(body, atelier_preflight=True), scope)
+        predicted = prediction["input_tokens"]
+        window = prediction["atelier"].get("tool_window")
         start = time.monotonic()
         result = client.call("/v1/messages", body, scope)
         elapsed = round(time.monotonic() - start, 4)
@@ -78,6 +80,15 @@ def probe(client, *, laps=8, lines=65, scope="retention", emit=None):
         prev += 1
         if predicted != row["input"] or predicted != result["usage"]["input_tokens"]:
             raise ValueError("Count and actual prefill disagree")
+        if window and (
+            window["advances"] != bool(row.get("compacted"))
+            or window["deferred"] != bool(row.get("cut_deferred"))
+            or window["excerpts"] != row.get("excerpts", 0)
+            or window["before_new_cut"] != predicted + row.get("saved_tokens", 0)
+            or window["changed_suffix"] != row.get("cut_suffix", 0)
+            or window["unchanged_prefix"] != row.get("cut_prefix", predicted)
+        ):
+            raise ValueError("The planned tool window changed before generation")
         text = "".join(item.get("text", "") for item in result["content"]).strip()
         item = dict(lap=i, exact=text == EXPECTED, elapsed=elapsed, **row)
         measurements.append(item)

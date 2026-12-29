@@ -195,7 +195,13 @@ class Gateway:
             return
         if job.route == COUNT:
             try:
-                job.send("count", engine.prepare(job.turn, count=True))
+                metrics = {}
+                kwargs = {"stats": metrics} if job.turn.preflight and isinstance(engine, Engine) else {}
+                n = engine.prepare(job.turn, count=True, **kwargs)
+                reply = dict(input_tokens=n)
+                if job.turn.preflight:
+                    reply["atelier"] = preview_budget(job.turn, n, self.policy, self.spec, stats=metrics)
+                job.send("count", reply)
             except ContextFull:
                 job.send("overflow", 400)
             except Invalid:
@@ -584,10 +590,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         self.respond(data, body)
                     return
                 if kind == "count":
-                    reply = dict(input_tokens=data)
-                    if job.turn.preflight:
-                        reply["atelier"] = preview_budget(job.turn, data, self.app.policy, self.app.spec)
-                    return self.respond(200, reply)
+                    return self.respond(200, data)
                 if kind == "start":
                     events(wire.start(data))
                 elif kind == "text":

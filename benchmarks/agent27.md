@@ -88,7 +88,7 @@ Use the pinned vision installation and local aliases. The DFlash comparison alon
 .venv/bin/python -m scripts.measure_windows qwen4 qwen27
 .venv/bin/python -m scripts.measure_windows qwen27 --context 32768 --output 4096 --restart-every 64 --phases 192
 .venv/bin/python -m scripts.measure_windows qwen27 --context 4096 --output 512 --restart-every 0 --phases 96
-.venv/bin/python -m scripts.measure_compaction qwen27 --repeat 2 --laps 8
+.venv/bin/python -m scripts.measure_compaction qwen27 --repeat 2 --laps 8 --eager
 .venv/bin/python -m scripts.measure_kv qwen27 --steps 3 --lines 250 --prefill 512
 .venv/bin/python -m scripts.check_restart qwen27 --incremental
 .venv/bin/python -m scripts.measure_tools qwen27 qwen27-dflash2

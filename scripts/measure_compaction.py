@@ -1,4 +1,4 @@
-"""Match the exact same compaction policy with and without a planned GDN mark.
+"""Isolate the GDN mark or compare two tool excerpt schedules.
 
 Run on one resident hybrid model, alternating order on subsequent passes.
 All requests are synthetic. Output contains aggregate measurements only.
@@ -29,11 +29,11 @@ class Control(ToolWindows):
         return super().plan(turn, policy, encode, anchor=False)
 
 
-def run(alias, repeat, laps):
+def run(alias, repeat, laps, *, compare_cuts=False, eager=False):
     h = Hardware.detect()
     spec = resolve(alias)
-    if not spec.vision:
-        raise ValueError("Requires the hybrid backend")
+    if not spec.vision and not compare_cuts:
+        raise ValueError("Comparing GDN requires the hybrid backend. For text use --compare-cuts.")
     require_runtime(spec, h)
     settings = replace(policy(spec, h, 4096, 512), compact_tools=True)
     tasks = [
@@ -58,9 +58,11 @@ def run(alias, repeat, laps):
         first = sample()
         pins = {}
         for lap in range(repeat):
-            for anchored in [True, False] if lap % 2 else [False, True]:
+            for treatment in [True, False] if lap % 2 else [False, True]:
+                anchored = spec.vision and (compare_cuts or treatment)
+                early = not treatment if compare_cuts else eager
                 engine.reset()
-                engine.windows = ToolWindows() if anchored else Control()
+                engine.windows = (ToolWindows if anchored else Control)(eager=early)
                 for i, turn in enumerate(tasks, 1):
                     system_now = sample()
                     if (
@@ -80,6 +82,7 @@ def run(alias, repeat, laps):
                             dict(
                                 lap=lap + 1,
                                 anchor=anchored,
+                                eager=early,
                                 step=i,
                                 seconds=round(duration, 5),
                                 same=same,
@@ -89,6 +92,9 @@ def run(alias, repeat, laps):
                                 reused=stats["reused"],
                                 ttft_s=stats["ttft_s"],
                                 compacted=stats["compacted"],
+                                deferred=stats.get("cut_deferred", 0),
+                                saved=stats.get("saved_tokens", 0),
+                                rewrite=stats.get("cut_suffix", 0),
                                 peak_mib=stats["peak_mib"],
                                 cache_mib=stats.get("cache_mib"),
                             )
@@ -105,5 +111,14 @@ if __name__ == "__main__":
     p.add_argument("model")
     p.add_argument("--repeat", type=int, choices=range(1, 5), default=2)
     p.add_argument("--laps", type=int, choices=range(3, 9), default=8)
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--eager", action="store_true", help="use the older excerpt schedule in the GDN comparison"
+    )
+    mode.add_argument(
+        "--compare-cuts",
+        action="store_true",
+        help="keep GDN behavior fixed, compare eager vs rewrite-aware cuts",
+    )
     a = p.parse_args()
-    run(a.model, a.repeat, a.laps)
+    run(a.model, a.repeat, a.laps, compare_cuts=a.compare_cuts, eager=a.eager)

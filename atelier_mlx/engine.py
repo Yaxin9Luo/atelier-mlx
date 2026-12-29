@@ -173,6 +173,8 @@ class Engine:
             if count:
                 # An explicit preflight may count drafts that do not fit.
                 # No KV allocation, model forward, eviction or cut is committed.
+                if stats is not None:
+                    stats.update(measured)
                 return n
             self.policy.check(n, turn.cap)
             if (

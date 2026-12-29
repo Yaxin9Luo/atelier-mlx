@@ -5,6 +5,7 @@ from pathlib import Path
 from unittest import TestCase
 
 from benchmarks.agent_replay import analyze, table
+from benchmarks.serving_replay import analyze as serving
 from scripts.measure_tools import verify_pair
 
 
@@ -30,6 +31,24 @@ class AgentResultsTests(TestCase):
         cpu = a["tokenizer_windows"]
         self.assertEqual(cpu["qwen27/7168"]["fitted_phases"], [5, 14, 128, 128])
         self.assertEqual(cpu["qwen27/28672"]["input_suffixes"], [260002, 326950])
+
+    def test_serving_replay(self):
+        a = serving()
+        sims = a["windows"]
+        self.assertEqual(sims["fewer_suffixes"], 15)
+        arms = [sims[k] for k in ("handoff", "eager", "guarded")]
+        self.assertEqual([r["phases"] for r in arms], [2080] * 3)
+        self.assertEqual([r["cuts"] for r in arms], [371, 316, 346])
+        self.assertEqual([r["changed_suffix"] for r in arms], [1916471, 2443148, 2071789])
+        actual = a["physical4"]
+        self.assertEqual(actual["eager"]["new"] - actual["guarded"]["new"], 282)
+        self.assertEqual(actual["guarded"]["deferred"], 6)
+        self.assertEqual(a["ops4"]["cancellations"], 8)
+        self.assertEqual(a["ops4"]["reused"], [273, 1726, 1853])
+        self.assertEqual(a["growth4"][1], [3793.6, 3823.1])
+        self.assertEqual(a["lookup4"]["0/rewrite"], [125.77, 177.32, 180.19])
+        self.assertLess(max(v["completed"] for v in a["phases4"].values()), 4)
+        self.assertEqual(a["phases4"]["feedback"]["refused"], 1)
 
     def test_invalid_counters_rejected(self):
         with tempfile.TemporaryDirectory() as d:

@@ -223,6 +223,7 @@
       if (q.retained_input) notes.push("中断后保留输入 " + number(q.retained_input));
       if (q.fork_prefix) notes.push("保留主任务");
       if (q.compacted) notes.push("摘录 −" + number(q.saved_tokens));
+      if (q.cut_deferred) notes.push("暂缓摘录");
       if (q.hot_hit) notes.push("热命中");
       if (q.disk_hits) notes.push("SSD");
       if (q.disk_base) notes.push("增量写入");
@@ -346,6 +347,8 @@
       if (r.park_anchor) stats.push(["切换时可保留边界", number(r.park_anchor) + " token"]);
       if (r.visual_mib) stats.push(["图像特征及网格", fmt(r.visual_mib, " MiB", 2)]);
       if (r.excerpts) stats.push(["摘录条数 · 本次新省", number(r.excerpts) + " · " + number(r.saved_tokens || 0) + " token"]);
+      if (r.cut_suffix != null) stats.push(["新摘录前后 · 相同开头 / 变化后缀", number(r.cut_prefix) + " / " + number(r.cut_suffix) + " token"]);
+      if (r.cut_deferred) stats.push(["本次保留前缀", "窗口仍够用，暂缓摘录"]);
       if (r.context_full) stats.push(["窗口不足", "请先压缩历史或减小输出预算"]);
       if (r.output_limit) stats.push(["到达输出上限", "检查单轮上限和剩余窗口"]);
       if (r.tool_rejected) stats.push(["未解析工具批次", "未向客户端发出操作"]);

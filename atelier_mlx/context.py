@@ -15,7 +15,7 @@ from .cache import common
 from .protocol import compact
 
 
-def preview_budget(turn, n, policy, spec):
+def preview_budget(turn, n, policy, spec, *, stats=None):
     """A pure advisory for a rendered draft. Neither reserves nor inspects KV.
 
     Growth is the client's estimated increase over this prompt, including any
@@ -35,7 +35,7 @@ def preview_budget(turn, n, policy, spec):
     # packed values also stores a 16-bit affine scale and a 16-bit bias.
     bits = policy.kv_bits
     stride = spec.kv_bytes if bits == 16 else spec.kv_bytes * (64 * bits + 32) // 1024
-    return dict(
+    report = dict(
         context=policy.context,
         output_limit=policy.output,
         requested_output=turn.cap,
@@ -47,6 +47,21 @@ def preview_budget(turn, n, policy, spec):
         attention_bytes_per_token=stride,
         input_attention_bytes=n * stride,
     )
+    if policy.compact_tools:
+        # Compare only the two renderings supplied by this client. Never
+        # inspect another request's live accelerator state in a count probe.
+        stats = stats or {}
+        saved = stats.get("saved_tokens", 0)
+        report["tool_window"] = dict(
+            excerpts=stats.get("excerpts", 0),
+            advances=bool(stats.get("compacted")),
+            before_new_cut=n + saved,
+            saved_tokens=saved,
+            unchanged_prefix=stats.get("cut_prefix", n),
+            changed_suffix=stats.get("cut_suffix", 0),
+            deferred=bool(stats.get("cut_deferred")),
+        )
+    return report
 
 
 # Retain an error/validation line even when buried in the middle of a build log.
@@ -108,8 +123,9 @@ class Cut:
 class ToolWindows:
     """Pin previous cuts on append. Any changed prefix invalidates its cut."""
 
-    def __init__(self):
+    def __init__(self, *, eager=False):
         self.cuts = OrderedDict()
+        self.eager = eager  # reference for paired measurements
 
     def clear(self):
         self.cuts.clear()
@@ -163,7 +179,8 @@ class ToolWindows:
 
         # Reserve the configured output even on count-only requests. Compact
         # in batches before the hard limit instead of changing one item per turn.
-        trigger = (policy.context - policy.output) * 4 // 5
+        ceiling = policy.context - policy.output
+        trigger = ceiling * 4 // 5
         if end and len(ids) >= trigger and (not old or old.end < end):
             prior = stats.copy()
             before = msgs.copy()
@@ -171,7 +188,24 @@ class ToolWindows:
             if stats["excerpts"] > prior["excerpts"]:
                 smaller = encode(msgs)
                 if len(smaller) < len(ids):
-                    stats.update(compacted=1, saved_tokens=len(ids) - len(smaller))
+                    prefix = common(ids, smaller)
+                    saved = len(ids) - len(smaller)
+                    suffix = len(smaller) - prefix
+                    if not self.eager and len(ids) <= ceiling and saved < max(ceiling - trigger, suffix):
+                        # Rewriting early tool results invalidates everything
+                        # after them on a causal decoder. If the original fits,
+                        # wait until one cut buys at least the 20% reserve and
+                        # covers the length of the rewritten tail. Always
+                        # attempt a beneficial cut above the input ceiling.
+                        stats, msgs = prior, before
+                        stats["cut_deferred"] = 1
+                        return planned(ids, old)
+                    stats.update(
+                        compacted=1,
+                        saved_tokens=saved,
+                        cut_prefix=prefix,
+                        cut_suffix=suffix,
+                    )
                     stats["compact_round"] += 1
                     return planned(smaller, Cut(end, prefix_id(turn, end), stats["compact_round"]))
                 stats = prior

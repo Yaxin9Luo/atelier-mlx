@@ -148,6 +148,35 @@ class MemoryTests(HomeTest):
         self.assertEqual(stats["excerpts"], 0)
         self.assertIsNone(cut)
 
+    def test_defer_an_expensive_rewrite_only_while_the_raw_input_fits(self):
+        turn = case()
+        ceiling = PLAN.context - PLAN.output
+        for prefix, saved in ((80, 700), (1200, 100)):
+
+            def render(messages, *, root=prefix, gain=saved, size=ceiling):
+                if messages == turn.messages:
+                    return [1] * size
+                return [1] * root + [2] * (size - root - gain)
+
+            windows = ToolWindows()
+            ids, stats, cut = windows.plan(turn, PLAN, render)
+            self.assertIsNone(cut)
+            self.assertEqual(len(ids), ceiling)
+            self.assertEqual(stats["cut_deferred"], 1)
+            self.assertEqual(stats["excerpts"], 0)
+            self.assertEqual(stats["elided_bytes"], 0)
+            self.assertTrue(
+                preview_budget(turn, len(ids), replace(PLAN, compact_tools=True), TEXT, stats=stats)[
+                    "tool_window"
+                ]["deferred"]
+            )
+            force = replace(PLAN, context=PLAN.context - 1)
+            shrunk, active, cut = windows.plan(turn, force, render)
+            self.assertIsNotNone(cut)
+            self.assertEqual(active["saved_tokens"], saved)
+            self.assertEqual(active["cut_prefix"], prefix)
+            self.assertEqual(shrunk, ToolWindows(eager=True).plan(turn, PLAN, render)[0])
+
     def test_count_is_read_only_and_overflow_does_not_evict_hot_state(self):
         engine = Engine.__new__(Engine)
         engine.scope = "warm"
@@ -157,13 +186,25 @@ class MemoryTests(HomeTest):
         engine.backend.tok.apply_chat_template.side_effect = lambda msgs, **_: list(tokens(msgs))
         engine.windows = ToolWindows()
         turn = case()
-        n = engine.prepare(turn, count=True)
+        measured = {}
+        n = engine.prepare(replace(turn, preflight=True), count=True, stats=measured)
+        window = preview_budget(turn, n, engine.policy, engine.spec, stats=measured)["tool_window"]
+        self.assertTrue(window["advances"])
+        self.assertEqual(window["before_new_cut"], len(tokens(turn.messages)))
+        self.assertEqual(window["changed_suffix"] + window["unchanged_prefix"], n)
         self.assertLessEqual(n + turn.cap, engine.policy.context)
         self.assertFalse(engine.windows.cuts)
         engine.backend.expand.side_effect = lambda ids, images: (ids, [])
         stats = {}
         actual, _ = engine.prepare(turn, stats=stats)
         self.assertEqual(n, len(actual))
+        self.assertEqual(measured, {k: stats[k] for k in measured})
+        repeated = {}
+        self.assertEqual(n, engine.prepare(turn, count=True, stats=repeated))
+        old = preview_budget(turn, n, engine.policy, engine.spec, stats=repeated)["tool_window"]
+        self.assertEqual(old["excerpts"], window["excerpts"])
+        self.assertFalse(old["advances"])
+        self.assertEqual((old["changed_suffix"], old["saved_tokens"]), (0, 0))
         self.assertTrue(engine.windows.cuts)
         current = engine.windows.cuts.copy()
         engine.backend.reset.reset_mock()

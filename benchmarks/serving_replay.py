@@ -1,0 +1,187 @@
+"""Recalculate serving experiments from public counters. No weights or MLX needed."""
+
+from __future__ import annotations
+
+import json
+from collections import defaultdict
+
+from .agent_replay import EVIDENCE, groups, require, sum_field, table, work
+
+
+def cost_windows(root):
+    data = table("rewrite", "model max_input shape mode eager", root)
+    scenarios = {
+        (model, limit, shape)
+        for model, limits in (("qwen4", [7168]), ("qwen27", [3584, 7168, 28672]))
+        for limit in limits
+        for shape in ("normal", "burst", "slim", "mixed")
+        if limit != 3584 or shape != "burst"
+    }
+    require(len(data) == len(scenarios) * 3, "Missing paired window trials")
+    sessions = defaultdict(list)
+    improved = 0
+    for key in sorted(scenarios):
+        for variant, mode, eager in (
+            ("handoff", "handoff", 0),
+            ("eager", "combined", 1),
+            ("guarded", "combined", 0),
+        ):
+            row = data[(*key, mode, eager)]
+            n = row["phases"]
+            expected, interval = {3584: (96, 0), 7168: (128, 16), 28672: (192, 64)}[row["max_input"]]
+            require(n == expected == row["requested"] and not row["overflow"], "Short trial")
+            require(row["rounds"] == n * 2 and row["peak"] <= key[1], "Invalid window")
+            require(0 < row["changed_suffix"] <= row["input_positions"], "Invalid suffix")
+            require(row["restart_every"] == interval, "Wrong client restart schedule")
+            require(row["restarts"] == ((n - 1) // interval if interval else 0), "Missing restart")
+            require(row["invalidated"] == row["restarts"] // 2, "Lost file drift checks")
+            require(0 <= row["cuts"] <= n + row["rescues"], "Invalid handoff count")
+            if variant != "guarded":
+                require(not row["deferred"], "Unexpected soft-limit choice")
+            if variant == "handoff":
+                require(not row["excerpts"] and not row["saved"], "Handoff altered tool inputs")
+            sessions[variant].append(row)
+        improved += sessions["guarded"][-1]["changed_suffix"] < sessions["eager"][-1]["changed_suffix"]
+    result = {
+        key: {
+            k: sum_field(rows, k)
+            for k in ("phases", "cuts", "excerpts", "changed_suffix", "input_positions")
+        }
+        for key, rows in sessions.items()
+    }
+    return dict(scenarios=len(scenarios), fewer_suffixes=improved, **result)
+
+
+def physical(model, root):
+    data = table("physical" + model, "eager lap step", root)
+    pairs = len(data) // 16
+    require(pairs and len(data) == 16 * pairs, "Unpaired cut measurements")
+    result = {}
+    for flag, label in enumerate(("guarded", "eager")):
+        rows = []
+        for lap in range(1, pairs + 1):
+            for step in range(1, 9):
+                row = data[flag, lap, step]
+                require(row["anchor"] == (model == "27"), "Confounded GDN controls")
+                require(row["same"] and row["exact"], "Token equality or task check failed")
+                require(row["output"] == data[0, lap, step]["output"], "Unpaired decode")
+                require(0 <= row["ttft_s"] <= row["seconds"], "Inconsistent latency")
+                require(not row["deferred"] or not (row["compacted"] or flag), "Bad deferral")
+                require(bool(row["compacted"]) == (row["saved"] > 0), "Invalid excerpt")
+                rows.append(row)
+        result[label] = dict(
+            new=work(rows),
+            cuts=sum_field(rows, "compacted"),
+            deferred=sum_field(rows, "deferred"),
+            seconds=round(sum_field(rows, "seconds"), 3),
+            peak_mib=max(r["peak_mib"] for r in rows),
+        )
+    return result
+
+
+def lookup(model, root):
+    data = table("lookup" + model, "temperature case lap width", root)
+    result = {}
+    for key, r in data.items():
+        ref = data[(*key[:-1], 0)]
+        require(
+            r["same"] and r["payload_same"] and r["input"] == r["reused"] + 1,
+            "Different model outputs or a cold decode",
+        )
+        require(
+            all(r[k] == ref[k] for k in ("top_p", "input", "output", "strict", "syntax", "calls")),
+            "Bad pair",
+        )
+        require(0 <= r["lookup_accepted"] <= r["lookup_proposed"], "Bad proposal count")
+        require(r["width"] or not r["lookup_proposed"], "Control proposed tokens")
+    for temp in (0, 0.5):
+        for case in ("rewrite", "full", "small", "code") if temp == 0 else ("rewrite", "full"):
+            speeds = []
+            for width in (0, 8, 16):
+                rows = [data[temp, case, i, width] for i in ((1, 2) if temp == 0 else (1,))]
+                speeds.append(
+                    round((sum_field(rows, "output") - len(rows)) / sum_field(rows, "decode_s"), 2)
+                )
+            result[f"{temp}/{case}"] = speeds
+    require(len(data) == 30, "Unexpected lookup trial count")
+    return result
+
+
+def operations(model, root):
+    interrupts = table("interrupt" + model, "context bits resume edit early", root)
+    for r in interrupts.values():
+        require(r["cancelled"] == 499 and r["valid"] and r["same_reply"], "Invalid cancellation")
+        require(not r["other_scope"], "Different scope reused cancelled input")
+        require(0 <= r["reused"] <= r["retained"] < r["original"], "Unseen output was indexed")
+        require(r["resume"] or not r["retained"], "Default retained cancelled input")
+    saved = table("return" + model, "case", root)
+    src = saved["leaf",]
+    base = saved["ram-only",]
+    hit = saved["ram-and-ssd",]
+    exact = saved["warm-retry",]
+    require(len(saved) == 8 and all(r["same_ids"] for r in saved.values()), "Missing switch check")
+    require(
+        all(r["input"] == src["input"] for r in (base, hit, exact, saved["other-scope",])),
+        "Mismatched return",
+    )
+    require(hit["disk_parts"] == 2 and hit["disk_hits"] == hit["reused"], "Wrong disk chain")
+    require(
+        hit["disk_delta"] >= 512 and hit["disk_delta"] == hit["reused"] - base["reused"],
+        "Unmatched RAM cursor",
+    )
+    require(
+        not saved["other-scope",]["reused"] and exact["reused"] == exact["input"] - 1,
+        "Scope or exact retry",
+    )
+    return dict(
+        cancellations=len(interrupts),
+        input=src["input"],
+        extra=hit["disk_delta"],
+        reused=[r["reused"] for r in (base, hit, exact)],
+        first_token_s=[r["ttft_s"] for r in (base, hit, exact)],
+    )
+
+
+def growth(root):
+    grows = table("growth4", "lap group reserved", root)
+    require(len(grows) == 16, "Missing growth control")
+    for (i, g, _), r in grows.items():
+        baseline = grows[i, g, 0]
+        require(r["correct"] and r["matched"], "Different replies")
+        require(
+            all(r[k] == baseline[k] for k in ("input", "reused", "output", "bits")), "Different workload"
+        )
+    return [[grows[lap, "append", on]["peak_mib"] for lap in (1, 2)] for on in (0, 1)]
+
+
+def phases(root):
+    grouped = groups(table("phases4", "variant phase", root))
+    result = {}
+    for key, rows in grouped.items():
+        require([r["phase"] for r in rows] == list(range(1, len(rows) + 1)), "Missing release phase")
+        require(all(r["passed"] for r in rows[:-1]), "Continued after a failed phase")
+        for r in rows:
+            if r["passed"]:
+                require(all(r[k] for k in ("policy", "source", "edit", "pass")), "Invalid success")
+        result[key] = dict(
+            completed=sum_field(rows, "passed"),
+            requests=sum_field(rows, "requests"),
+            new_positions=work(rows),
+            refused=sum_field(rows, "blocked"),
+        )
+    return result
+
+
+def analyze(root=EVIDENCE):
+    return dict(
+        windows=cost_windows(root),
+        physical4=physical("4", root),
+        growth4=growth(root),
+        lookup4=lookup("4", root),
+        ops4=operations("4", root),
+        phases4=phases(root),
+    )
+
+
+if __name__ == "__main__":
+    print(json.dumps(analyze(), indent=2))
