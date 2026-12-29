@@ -417,6 +417,41 @@ def standby(root):
     )
 
 
+def wake(root):
+    rows = table("wake4", "order index", root)
+    require(len(rows) == 24, "Missing cold-wake trials")
+    summary = {}
+    for mode, orders in (("fresh", (3, 4, 5, 6)), ("reuse", (1, 2, 7, 8))):
+        waits, starts, retry = [], [], []
+        for order in orders:
+            disk = order in (2, 3, 6, 7)
+            for i, n in enumerate((1562, 2529, 2529)):
+                row = rows[order, i]
+                require(row["bits"] == 16 and row["ssd"] == disk, "Wrong arm")
+                require(row["start_cold"] and row["reloads"] == i + 1, "Wrong wakes")
+                require(row["host_reuses"] == (i + 1) * (mode == "reuse"), "Tokenization policy")
+                require(row["input"] == n and row["preflights"] == 3, "Wrong probes")
+                require(row["count_s"] > 0 and row["excerpts"] == 2, "Missing CPU counts")
+                require(row["exact"] and row["output"] == 8, "Unexpected answer")
+                require(row["reused"] == (0, 1434, 2401)[i] * disk, "Unexpected disk restore")
+                if i:
+                    require(row["freed_mib"] > 0 and row["idle_mib"] == 0, "Failed unload")
+                wait, startup = row["queue_s"], row["startup_s"]
+                first = wait + row["ttft_s"]
+                require(0 < startup <= wait < first <= row["wall_s"] + 0.001, "Invalid clocks")
+                waits.append(wait)
+                starts.append(startup)
+                if disk and i == 2:
+                    retry.append(round(first, 3))
+        summary[mode] = dict(
+            completed=len(waits),
+            wait_ms=round(1000 * median(waits), 1),
+            load_ms=round(1000 * median(starts), 1),
+            retry_s=retry,
+        )
+    return summary
+
+
 def branch_encoding(root):
     rows = table("branch_encoding", "model rows case", root)
     require(len(rows) == 16, "Missing tokenizer detour measurements")
@@ -481,6 +516,7 @@ def analyze(root=EVIDENCE):
         bridges=bridges(root),
         cold_cuts=cold_cuts(root),
         standby=standby(root),
+        wake=wake(root),
         branch_encoding=branch_encoding(root),
         client_windows=client_windows(root),
     )

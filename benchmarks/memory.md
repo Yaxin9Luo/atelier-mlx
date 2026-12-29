@@ -119,6 +119,17 @@ The first four sessions alternate SSD on, off, off, on. Here are the two observa
 
 The exact retry was faster both times. The advancing request was slower once. This short series measures two operations on one synthetic log, with possible filesystem warming and other activity on the same Mac. The final cold-launch sessions exercise the CPU pre-check and on-demand model loading separately. They are excluded from the timing comparison. For commands see [verification](../docs/verification.md#cpu-计数与按需加载). Use `python -m benchmarks.memory_replay` to check all recorded rows without a model.
 
+### Reusing CPU objects on wake
+
+In a separate [4B comparison](agent/wake4.csv), the endpoint started without weights in all eight sessions. Session order was reuse, reuse, fresh, fresh, fresh, fresh, reuse, reuse. Sessions 2, 3, 6 and 7 enabled the same SSD policy. Each session used the same three turns as above. All 24 answers and 72 preflight counts matched. Every unload checked before the next turn ended at zero MLX active bytes.
+
+| CPU assets on each wake | Median model startup | Median wait before generation | Queue to first token on SSD retry |
+|---|---:|---:|---:|
+| Reload tokenizer | 462.0 ms | 489.5 ms | 0.909, 0.873 s |
+| Reuse tokenizer | 137.5 ms | 165.6 ms | 0.541, 0.549 s |
+
+Startup is included in wait. Both timings cover 12 wakes per policy. The last column covers only two retries per policy, each restoring 2,401 of 2,529 input positions. The OS may still have file pages cached. No model was resident between turns. These measurements exclude service launch and do not measure steady decode. Pass `--reload-tokenizer` to the standalone `scripts.check_standby` test with `--start-standby` to reproduce the fresh control.
+
 ## Precision under repeated compaction
 
 [Full Qwen3-4B observations](agent/precision4.csv), greedy decoding, 4,096 total positions with 512 reserved for replies, three excerpt advances in one growing build history. The eight recalls ask about the **same target**. The eight separate edit inputs vary names, distractors, constants and log lengths in one synthetic task family. Each requires a single valid tool call that changes only the requested condition, preserving an audit function. Five of these edit inputs cause an excerpt. No patches are executed.

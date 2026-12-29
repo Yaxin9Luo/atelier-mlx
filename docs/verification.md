@@ -40,6 +40,8 @@
 .venv/bin/python -m scripts.check_standby qwen4 --start-standby --ssd
 ```
 
+在后两条命令末尾加 `--reload-tokenizer` 可对照每次重新加载分词器的开销。[本机对照](../benchmarks/memory.md#reusing-cpu-objects-on-wake)只覆盖 4B。排队计时包含权重加载，不能把这两段相加。
+
 前两条使用本地分词器和图片预处理规则，禁止加载权重。覆盖独立 CPU 计数、卸载后的计数、HTTP 预检、生成时的预算检查及超窗拒绝。后两条实际加载模型，在同一个临时端口连续唤醒，校验答案、摘录、输入计数和卸载后 MLX 活跃内存。测试数据为合成工具历史，临时目录自动清理。默认不写 SSD。加 `--ssd` 才会为该测试写入临时激活快照。
 
 ## 在隔离的仓库副本里验证修复
