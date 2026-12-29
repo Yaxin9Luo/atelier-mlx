@@ -30,6 +30,9 @@ class AgentResultsTests(TestCase):
         self.assertEqual(a["streamed"]["1/edit-1"], [50] * 4)
         self.assertEqual(a["streamed"]["1/edit-8"], [49] * 4)
         self.assertEqual(a["streamed"]["1/retention-8"], [8, 8, 8, 0])
+        self.assertEqual(
+            a["shapes"], dict(verified=24, positions=404, changed_hidden=24, changed_picks=0)
+        )
 
     def test_changing_decisions(self):
         runs = memory()["receipts"]

@@ -169,6 +169,54 @@ def streamed(root):
     return result
 
 
+def shapes(root):
+    rows = table("shapes27", "indent case partition", root)
+    require(len(rows) == 36, "Missing fresh-partition controls")
+    hidden_changes = verified = positions = changes = 0
+    for indent, count in ((0, 4), (1, 8)):
+        for i in range(1, count + 1):
+            key = f"edit-{i}"
+            base = rows[indent, key, "tail"]
+            for partition in ("tail", "fork", "small"):
+                r = rows[indent, key, partition]
+                require(
+                    r["depth"] == 64 and r["prefix_control"] == 8 and r["swap_mib"] == 0,
+                    "Invalid layer walk",
+                )
+                require(r["bits"] == 16 and r["group"] == 64, "Changed precision")
+                for field in ("input", "candidate", "excerpts", "peak_mib"):
+                    require(base[field] == r[field], "Unmatched controls")
+                step = 256 if partition == "small" else 512
+                expected = (r["input"] - 128 + step - 1) // step + 1 + (partition == "fork")
+                require(r["prefill_chunks"] == expected, "Wrong final chunk")
+                require(
+                    0 <= r["greedy_prefix"] <= r["candidate"]
+                    and r["verified"] == (r["greedy_prefix"] == r["candidate"]),
+                    "Invalid greedy prefix",
+                )
+                require(
+                    0 <= r["pick_diffs"] <= r["candidate"] and r["max_hidden_delta"] >= 0,
+                    "Unexpected numerical comparison",
+                )
+                if partition == "tail":
+                    require(
+                        r["same_hidden"] and not r["pick_diffs"] and not r["max_hidden_delta"],
+                        "Inconsistent reference",
+                    )
+                    if indent:
+                        positions += r["candidate"]
+                else:
+                    hidden_changes += int(not r["same_hidden"])
+                    changes += r["pick_diffs"]
+                if indent:
+                    verified += r["verified"]
+                else:
+                    require(r["greedy_prefix"] == 15, "Lost the alternate syntax control")
+    return dict(
+        verified=verified, positions=positions, changed_hidden=hidden_changes, changed_picks=changes
+    )
+
+
 def receipts(root):
     runs = table("receipts4", "case arm", root)
     layout = table("loglayout27", "case arm", root)
@@ -299,6 +347,7 @@ def analyze(root=EVIDENCE):
         terminal=terminal(root),
         precision=precision(root),
         streamed=streamed(root),
+        shapes=shapes(root),
         receipts=receipts(root),
         turnback=turnback(root),
         mixed=mixed(root),

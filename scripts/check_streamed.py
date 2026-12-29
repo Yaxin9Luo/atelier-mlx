@@ -6,6 +6,8 @@ dtype stay fixed. No weights are edited, no draft model or service runs.
 Only the teacher-forced next-token decisions through the first disagreement
 test the greedy path. --free-log instead decodes two answers without a
 candidate, reopening weights for each token. Never time this as serving.
+Use --shapes for a matched comparison of alternative prefill partitions.
+Each partition starts from an empty state with the same IDs and precision.
 """
 
 from __future__ import annotations
@@ -38,6 +40,7 @@ class Trial:
     excerpts: int
     bits: int = 16
     group: int = 64
+    shape: str = "plain"
 
 
 def candidate(q, indent=False):
@@ -120,8 +123,23 @@ def receipts(spec, hw, batch):
 
 def spans(trial):
     prefix = len(trial.prompt) - 1
-    for i in range(0, prefix, 512):
-        yield i, min(i + 512, prefix)
+    if trial.shape not in ("plain", "tail", "fork", "small"):
+        raise ValueError("Unexpected prefill shape")
+    # The hybrid backend normally leaves 128 input tokens to the generator.
+    # Capture the first 127 of those, independently of the final query token.
+    # An optional edit checkpoint can split this section. No cache is shared
+    # between these controls, so differences here cannot come from stale KV.
+    end = prefix if trial.shape == "plain" else max(0, prefix - 127)
+    step = 256 if trial.shape == "small" else 512
+    for i in range(0, end, step):
+        yield i, min(i + step, end)
+    if trial.shape == "fork":
+        if prefix - end < 75:
+            raise ValueError("Short input for the last-chunk split")
+        yield end, prefix - 11
+        end = prefix - 11
+    if end < prefix:
+        yield end, prefix
     for i in range(prefix, prefix + len(trial.target)):
         yield i, i + 1
 
@@ -246,8 +264,10 @@ def probe(lm, trials, outputs, check):
     import mlx.core as mx
 
     project = lm.model.embed_tokens.as_linear if lm.args.tie_word_embeddings else lm.lm_head
+    references = {}
     for t, z in zip(trials, outputs, strict=True):
         logits = []
+        choices = []
         exact = 0
         for i, token in enumerate(t.target):
             check()
@@ -255,9 +275,26 @@ def probe(lm, trials, outputs, check):
             pick = mx.argmax(v)
             nll = mx.logsumexp(v) - v[token]
             mx.eval(pick, nll)
-            if exact == i and pick.item() == token:
+            choices.append(pick.item())
+            if exact == i and choices[-1] == token:
                 exact += 1
             logits.append(nll.item())
+        comparison = {}
+        if t.shape != "plain":
+            key = (t.case, t.bits, t.group)
+            if t.shape == "tail":
+                references[key] = z, choices
+            ref, base = references[key]
+            same = mx.array_equal(z, ref)
+            drift = mx.max(mx.abs(z.astype(mx.float32) - ref.astype(mx.float32)))
+            mx.eval(same, drift)
+            comparison = dict(
+                partition=t.shape,
+                prefill_chunks=sum(1 for _ in spans(t)) - len(t.target),
+                same_hidden=bool(same.item()),
+                max_hidden_delta=round(drift.item(), 6),
+                pick_diffs=sum(a != b for a, b in zip(base, choices, strict=True)),
+            )
         yield dict(
             case=t.case,
             bits=t.bits,
@@ -268,6 +305,7 @@ def probe(lm, trials, outputs, check):
             greedy_prefix=exact,
             verified=exact == len(t.target),
             nll=round(sum(logits) / len(logits), 6),
+            **comparison,
         )
 
 
@@ -291,7 +329,7 @@ def score_free(trial, tokens, tok):
     )
 
 
-def run(model, cases, formats, indent=False, receipt_batch=None, free_log=None):
+def run(model, cases, formats, indent=False, receipt_batch=None, free_log=None, shapes=False):
     import mlx.core as mx
     from mlx_vlm.utils import load_model
 
@@ -312,6 +350,10 @@ def run(model, cases, formats, indent=False, receipt_batch=None, free_log=None):
             trials = receipts(spec, hw, receipt_batch)
         else:
             trials = prepare(spec, hw, cases, formats, indent)
+            if shapes:
+                trials = [replace(t, shape=s) for t in trials for s in ("tail", "fork", "small")]
+                if len(trials) > 20 or sum(len(t.prompt) + len(t.target) for t in trials) > 36000:
+                    raise ValueError("Reduce --cases or --formats for shape controls")
         before = read_vm()
         if not before or before.pressure != 1 or before.reclaimable < 8192:
             raise RuntimeError("Require normal pressure and at least 8 GiB of free + file-backed memory")
@@ -382,6 +424,11 @@ if __name__ == "__main__":
     p.add_argument("model")
     source = p.add_mutually_exclusive_group()
     source.add_argument(
+        "--shapes",
+        action="store_true",
+        help="Compare fresh 512 + 127, a late edit split, and 256 + 127 partitions",
+    )
+    source.add_argument(
         "--receipt-batch", type=int, choices=(0, 1), help="Check one native-KV log cohort"
     )
     source.add_argument(
@@ -406,8 +453,12 @@ if __name__ == "__main__":
     run(
         a.model,
         a.cases or ["retention-1", "edit-1"],
-        [tuple(map(int, v.split("g"))) for v in a.formats or ("16g64", "8g64", "4g64", "4g32")],
+        [
+            tuple(map(int, v.split("g")))
+            for v in a.formats or (("16g64",) if a.shapes else ("16g64", "8g64", "4g64", "4g32"))
+        ],
         a.indent,
         a.receipt_batch,
         a.free_log,
+        a.shapes,
     )

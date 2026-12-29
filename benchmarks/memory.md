@@ -124,6 +124,32 @@ python -m scripts.check_streamed qwen27 --cases retention-8 edit-1 edit-8 --inde
 python -m scripts.check_hybrid
 ```
 
+### Which prefill changes matter on the hybrid model?
+
+We repeated eight valid, indented edit actions across all 64 layers of the
+4-bit Qwen3.8-27B checkpoint at native KV precision. Each arm starts empty
+with the same prompt and candidate IDs. The first arm processes chunks of
+512 followed by 127 rows before the last input token. The second splits
+those 127 into 116 and 11 as a late edit checkpoint might. The third reduces
+the large chunks to 256, as under memory pressure. The final input and each
+following candidate token are evaluated individually.
+
+The normalized hidden vectors changed in **both alternative partitions on
+all eight examples**. All 404 greedy choices including stops matched the
+indented candidate in each arm. Four alternate replacements without leading
+spaces disagreed at token 16 on all three paths. Later positions on those
+alternatives use a forced prefix, so they do not establish what the model
+would generate. [All 36 observations](agent/shapes27.csv) include an
+eight-layer forward control. This is a limited text diagnostic with fresh
+state, no MTP and no serving latency claim. The [4B counterexample](serving.md#same-prompt-different-patch)
+is a reason to verify on the target model.
+
+```sh
+python -m scripts.check_streamed qwen27 --shapes --cases edit-1 edit-2 edit-3 edit-4
+python -m scripts.check_streamed qwen27 --shapes --indent --cases edit-1 edit-2 edit-3 edit-4
+python -m scripts.check_streamed qwen27 --shapes --indent --cases edit-5 edit-6 edit-7 edit-8
+```
+
 ## Numerical controls
 
 [Key reads](agent/keyreads.csv) include 232 synthetic MLX checks across two query layouts, two group sizes, two KV precisions and multiple lengths. The optimized single-query path matched both the key scores and the final attention output exactly. It retains MLX's original softmax and value reductions. Timings include microbenchmarks of the attention call only. [One real 4B editing task](agent/attention4.csv) passed on both paths across two cold and retry pairs per path. An earlier fused online-softmax prototype failed both edits in its single comparison despite passing recall. That prototype was removed.

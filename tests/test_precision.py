@@ -10,6 +10,22 @@ from .support import HYBRID, PLAN
 
 
 class PrecisionProbeTests(TestCase):
+    def test_shape_controls_repartition_only_the_prompt(self):
+        baseline = Trial("tiny", [8] * 963, [1, 2, 3], 0)
+        for name, shape in (
+            ("plain", [512, 450]),
+            ("tail", [512, 323, 127]),
+            ("small", [256, 256, 256, 67, 127]),
+            ("fork", [512, 323, 116, 11]),
+        ):
+            pairs = list(spans(replace(baseline, shape=name)))
+            self.assertEqual([j - i for i, j in pairs], shape + [1, 1, 1])
+            self.assertEqual([i for i, j in pairs], [0] + [j for i, j in pairs[:-1]])
+            self.assertEqual(pairs[-1][1], 965)
+        for change in (dict(shape="other"), dict(prompt=[1] * 74, shape="fork")):
+            with self.assertRaises(ValueError):
+                list(spans(replace(baseline, **change)))
+
     def test_conditional_paths_valid_and_end_before_the_last_candidate_token(self):
         for q in (*edits(), *retention()):
             t = parse(MESSAGE, dict(model="spec", **q.body), HYBRID, replace(PLAN, output=512))
