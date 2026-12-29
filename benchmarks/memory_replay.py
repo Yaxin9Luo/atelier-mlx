@@ -501,6 +501,31 @@ def client_windows(root):
     return report
 
 
+def symbol_answers(root):
+    rows = table("symbol_answers", "case arm", root)
+    names = {"python", "json", "yaml", "cn", "cli", "call", "prose", "marked"}
+    require(len(rows) == 3 * len(names), "Incomplete field probes")
+    report = {}
+    for arm in ("full", "base", "symbols"):
+        group = [rows[n, arm] for n in sorted(names)]
+        for row in group:
+            whole = arm == "full"
+            require(row["cuts"] == (0 if whole else 3), "Wrong number of cuts")
+            require(row["excerpts"] == 2 * row["cuts"], "Wrong number of tool results")
+            require(row["stale_visible"] == int(whole), "Unexpected old value")
+            require(row["value_visible"] in (0, 1) and 0 <= row["symbol_lines"] <= 1, "Invalid match")
+            require(row["exact4"] in (0, 1) and 0 < row["output4"] <= 32, "Missing answer")
+            for model in ("input4", "input27"):
+                require(0 < row[model] <= (16384 if whole else 4096) - 512, "Field input exceeds budget")
+                if arm == "symbols":
+                    require(row[model] >= rows[row["case"], "base"][model], "Unexpected input reduction")
+        report[arm] = {
+            k: sum(x[k] for x in group)
+            for k in ("input4", "input27", "value_visible", "symbol_lines", "exact4")
+        }
+    return report
+
+
 def symbol_cli(root):
     """Compare literal retention, not generated answers or accelerator work."""
     rows = table("symbol_cli", "verified_reads early excerpts focus", root)
@@ -566,6 +591,7 @@ def analyze(root=EVIDENCE):
         branch_encoding=branch_encoding(root),
         client_windows=client_windows(root),
         symbol_cli=symbol_cli(root),
+        symbol_answers=symbol_answers(root),
     )
 
 

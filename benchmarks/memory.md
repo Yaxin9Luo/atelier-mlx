@@ -57,6 +57,23 @@ python -m scripts.check_native_compact qwen27 --compare-tools --parts 8
 python -m scripts.check_native_compact qwen27 --compare-tools --parts 24
 ```
 
+### Can the model read a retained value?
+
+Eight constructed histories ask for the last value of a setting from the first tool result. Six have unmarked assignments or calls, one uses prose only, and one has a labeled decision. Each contains an earlier value or a similar name. The final request is decoded once per arm in a fresh Qwen3-4B cache. Scores require the exact digits, with no tool calls. The [final inputs and answer flags](agent/symbol_answers.csv) record both tokenizers and the actual 4B generations.
+
+| Supplied input | Correct source fragment visible | 4B exact | 4B positions | 27B positions |
+| --- | ---: | ---: | ---: | ---: |
+| Whole log | 8/8 | 6/8 | 63,446 | 65,419 |
+| Tool excerpts | 1/8 | 1/8 | 25,998 | 28,015 |
+| Excerpts plus requested names | 7/8 | 7/8 | 26,056 | 28,081 |
+
+Position totals sum the eight final prompts per arm. The two short arms used three cuts over eight requests and preserved the same last two tool results. Name matching kept six additional values for 58 extra positions on 4B and 66 on 27B. Both excerpt policies dropped the prose-only fact. The whole log included both the old and the current settings. The 4B model missed the CLI option and the marked decision on that arm. These development probes isolate a specific risk of excerpting, with no inference about overall coding success.
+
+```sh
+python -m scripts.measure_receipts qwen4 --symbols
+python -m scripts.measure_receipts qwen27 --symbols --render-only
+```
+
 ### A short side question and a long client session
 
 With [4B and a 512 MiB idle budget](agent/turnback4.csv), a client grows a log, asks an unrelated question in the same session and returns to its previous question. A single saved cut lost the earlier rendering despite a RAM hit. Keeping matching cuts restored the original 2,527 positions. Both strategies passed all ten requests each, including a final retry. Two alternating laps give a latency example, with other work active on the Mac.
