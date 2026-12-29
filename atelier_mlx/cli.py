@@ -7,6 +7,7 @@ import os
 import shlex
 import signal
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 from . import __version__
@@ -83,6 +84,11 @@ def parser():
     launch.add_argument("--block", type=int, choices=(1, 2, 3))
     launch.add_argument("--mode", choices=("off", "low", "medium", "xhigh"), default="off")
     launch.add_argument("--no-profile", action="store_true")
+    launch.add_argument(
+        "--cache-edits",
+        action="store_true",
+        help="hybrid only: spend extra prefill and memory to reuse repeated edits near the end",
+    )
     launch.add_argument(
         "--ssd-mib",
         type=number(0, 32768),
@@ -332,11 +338,13 @@ def execute(a):
                 )
 
             print(
-                "Synthetic prefix test. One warm-up, four measured requests per pass. SSD off.",
+                "Synthetic prefix test. Startup and warm-up excluded. Four requests per pass. SSD off.",
                 flush=True,
             )
             data = benchmark(spec, hw, plan, a.repeat, profile, progress)
             save(home() / "runs" / (data["info"]["id"] + ".json"), data)
+            if data["system"]["timing_unstable"]:
+                print("Memory pressure or swap changed, or counters unavailable. Speed ratios withheld.")
             for item in data["info"]["benchmark"]:
                 outcome = (
                     f"{item['paired']:.2f}x TTFT · {item['overall']:.2f}x total"
@@ -363,6 +371,10 @@ def execute(a):
             plan, profile = choose_plan(
                 spec, hw, a.context, a.max_output, a.prefill, a.block, not a.no_profile
             )
+            if a.cache_edits:
+                if not spec.vision:
+                    raise ValueError("--cache-edits requires a hybrid model. Text KV can already rewind")
+                plan = replace(plan, cache_edits=True)
             gateway = Gateway(
                 spec,
                 plan,

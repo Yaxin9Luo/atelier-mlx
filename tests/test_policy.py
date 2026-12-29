@@ -78,6 +78,24 @@ class PolicyTests(HomeTest):
             with self.assertRaises(ValueError):
                 p.check(n, cap)
 
+    def test_edit_checkpoint_is_an_explicit_hybrid_option(self):
+        default = policy(HYBRID, MAC)
+        self.assertFalse(default.cache_edits)
+        self.assertNotIn("cache_edits", default.public())
+        args = cli.parser().parse_args(["serve", "spec", "--cache-edits", "--no-profile"])
+        with (
+            patch("atelier_mlx.cli.Hardware.detect", return_value=MAC),
+            patch("atelier_mlx.cli.resolve", side_effect=[HYBRID, TEXT]),
+            patch("atelier_mlx.cli.require_runtime"),
+            patch("atelier_mlx.cli.signal.signal"),
+            patch("atelier_mlx.cli.serve") as serve,
+        ):
+            cli.execute(args)
+            self.assertTrue(serve.call_args.args[0].policy.public()["cache_edits"])
+            with self.assertRaisesRegex(ValueError, "hybrid"):
+                cli.execute(args)
+            serve.assert_called_once()
+
     def test_memory_and_unsupported_policy_guards(self):
         for kw in (dict(context=1000000), dict(block=2), dict(output=33000), dict(prefill=2)):
             with self.assertRaises(ValueError):

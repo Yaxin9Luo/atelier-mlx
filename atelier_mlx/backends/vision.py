@@ -6,6 +6,8 @@ from ..cache import Checkpoints, state_position
 from ..config import load_json
 from .pixels import Pixels, reserve
 
+MIN_EDIT_REUSE = 64
+
 
 class Vision:
     disk = None
@@ -18,8 +20,11 @@ class Vision:
 
         from .target_math import enable
 
-        self.model = load_model(spec.path)
+        # Validate the full checkpoint but materialize only the text path.
+        # The first picture evaluates the vision tower through Pixels._picture.
+        self.model = load_model(spec.path, lazy=True)
         self.model.eval()
+        mx.eval(self.model.language_model.parameters())
         self.draft = None
         self.tok = load_tokenizer(
             spec.path, eos_token_ids=load_json(spec.path / "config.json")["eos_token_id"]
@@ -31,7 +36,6 @@ class Vision:
             self.draft.eval()
             validate_drafter_compatibility(self.model, self.draft, kind)
             mx.eval(self.draft.parameters())
-        mx.eval(self.model.parameters())
         self.vision = Pixels(self.model, spec.path)
         self.bank = Checkpoints(self.model, extra=2, spacing=12288)
         self.restore = enable(self.model.language_model, "qk") if self.draft else None
@@ -113,7 +117,11 @@ class Vision:
         mx.random.seed(turn.seed)
         pos = matched
         # Intentionally keep prefill in bounded chunks and skip all unneeded logits.
-        reserve(state, n_in + 1024)
+        # The verifier may transiently move past the last requested token.
+        # Avoid reserving a 1K decode window for short replies and retries.
+        max_pos = n_in + turn.cap + block
+        initial = min(max_pos, n_in + 1024)
+        reserve(state, initial)
         while pos < n_in - tail:
             size = min(policy.chunk(pos), n_in - tail - pos)
             right = pos + size
@@ -131,12 +139,17 @@ class Vision:
             del x, features
             pos = right
             if pos == size:
-                reserve(state, n_in + 1024)
-            self.bank.progress(pos - matched, new)
+                reserve(state, initial)
+            # If an edit fell between checkpoints, keep the last natural
+            # chunk before that fork. A future sibling can then reuse it.
+            # Never split a matmul or copy a snapshot from the old branch.
+            next_end = min(pos + policy.chunk(pos), n_in - tail)
+            self.bank.progress(pos - matched, new, before_fork=pos <= reuse.common < next_end)
             update(phase="prefill", prefill_done=pos - matched)
             if n_in > 32768:
                 mx.clear_cache()
-        self.bank.boundary = pos or None
+        if pos > matched:
+            self.bank.boundary = pos
         if pos and pos not in self.bank.marks:
             self.bank._mark(pos)
         if state_position(state) != pos:
@@ -145,6 +158,20 @@ class Vision:
             self.disk.write(turn.scope, ids, anchors, pos, state, stats)
         mx.clear_cache()
         chunk = mx.array([ids[pos:]])
+        # A short fork inside the final chunk costs an extra model call on
+        # this edit. Only split on opt-in and when enough work can be reused.
+        lengths = [tail - 1] if tail > 1 else []
+        shared = reuse.common - pos
+        if policy.cache_edits and MIN_EDIT_REUSE <= shared < tail - 1:
+            lengths.append(shared)
+
+        def checkpoint(done, cache):
+            # MLX-VLM already evaluates the tail up to its last token. Capture
+            # the matching GDN state here, before any speculative decode.
+            if cache is not state or done not in lengths:
+                raise ValueError("Inconsistent tail checkpoint")
+            self.bank.progress(pos + done - matched, new, before_fork=done != tail - 1)
+
         series = generate_step(
             chunk,
             m,
@@ -156,6 +183,8 @@ class Vision:
             seed=turn.seed,
             max_tokens=turn.cap,
             prompt_cache=state,
+            prompt_cache_checkpoint=checkpoint,
+            prompt_cache_checkpoint_lengths=lengths,
             draft_model=self.draft if block > 1 else None,
             draft_kind="mtp",
             draft_block_size=block,
@@ -176,13 +205,15 @@ class Vision:
                 generated.append(token)
                 k = len(generated)
                 total = n_in + k
-                if k == 1 or total >= last_mark + 512:
+                # A second GDN checkpoint one position later would retain a
+                # full extra recurrent state for almost no additional reuse.
+                if (k == 1 and n_in - 1 not in self.bank.marks) or total >= last_mark + 512:
                     held = state_position(state)
                     if held <= total:
                         self.bank._mark(held)
                         last_mark = held
                 if total >= next_alloc:
-                    reserve(state, total + 2048)
+                    reserve(state, min(max_pos, total + 2048))
                     next_alloc = total + 1792
                 eos = token in self.tok.eos_token_ids
                 last = eos or k == turn.cap

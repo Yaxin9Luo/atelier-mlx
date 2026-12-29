@@ -94,9 +94,13 @@ class Checkpoints:
         if state_position(self.state) != n:
             raise ValueError("checkpoint offset mismatch")
         self.marks[n] = save_linear(self.state)
-        # The prefill boundary often survives a reformatted tool response.
+        # Keep the original suffix boundary for edits and the final prefill
+        # checkpoint for exact retries, even when a long decode adds marks.
         if len(self.marks) > self.extra + 2:
-            del self.marks[min(k for k in self.marks if k != self.boundary)]
+            protected = {self.boundary}
+            if self.extra:
+                protected.add(self.prompt_end - 1)
+            del self.marks[min(k for k in self.marks if k not in protected)]
 
     def begin(self, owner, ids, images, make_empty):
         if owner is not self.owner or not ids:
@@ -141,7 +145,10 @@ class Checkpoints:
             self.clear()
         if not images or (self.pin and self.pin[0] > n):
             self.pin = None
-        self.boundary = n or None
+        # On a one-token replay the earlier boundary is still useful for
+        # the *next* request if the client then edits its final question.
+        if n != len(ids) - 1 or self.boundary not in self.marks:
+            self.boundary = n or None
         self.prompt_end = len(ids)
         self.ids = list(ids)
         self.images = list(images)
@@ -150,9 +157,11 @@ class Checkpoints:
         self.next_mark = n + self.spacing
         return Reused(state, n, prefix, reason, sorted(choices))
 
-    def progress(self, done, total):
+    def progress(self, done, total, *, before_fork=False):
         n = self.begun + done
-        if 0 < done < total and (done == total - 1 or (self.extra and n >= self.next_mark)):
+        if 0 < done < total and (
+            done == total - 1 or (self.extra and (before_fork or n >= self.next_mark))
+        ):
             self._mark(n)
             self.next_mark = n + self.spacing
 

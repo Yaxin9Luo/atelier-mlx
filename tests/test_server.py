@@ -169,7 +169,10 @@ class HTTPTests(HomeTest):
             eventually(lambda: self.app.queue.qsize() == 1)
             try:
                 self.assertEqual(self.call(CHAT, BODY)[0], 429)
-                health = json.loads(self.call("/health", authorize=False)[1])
+                status, body = self.call("/health", authorize=False)
+                health = json.loads(body)
+                self.assertEqual((status, health["state"]), (200, "busy"))
+                self.assertEqual(self.call("/ready", authorize=False)[0], 503)
                 self.assertEqual(health["waiting"], 1)
                 self.assertEqual(self.worker.seen, ["hold"])
             finally:
@@ -177,6 +180,18 @@ class HTTPTests(HomeTest):
             self.assertEqual([a.result()[0], b.result()[0]], [200, 200])
         self.assertEqual(self.worker.seen, ["hold", BODY["messages"][0]["content"]])
         self.assertEqual(self.app.monitor.total, 2)
+
+    def test_health_board_and_admission_agree_on_memory_pressure(self):
+        for level, state, ready, admission in ((2, "pressure", 503, 429), (1, "ready", 200, 200)):
+            with patch("atelier_mlx.telemetry.sample", return_value={"pressure": level}):
+                self.app.monitor.refresh()
+                status, body = self.call("/health", authorize=False)
+                self.assertEqual((status, json.loads(body)["state"]), (200, state))
+                status, body = self.call("/ready", authorize=False)
+                self.assertEqual((status, json.loads(body)["state"]), (ready, state))
+                board = self.call("/api/status", headers={"X-Atelier": "board"})
+                self.assertEqual(json.loads(board[1])["state"], state)
+                self.assertEqual(self.call(CHAT, BODY)[0], admission)
 
     def test_status_and_export_never_include_generated_or_client_text(self):
         self.assertEqual(self.call(MESSAGE, BODY)[0], 200)

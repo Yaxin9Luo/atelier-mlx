@@ -39,4 +39,4 @@ At 5,029 positions with greedy sampling, width 2 finished slightly ahead of widt
 
 ### What the current checkout covers
 
-`scripts/check_hybrid.py` checks the mechanics on small randomly initialized models. `./atelier tune qwen27` performs a separate local calibration with synthetic inputs when a user has installed the vision runtime and registered the full checkpoint and draft. It does not reconstruct the historical inputs or validate the figures above. A new server-level claim for 27B needs a fresh paired run on the standalone release.
+`scripts/check_hybrid.py` checks the mechanics on small randomly initialized models. `./atelier tune qwen27` performs a separate local calibration with synthetic inputs when a user has installed the vision runtime and registered the full checkpoint and draft. It does not reconstruct the historical inputs or validate the figures above. The [standalone 27B test](prefix27.md) compares two prefix cache implementations with the same MTP settings.

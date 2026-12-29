@@ -6,12 +6,25 @@ from tempfile import TemporaryDirectory
 
 from playwright.sync_api import sync_playwright
 
+from atelier_mlx.bench import summarize
 from atelier_mlx.report import demo, export
 
 
 def run():
     with TemporaryDirectory() as temp, sync_playwright() as api:
-        archive = export(demo(), Path(temp) / "preview.html")
+        fixture = demo()
+        fixture["info"]["startup"] = dict(load_s=3.72, warmup_s=1.12, ready_s=4.91)
+        archive = export(fixture, Path(temp) / "preview.html")
+        fixture["rows"] = fixture["rows"][:4]
+        for row, case in zip(fixture["rows"], ("cold", "repeat", "suffix", "control"), strict=True):
+            row.update(scenario=case, input=4096, output=96, exact=1)
+            if case in ("cold", "control"):
+                row["reused"] = 0
+        fixture["info"]["benchmark"] = summarize(fixture["rows"], stable=False)
+        fixture.update(
+            state="replay", total=4, system=dict(pressure=1, peak_pressure=2, timing_unstable=True)
+        )
+        noisy = export(fixture, Path(temp) / "noisy.html")
         browser = api.chromium.launch(executable_path=os.environ.get("ATELIER_BROWSER"))
         files = Path(".local")
         files.mkdir(exist_ok=True)
@@ -42,6 +55,7 @@ def run():
             page.locator("#chart").press("ArrowLeft")
             page.locator("#chart").press("Enter")
             assert "#020" in page.locator("#currentTitle").inner_text()
+            assert "需计算" in page.locator("#detail").inner_text()
             page.locator("#all").click()
             page.locator("#filter").select_option("image")
             assert 0 < page.locator("#table tr[data-id]").count() < 21
@@ -50,9 +64,16 @@ def run():
             page.locator("#latest").click()
             page.locator("[data-screen=tuning]").click()
             assert "MTP" in page.locator("#config").inner_text()
+            assert "4.91 s" in page.locator("#config").inner_text()
             fits()
             page.locator("[data-screen=overview]").click()
             page.screenshot(path=files / f"dark-{w}.png")
+            page.goto(noisy.as_uri())
+            page.locator("#warning").wait_for()
+            assert "不报告加速比" in page.locator("#warning").inner_text()
+            assert page.locator("#benchmark").inner_text().count("不报告加速比") == 2
+            assert "采样峰值压力" in page.locator("#system").inner_text()
+            fits()
             assert not problems, problems
             page.close()
             print("pass", w, h)

@@ -23,6 +23,7 @@ from pathlib import Path
 from .config import home, private_dir, save
 from .engine import Engine
 from .protocol import COUNT, MAX_BODY, PATHS, Invalid, Turn, compact, parse, strict_json
+from .startup import loaded_engine
 from .telemetry import Monitor
 from .wire import Wire, error_body
 
@@ -81,11 +82,17 @@ class Gateway:
         self.last = self.started
         self.snapshots = None
 
+    @property
+    def availability(self):
+        if self.stopping.is_set():
+            return "stopping"
+        state = self.monitor.availability
+        return "busy" if state == "ready" and self.queue.full() else state
+
     def submit(self, job):
-        if self.stopping.is_set() or self.monitor.state != "ready":
-            return 503
-        if self.monitor.system.get("pressure", 0) >= 2:
-            return 429
+        state = self.availability
+        if state != "ready":
+            return 429 if state in ("pressure", "busy") else 503
         try:
             self.queue.put_nowait(job)
         except queue.Full:
@@ -97,7 +104,7 @@ class Gateway:
         mon = self.monitor
         if job.cancel.is_set():
             return
-        if mon.system.get("pressure", 0) >= 2:
+        if mon.system.get("pressure") != 1:
             job.send("error", 429)
             return
         if job.route == COUNT:
@@ -151,13 +158,22 @@ class Gateway:
 
     def work(self, make_engine=Engine):
         mon = self.monitor
-        engine = make_engine(self.spec, self.policy)
+        try:
+            with loaded_engine(self.spec, self.policy, make_engine, mon, self.stopping) as engine:
+                self.dispatch(engine)
+        finally:
+            self.stopping.set()
+
+    def dispatch(self, engine):
+        mon = self.monitor
         if self.snapshots:
             engine.backend.disk = self.snapshots
         self.last = time.monotonic()
         mon.state = "ready"
         mon.persist()
-        print("Ready. Ctrl+C to unload.", flush=True)
+        print(
+            f"Ready. Model startup {mon.info['startup']['ready_s']:.2f}s. Ctrl+C to unload.", flush=True
+        )
         try:
             while not self.stopping.is_set():
                 if mon.abort:
@@ -179,7 +195,6 @@ class Gateway:
                     self.queue.task_done()
         finally:
             self.stopping.set()
-            engine.close()
 
 
 class HTTP(http.server.ThreadingHTTPServer):
@@ -287,9 +302,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         elif self.route == "/api/status":
             if self.headers.get("X-Atelier") != "board":
                 return self.failure(403)
-            self.respond(200, self.app.monitor.snapshot())
-        elif self.route == "/health":
-            self.respond(200, dict(state=self.app.monitor.state, waiting=self.app.queue.qsize()))
+            self.respond(200, dict(self.app.monitor.snapshot(), state=self.app.availability))
+        elif self.route in ("/health", "/ready"):
+            state = self.app.availability
+            status = 200 if self.route == "/health" or state == "ready" else 503
+            self.respond(status, dict(state=state, waiting=self.app.queue.qsize()))
         elif self.route == "/v1/models":
             self.respond(
                 200,

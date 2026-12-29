@@ -1,6 +1,7 @@
 import csv
 import unittest
 from pathlib import Path
+from statistics import median
 
 from atelier_mlx.report import standalone
 from benchmarks import replay
@@ -21,6 +22,37 @@ class PublishedSamples(unittest.TestCase):
             self.assertEqual((item["count"], item["matched"]), (3, 3))
             self.assertEqual((item["positions"], item["total"]), (3 * count, 3 * 2198))
             self.assertAlmostEqual(item["overall"], ratio, places=2)
+
+    def test_resident_27b_paths_are_paired_before_reporting_retry_gain(self):
+        with (replay.ROOT / "m4-max-qwen3.8-27b-prefix.csv").open(encoding="utf-8", newline="") as fp:
+            rows = list(csv.DictReader(fp))
+        self.assertEqual(len(rows), 20)
+        self.assertEqual([int(r["sequence"]) for r in rows], list(range(1, 21)))
+        self.assertEqual(
+            [r["path"] for r in rows[::5]], ["6fc9532", "checkpoint", "checkpoint", "6fc9532"]
+        )
+        references = set()
+        for row in rows:
+            self.assertEqual((row["input"], row["output"]), ("2203", "48"))
+            variant = row["input_variant"]
+            self.assertEqual(row["agreement"], "exact" if variant in references else "reference")
+            references.add(variant)
+        self.assertEqual(references, {"0", "1"})
+        old, new = (
+            [r for r in rows if r["path"] == version and r["scenario"] == "repeat"]
+            for version in ("6fc9532", "checkpoint")
+        )
+        pairs = list(zip(old, new, strict=True))
+        self.assertEqual(len(pairs), 6)
+        for a, b in pairs:
+            self.assertEqual((a["lap"], a["input_variant"]), (b["lap"], b["input_variant"]))
+            self.assertEqual((a["reused"], b["reused"]), ("2075", "2202"))
+        note = (replay.ROOT / "prefix27.md").read_text(encoding="utf-8")
+        for field in ("ttft_s", "seconds"):
+            paired = median(float(a[field]) / float(b[field]) for a, b in pairs)
+            self.assertIn(f"{paired:.2f}×", note)
+            times = [median(float(r[field]) for r in group) for group in (old, new)]
+            self.assertIn(f"{times[0]:.3f} → {times[1]:.3f} s", note)
 
     def test_27b_archived_rates_use_same_input_and_temperature(self):
         with (replay.ROOT / "mtp27-historical.csv").open(encoding="utf-8", newline="") as handle:

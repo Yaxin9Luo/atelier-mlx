@@ -12,6 +12,8 @@ from . import __version__
 from .config import home, load_json, packages, policy, pressure, save
 from .engine import Engine, noop
 from .protocol import CHAT, parse
+from .startup import loaded_engine
+from .telemetry import timing_window
 
 VERSION = 1
 MIN_GAIN = 1.05
@@ -107,8 +109,7 @@ def calibrate(spec, hw, repeat=2, notify=noop, make_engine=Engine):
     options = [1, 2, 3] if spec.draft else [ref.prefill, 128, 1024]
     rows = []
     pin = {}
-    engine = make_engine(spec, ref)
-    try:
+    with loaded_engine(spec, ref, make_engine) as engine, timing_window() as system:
         for label, prompt in prompts().items():
             turn = parse(
                 CHAT,
@@ -144,19 +145,19 @@ def calibrate(spec, hw, repeat=2, notify=noop, make_engine=Engine):
                     )
                     rows.append(row)
                     notify(label, lap, axis, opt, row)
-        pick, report = decide(rows, options)
-        profile = dict(
-            schema=VERSION,
-            key=key(spec, hw),
-            when=time.time(),
-            axis=axis,
-            pick=pick,
-            baseline=options[0],
-            repeats=repeat,
-            report=report,
-            rows=rows,
-        )
-        save(path_for(spec), profile)
-        return profile
-    finally:
-        engine.close()
+    if system["timing_unstable"]:
+        raise ValueError("Unstable or missing memory counters. No calibration written")
+    pick, report = decide(rows, options)
+    profile = dict(
+        schema=VERSION,
+        key=key(spec, hw),
+        when=time.time(),
+        axis=axis,
+        pick=pick,
+        baseline=options[0],
+        repeats=repeat,
+        report=report,
+        rows=rows,
+    )
+    save(path_for(spec), profile)
+    return profile

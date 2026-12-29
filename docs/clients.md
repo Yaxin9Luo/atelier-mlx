@@ -72,8 +72,11 @@ macOS 上可用下面两条命令。第一条使用临时回声服务，第二�
 | `POST /v1/messages/count_tokens` | 应用模板、按图像尺寸估算真实展开数，不运行视觉编码器 |
 | `POST /v1/chat/completions` | messages、内联 data URL、function、SSE、可选 usage |
 | `POST /v1/responses` | instructions、input、function_call 和 function_call_output、namespace、HTTP SSE |
-| `GET /health` | 当前服务状态及排队数，不含模型内容 |
+| `GET /health` | 服务进程仍能响应时返回 200，附当前状态与排队数 |
+| `GET /ready` | 只有当前可接单才返回 200，其余状态返回 503，附当前状态与排队数 |
 | `GET /api/status` | 本机看板指标，需请求头 `X-Atelier: board`，不含凭据 |
+
+启动脚本可轮询 `/ready`。状态 `starting` 代表加载，`warming` 代表内部预热，`pressure` 表示内存压力或读数不可用，`busy` 表示队列已满，`stopping` 表示正在卸载。只有 `ready` 开放接单。探测结果不预留队列位置，请求到达时仍会重新判断。启动或退出期间也可用 `/health` 判断进程是否响应。
 
 - 单次一个回答。可传 `temperature`、`top_p`、`seed`、`stream`，并使用对应协议的输出上限。缺省采样参数为 0.5、0.91 和 8482，未指定上限时最多 1,024 个输出 token。`ask` 默认请求 256。
 - 视觉路径支持 `enable_thinking: false` 和 `reasoning_effort` 的 `low`、`medium`、`xhigh`，也可放入 `chat_template_kwargs`。只有这些明确的字段控制模板。默认关闭。4B 文本路径只接收关闭模式。思考会消耗输出预算，过滤后的回答可能为空。

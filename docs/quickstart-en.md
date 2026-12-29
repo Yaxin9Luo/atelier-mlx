@@ -38,6 +38,12 @@ For a local Chat Completions call with the Python standard library, run this fro
 
 The server accepts `POST /v1/messages`, `POST /v1/chat/completions` and `POST /v1/responses`, including HTTP streaming and declared functions. Include the complete history on every request. Supply an `Authorization: Bearer …` or `x-api-key` header. Remote images, hosted tools, `previous_response_id`, strict structured outputs and WebSockets are outside the supported subset. See [Claude Code and Codex CLI shell examples](clients.md).
 
+Use `GET /ready` before the first request. It returns HTTP 200 when the worker can admit work and 503 while loading, warming, waiting for memory, draining or at queue capacity. `GET /health` stays a liveness check. Both return `state` and `waiting`. A successful probe cannot reserve a queue slot.
+
+Hybrid models run a private, capped warm-up before admitting requests. The runtime clears that state before enabling SSD snapshots. A persistent warning, critical pressure or excessive swap activity during startup stops the load. Close other memory-intensive workloads before retrying.
+
+For repeated variations of the last question on a shared document, try `./atelier serve qwen27 --cache-edits`. It can save a finer recurrent checkpoint inside the last 128 positions. The first edit can take longer and keep one more state in RAM. Later edits must share that prefix to benefit. This option changes prefill grouping and can affect floating-point results. Leave it off for one-off prompts. Full-attention text models already rewind to individual positions.
+
 ## Measure
 
 With the server stopped, `./atelier bench qwen4 --repeat 3 --open` compares two kinds of prefix reuse with empty caches. It excludes model loading and a warm-up. Identical generated token IDs are required for timing ratios. `./atelier tune qwen4` separately calibrates prefill chunks on short synthetic prompts. With a draft head, `tune` compares verification widths instead. Use `--no-profile` on the next launch to ignore the result.

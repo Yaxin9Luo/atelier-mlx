@@ -121,9 +121,9 @@ def exercise(path):
 
     backend = construct(path)
 
-    def window(ids, width, images=()):
-        turn = SimpleNamespace(images=list(images), temp=0, seed=77, top_p=1.0, cap=8, scope="fixture")
-        policy = Policy(2048, 32, 128, width, width)
+    def window(ids, width, images=(), *, cap=8, step=128, edits=False):
+        turn = SimpleNamespace(images=list(images), temp=0, seed=77, top_p=1.0, cap=cap, scope="fixture")
+        policy = Policy(2048, cap, step, width, width, cache_edits=edits)
         estimated = backend.estimate(ids, turn.images)
         full, anchors = backend.expand(ids, turn.images)
         assert estimated == len(full)
@@ -134,15 +134,65 @@ def exercise(path):
 
     seq = [(i % 127) + 10 for i in range(720)]
     first, _ = window(seq, 1)
-    for width in (2, 3):
+    for width in (1, 2, 3):
         backend.reset()
         agree, stats = window(seq, width)
         assert agree == first and stats["block"] == width
-    print("single, MTP 2, MTP 3: identical greedy tokens")
+        for _ in range(2):
+            replay, r = window(seq, width)
+            assert replay == first and r["reused"] == len(seq) - 1, r
+        edit, r = window(seq[:-5] + [6] * 5, width)
+        assert r["reused"] == len(seq) - 128, r
+        backend.reset()
+        fresh, _ = window(seq[:-5] + [6] * 5, width)
+        assert edit == fresh
+    print("single, MTP 2, MTP 3: exact replays and suffix edits match cold tokens")
+    for length, step in ((76, 32), (128, 128), (129, 512), (254, 64), (255, 128), (256, 128), (257, 32)):
+        backend.reset()
+        sample = seq[:length]
+        a, _ = window(sample, 3, step=step)
+        b, r = window(sample, 3, step=step)
+        assert a == b and r["reused"] == length - 1, r
+        for c in backend.bank.state:
+            if hasattr(c, "offset"):
+                assert c.keys.shape[2] <= length + 8 + 3 + c.step, c.keys.shape
+    print("short prompts and KV growth across page boundaries: passed")
+    # A 300-token change misses the 128-token tail. Its next sibling can
+    # resume from the natural 384-token boundary just before the edit.
+    backend.reset()
+    window(seq, 3)
+    _, miss = window(seq[:420] + [42] * 300, 3)
+    assert miss["reused"] == 0
+    sibling = seq[:420] + [43] * 300
+    hit, r = window(sibling, 3)
+    assert r["reused"] == 384 and len(backend.bank.marks) <= 4, r
+    backend.reset()
+    assert hit == window(sibling, 3)[0]
+    print("sibling edits: learned chunk matches cold tokens")
+    for width in (1, 3):
+        for enabled, shared in ((False, 700), (True, 700), (True, 655), (True, 656)):
+            backend.reset()
+            window(seq, width, edits=enabled)
+            b = seq[:shared] + [301] * (len(seq) - shared)
+            c = seq[:shared] + [302] * (len(seq) - shared)
+            y, r = window(b, width, edits=enabled)
+            assert r["reused"] == 592
+            z, r = window(c, width, edits=enabled)
+            assert r["reused"] == (shared if enabled and shared >= 656 else 592)
+            assert len(backend.bank.marks) <= 4
+            backend.reset()
+            assert window(b, width)[0] == y
+            backend.reset()
+            assert window(c, width)[0] == z
+    print("optional near-tail fork, threshold and one-step/MTP answers: passed")
+    backend.reset()
+    window(seq, 3)
     green, blue = pixel((10, 130, 50)), pixel((20, 100, 250))
     picture = seq + [1001, 1000, 1002, 33, 55]
-    _, r = window(picture, 3, [green])
+    original_picture, r = window(picture, 3, [green])
     assert r["reused"] > 0 and r["image_runs"] == 1
+    replay, r = window(picture, 3, [green])
+    assert replay == original_picture and r["reused"] == r["input"] - 1 and r["image_hits"] == 1
     pair = picture + [1001, 1000, 1002, 45, 67]
     _, r = window(pair, 3, [green, blue])
     assert r["image_hits"] == 1 and r["image_runs"] == 1

@@ -12,7 +12,8 @@ from statistics import median
 from .config import pressure
 from .engine import Engine, noop
 from .protocol import CHAT, parse
-from .telemetry import run_id, sanitize
+from .startup import loaded_engine
+from .telemetry import run_id, sanitize, timing_window
 
 CAP = 96
 
@@ -23,7 +24,7 @@ def synthetic(index):
     return f"Copy rows from this table without a heading.\n{lines}\nCopy exactly 25 consecutive rows starting from row {start:03}. Retain the exact formatting."
 
 
-def summarize(rows):
+def summarize(rows, *, stable=True):
     result = []
     for case, reference in (("repeat", "cold"), ("suffix", "control")):
         fresh = [r for r in rows if r["scenario"] == reference]
@@ -35,14 +36,18 @@ def summarize(rows):
         total = sum(r["input"] for r in warm)
         same = sum(r["exact"] for r in warm)
         # If any pair disagrees, keep its diagnostics but don't advertise a speedup.
-        valid = same == len(pairs) and all(
-            a["input"] == b["input"]
-            and a["output"] == b["output"] >= 16
-            and a["reused"] == 0
-            and b["reused"] > 0
-            and a["ttft_s"] > 0
-            and b["ttft_s"] > 0
-            for a, b in pairs
+        valid = (
+            stable
+            and same == len(pairs)
+            and all(
+                a["input"] == b["input"]
+                and a["output"] == b["output"] >= 16
+                and a["reused"] == 0
+                and b["reused"] > 0
+                and a["ttft_s"] > 0
+                and b["ttft_s"] > 0
+                for a, b in pairs
+            )
         )
         result.append(
             dict(
@@ -91,43 +96,48 @@ def benchmark(spec, hw, plan, repeat=2, profile=None, notify=noop, make_engine=E
     )
     if profile:
         info["calibration"] = {k: profile[k] for k in ("axis", "pick", "baseline", "report")}
-    engine = make_engine(spec, plan)
     rows = []
-    try:
+    with loaded_engine(spec, plan, make_engine) as engine:
+        # The short startup probe handles first allocation, not this workload's
+        # chunk shapes. Keep the workload warm-up out of measured windows too.
         engine.reset()
         engine.run(turns[0])
         check()
-        for lap in range(repeat):
-            i = lap % 2
-            trial = {}
-            for scenario, index in (("cold", i), ("repeat", i), ("suffix", 1 - i), ("control", 1 - i)):
-                if scenario in ("cold", "control"):
-                    engine.reset()
-                at = time.time()
-                result = engine.run(turns[index], keep_tokens=True)
-                check()
-                if not result.token_ids:
-                    raise ValueError("No generated token IDs in benchmark")
-                trial[scenario] = result.token_ids
-                row = sanitize(
-                    dict(
-                        result.stats,
-                        scenario=scenario,
-                        at=at,
-                        id=len(rows) + 1,
-                        route=CHAT,
-                        wait_s=0,
-                        status=200,
-                        mode="off",
+        with timing_window() as system:
+            for lap in range(repeat):
+                i = lap % 2
+                trial = {}
+                for scenario, index in (
+                    ("cold", i),
+                    ("repeat", i),
+                    ("suffix", 1 - i),
+                    ("control", 1 - i),
+                ):
+                    if scenario in ("cold", "control"):
+                        engine.reset()
+                    at = time.time()
+                    result = engine.run(turns[index], keep_tokens=True)
+                    check()
+                    if not result.token_ids:
+                        raise ValueError("No generated token IDs in benchmark")
+                    trial[scenario] = result.token_ids
+                    row = sanitize(
+                        dict(
+                            result.stats,
+                            scenario=scenario,
+                            at=at,
+                            id=len(rows) + 1,
+                            route=CHAT,
+                            wait_s=0,
+                            status=200,
+                            mode="off",
+                        )
                     )
-                )
-                rows.append(row)
-                notify(lap + 1, row)
-            rows[-3]["exact"] = int(trial["cold"] == trial["repeat"])
-            rows[-2]["exact"] = int(trial["control"] == trial["suffix"])
-    finally:
-        engine.close()
-    info["benchmark"] = summarize(rows)
+                    rows.append(row)
+                    notify(lap + 1, row)
+                rows[-3]["exact"] = int(trial["cold"] == trial["repeat"])
+                rows[-2]["exact"] = int(trial["control"] == trial["suffix"])
+    info["benchmark"] = summarize(rows, stable=not system["timing_unstable"])
     return dict(
         info=info,
         state="replay",
@@ -137,5 +147,5 @@ def benchmark(spec, hw, plan, repeat=2, profile=None, notify=noop, make_engine=E
         waiting=0,
         current=None,
         rows=rows,
-        system=dict(pressure=1),
+        system=system,
     )

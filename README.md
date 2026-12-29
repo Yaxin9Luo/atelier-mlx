@@ -17,9 +17,11 @@ Apple M4 Max, 36 GiB · Qwen3-4B-Instruct-2507, 4-bit · 96 tokens out · RAM on
 
 The gain comes from avoiding repeated prefill. A new prompt with little overlap, a long answer or a different model can give very different results. [Inspect all 12 measurements](benchmarks/m4-max-qwen3-4b.csv) or [read the method](benchmarks/README.md).
 
-### What about 27B decoding?
+### What changed for 27B?
 
-A separate **earlier prototype** tested multi-token prediction (MTP) on Qwen3.8-27B. With 7,077 input positions and greedy decoding, the median went from **20.24 to 32.05 tokens/s** with a verification width of three. At 5,029 positions, width two was slightly faster than three. [See all five conditions and the verifier fix](benchmarks/mtp27.md). These historical decode rates are separate from the 4B prefix measurements above. Full 27B performance in this checkout still needs verification.
+With the full 4-bit Qwen3.8-27B resident, an exact retry of a 2,203-token prompt reused **2,202 positions**. Against the previous engine, median time to first token fell from **1.093 s to 59 ms**. Generating a 48-token answer took **2.678 → 1.726 s**. The six paired retries matched token for token. Cold prompts and a single suffix edit showed no clear first-token gain. [See the 20 calls and test conditions](benchmarks/prefix27.md).
+
+A separate **earlier prototype** tested multi-token prediction (MTP) on Qwen3.8-27B. With 7,077 input positions and greedy decoding, the median went from **20.24 to 32.05 tokens/s** with a verification width of three. At 5,029 positions, width two was slightly faster than three. [See all five conditions and the verifier fix](benchmarks/mtp27.md). These historical decode rates are separate from the 4B prefix measurements above.
 
 ## Try it
 
@@ -71,7 +73,7 @@ The dashboard is in Chinese. Select **首字** for first-token latency and click
 | Path | Evidence |
 | --- | --- |
 | `qwen4` · MLX-LM | 4-bit text inference, streaming, function-call round trips, prefix reuse and a cross-process SSD restore on M4 Max. Claude Code and Codex CLI each passed a one-word local transport check. |
-| `qwen27` · MLX-VLM · experimental | [Qwen3.8-27B](https://huggingface.co/mlx-community/Qwen3.8-27B-4bit) with an optional [MTP draft head](https://huggingface.co/mlx-community/Qwen3.8-27B-MTP-4bit). Tiny randomly initialized MLX models exercise image changes, recurrent rollback and greedy multi-token verification. Full 27B performance in this standalone release remains unverified. |
+| `qwen27` · MLX-VLM · experimental | [Qwen3.8-27B](https://huggingface.co/mlx-community/Qwen3.8-27B-4bit) with an optional [MTP draft head](https://huggingface.co/mlx-community/Qwen3.8-27B-MTP-4bit). The vision tower is evaluated on the first image. For repeated edits to the last question, see [the optional edit checkpoint](docs/quickstart-en.md). |
 
 Checkpoints are [pinned by revision and weight digest](atelier_mlx/catalog.py). Model files, client binaries and cloud credentials are excluded. The short client checks cover protocol compatibility only.
 

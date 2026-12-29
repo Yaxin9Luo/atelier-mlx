@@ -36,7 +36,7 @@
     const a = vs.filter(Number.isFinite).sort((a, b) => a - b);
     return a.length ? (a[(a.length - 1) >> 1] + a[a.length >> 1]) / 2 : null;
   };
-  const nameOf = { cold: "冷启动", append: "续接", rewind: "回退", no_match: "重算", restore: "磁盘恢复" };
+  const nameOf = { cold: "冷前缀", append: "续接", rewind: "回退", no_match: "重算", restore: "磁盘恢复" };
   const stages = {
     done: "完成",
     prepare: "准备中",
@@ -118,7 +118,7 @@
     const system = [
       ["整机 GPU", fmt(s.gpu, "%", 0)],
       ["整机换出增量", fmt(s.swap_mib, " MiB", 0)],
-      ["内存压力", levels[s.pressure] || "未知"],
+      [s.peak_pressure == null ? "内存压力" : "采样峰值压力", levels[s.peak_pressure ?? s.pressure] || "未知"],
       ["等待队列", number(data.waiting) + " / " + number(data.info.capacity)],
       ["返回工具调用", number(sum(rows, "calls"))],
       ["图片复用", number(sum(rows, "image_hits")) + " / " + number(sum(rows, "images"))],
@@ -160,11 +160,20 @@
       ["本地磁盘缓存", data.info.ssd_mib ? number(data.info.ssd_mib) + " MiB" : "关闭"],
       ["默认思考档位", data.info.mode],
     ];
+    const startup = data.info.startup;
+    if (startup) {
+      summary.push(
+        ["模型加载", fmt(startup.load_s, " s", 2)],
+        ["内部预热", fmt(startup.warmup_s, " s", 2)],
+        ["加载至可接单", fmt(startup.ready_s, " s", 2)],
+      );
+    }
     const width = (v) => (v === 1 ? "单步" : "MTP " + v);
     const model = [
       ["模型架构", m.family],
       ["视觉输入", m.vision ? "支持" : "关闭"],
       ["草稿头", m.draft ? "已加载" : "未加载"],
+      ...(m.vision ? [["末尾改写缓存", p.cache_edits ? "已启用" : "关闭"]] : []),
       ["短上下文", width(p.block)],
       ["≥ " + number(p.threshold) + " 位置", p.context > p.threshold ? width(p.long_block) : "超出当前窗口"],
     ];
@@ -208,6 +217,7 @@
         : fmt(r.decode_tps, " tok/s", 1);
     const stats = [
       ["输入 · 复用", number(r.input) + " · " + percent(pct(r)).replace("&lt;", "<")],
+      ["复用 · 需计算", number(r.reused) + " · " + number(r.input - r.reused) + " token"],
       ["输出 · " + (r.phase === "prefill" ? "预填充进度" : "解码"), number(r.output) + " · " + speed],
       ["缓存 · 分块", (nameOf[r.cache] || "—") + " · " + number(r.step)],
       [
@@ -227,6 +237,9 @@
         ["磁盘用时 · 异常", fmt(r.disk_s, " s", 3) + " · " + number(r.disk_errors || 0)],
       );
     if (selected) {
+      if (Number.isFinite(r.common) && Number.isFinite(r.reused)) {
+        stats.push(["公共前缀 · 重算", number(r.common) + " · " + number(r.common - r.reused) + " token"]);
+      }
       stats.push(
         ["请求路径", r.route],
         ["首段可见文字", fmt(r.visible_s)],
@@ -352,6 +365,15 @@
     if (!data) return;
     const { model: m, hardware: h } = data.info;
     const live = !snap;
+    const phases = {
+      starting: "加载权重",
+      warming: "预热中",
+      ready: "在线",
+      busy: "队列已满",
+      pressure: "等待内存恢复",
+      stopping: "卸载中",
+      stopped: "已停止",
+    };
     const mode =
       data.state === "demo"
         ? "模拟数据"
@@ -359,10 +381,9 @@
           ? "离线回放"
           : paused
             ? "暂停刷新"
-            : data.state === "ready"
-              ? "在线"
-              : "载入中";
-    status(mode, data.state === "demo" ? "warn" : snap || paused ? "grey" : "");
+            : phases[data.state] || "载入中";
+    const blocked = live && !paused && ["pressure", "busy"].includes(data.state);
+    status(mode, blocked || data.state === "demo" ? "warn" : snap || paused ? "grey" : "");
     $("model").textContent = m.alias;
     $("bits").textContent = m.bits + "-bit";
     $("identity").textContent =
@@ -390,7 +411,10 @@
     $("freeze").textContent = paused ? "继续刷新" : "暂停刷新";
     const warnings = [];
     if (data.write_error) warnings.push("无法保存本地计数");
-    if (data.system.pressure >= 2) warnings.push("整机内存压力升高，暂缓接收新请求");
+    if (data.system.timing_unstable)
+      warnings.push("基准期间内存压力升高、发生换出或读数不全，保留用时，不报告加速比");
+    else if (data.system.pressure >= 2) warnings.push("整机内存压力升高，暂缓接收新请求");
+    else if (data.state === "pressure") warnings.push("内存压力读数不可用，暂缓接收新请求");
     if (data.total > data.rows.length + (data.current ? 1 : 0))
       warnings.push("已滚动保留最近 " + data.rows.length + " 条，请求统计仅限此窗口");
     if (!data.record && live) warnings.push("仅本次进程可见，未写入磁盘");

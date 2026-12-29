@@ -17,9 +17,11 @@ Apple M4 Max，36 GiB 统一内存，Qwen3-4B-Instruct-2507 4-bit，每次输出
 
 这里省下的是重复预填充时间。新问题与旧输入重合很少、回答很长或换用另一款模型时，效果会不同。[查看 12 条计时数据](benchmarks/m4-max-qwen3-4b.csv) · [查看测试方法](docs/verification.md)
 
-### 27B 的解码能快多少？
+### 27B 的改进在哪？
 
-拆库前的原型在 Qwen3.8-27B 上测试了多 token 预测（MTP）。输入 7,077 个位置、贪心解码时，验证块宽度从 1 改到 3，解码中位数从 **20.24 提升到 32.05 token/s**。在 5,029 个位置的贪心测试里，宽度 2 又略快于 3。[五组历史对照和验证器修正过程](benchmarks/mtp27.md)单独列出。这组历史解码数据和上面的 4B 前缀加速不能相乘，独立版完整 27B 的性能还需另测。
+独立版在同一份 4-bit Qwen3.8-27B 权重上做了新旧引擎对照。重试 2,203 个 token 的相同输入时，新版复用 **2,202 个位置**。首 token 中位等待从 **1.093 秒降至 59 毫秒**，生成 48 个 token 的总耗时中位数从 **2.678 秒降至 1.726 秒**。六对重试逐 token 一致。首次冷算和单次改写末尾没有明显的首 token 收益。[查看 20 次测量和测试条件](benchmarks/prefix27.md)。
+
+拆库前的原型在 Qwen3.8-27B 上测试了多 token 预测（MTP）。输入 7,077 个位置、贪心解码时，验证块宽度从 1 改到 3，解码中位数从 **20.24 提升到 32.05 token/s**。在 5,029 个位置的贪心测试里，宽度 2 又略快于 3。[五组历史对照和验证器修正过程](benchmarks/mtp27.md)单独列出。这组历史解码数据和上面的 4B 前缀加速不能相乘。
 
 ## 先试一下
 
@@ -70,7 +72,7 @@ python3 -m benchmarks.replay --open
 | 路径 | 已验证的内容 |
 | --- | --- |
 | `qwen4` · MLX-LM | 在 M4 Max 上跑通 4-bit 文本生成、流式接口、函数调用往返、前缀复用和跨进程恢复。Claude Code 和 Codex CLI 各通过一次单词回复测试，尚未评估完整编程任务。 |
-| `qwen27` · MLX-VLM · 实验性 | [Qwen3.8-27B](https://huggingface.co/mlx-community/Qwen3.8-27B-4bit) 可搭配 [MTP 草稿头](https://huggingface.co/mlx-community/Qwen3.8-27B-MTP-4bit)。用随机初始化的微型 MLX 模型验证了换图、循环状态回退和贪心多 token 验证。独立版完整 27B 性能仍待实测。 |
+| `qwen27` · MLX-VLM · 实验性 | [Qwen3.8-27B](https://huggingface.co/mlx-community/Qwen3.8-27B-4bit) 可搭配 [MTP 草稿头](https://huggingface.co/mlx-community/Qwen3.8-27B-MTP-4bit)。首次读图时加载视觉编码器。同一份资料要多次改写末尾提问时，可考虑[可选的分叉缓存](docs/architecture.md)。 |
 
 <details>
 <summary>试用 27B 路径</summary>

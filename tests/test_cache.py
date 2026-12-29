@@ -71,6 +71,29 @@ class BoundaryTests(TestCase):
         same = self.bank.begin(self.owner, self.ids, [], blank)
         self.assertEqual(same.n, len(self.ids) - 1)
 
+    def test_long_decode_and_exact_retries_preserve_suffix_boundary(self):
+        owner, bank = self.owner, self.bank
+        state = bank.begin(owner, self.ids, [], blank).cache
+        bank.boundary = 8
+        advance(state, 8)
+        bank.progress(8, 14)
+        advance(state, 13)
+        bank.progress(13, 14)
+        for _ in range(3):
+            for n in (14, 17, 19, 23, 29):
+                advance(state, n)
+                bank._mark(n)
+                self.assertLessEqual(len(bank.marks), 4)
+            bank.close([50] * 15)
+            replay = bank.begin(owner, self.ids, [], blank)
+            self.assertEqual(replay.n, 13)
+            self.assertEqual(replay.cache[1].cache[0].position, 13)
+            state = replay.cache
+        advance(state, 14)
+        bank.close([1])
+        changed = bank.begin(owner, self.ids[:-2] + [20, 21], [], blank)
+        self.assertEqual((changed.n, changed.cache[1].cache[0].position), (8, 8))
+
     def test_changed_media_backtracks_before_image(self):
         ids = [8, 9, 99, 99, 10, 99, 3]
         blobs = [dict(data="a"), dict(data="b")]

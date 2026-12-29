@@ -272,6 +272,7 @@ class Policy:
     block: int
     long_block: int
     threshold: int = 65536
+    cache_edits: bool = False
 
     def width(self, n):
         return self.long_block if n >= self.threshold else self.block
@@ -287,7 +288,11 @@ class Policy:
             raise ValueError("Request exceeds local input + output budget")
 
     def public(self):
-        return asdict(self)
+        data = asdict(self)
+        # The default plan participates in the existing SSD namespace.
+        if not self.cache_edits:
+            data.pop("cache_edits")
+        return data
 
 
 def policy(spec, hw, context=None, output=None, block=None, prefill=None):

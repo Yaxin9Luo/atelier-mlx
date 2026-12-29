@@ -55,6 +55,10 @@ def sample():
             m = re.search(b'"' + label + b'"=(\\d+)', raw)
             if m:
                 values[key] = int(m[1]) if key == "gpu" else round(int(m[1]) / MIB)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    # An unavailable GPU counter must not disable the swap guard.
+    try:
         vm = subprocess.check_output(["/usr/bin/vm_stat"], timeout=1)
         pages = re.search(rb"Swapouts:\s*(\d+)", vm)
         if pages:
@@ -62,6 +66,37 @@ def sample():
     except (OSError, subprocess.SubprocessError):
         pass
     return values
+
+
+@contextmanager
+def timing_window(interval=1.0):
+    """Detect transient system pressure without sampling on the token path."""
+    first = sample()
+    system = {}
+    stop = threading.Event()
+    peak = first["pressure"]
+    unstable = peak != 1
+
+    def poll():
+        nonlocal peak, unstable
+        while not stop.wait(interval):
+            level = pressure()
+            peak = max(peak, level)
+            unstable |= level != 1
+
+    watcher = threading.Thread(target=poll, name="atelier-bench-pressure", daemon=True)
+    watcher.start()
+    try:
+        yield system
+    finally:
+        stop.set()
+        watcher.join()
+        last = sample()
+        system["pressure"] = last["pressure"]
+        system["peak_pressure"] = max(peak, last["pressure"])
+        if "swap_mib" in first and "swap_mib" in last:
+            system["swap_mib"] = last["swap_mib"] - first["swap_mib"]
+        system["timing_unstable"] = unstable or last["pressure"] != 1 or system.get("swap_mib") != 0
 
 
 @contextmanager
@@ -83,6 +118,7 @@ def run_id():
 class Monitor:
     def __init__(self, info, record=True, limit=240):
         self.lock = threading.RLock()
+        self.sample_lock = threading.Lock()
         self.current = None
         self.rows = collections.deque(maxlen=limit)
         self.total = 0
@@ -94,6 +130,17 @@ class Monitor:
         self.fault = False
         self.swap = None
         self.abort = False
+        self.bad = 0
+
+    @property
+    def availability(self):
+        with self.lock:
+            if self.state == "ready":
+                if self.abort:
+                    return "stopping"
+                if self.system.get("pressure") != 1:
+                    return "pressure"
+            return self.state
 
     def begin(self, job):
         with self.lock:
@@ -134,7 +181,7 @@ class Monitor:
                 current = dict(self.current, seconds=round(time.monotonic() - self.start, 3))
             return dict(
                 info=self.info,
-                state=self.state,
+                state=self.availability,
                 waiting=self.waiting,
                 current=current,
                 rows=list(self.rows),
@@ -151,20 +198,29 @@ class Monitor:
             except (OSError, ValueError):
                 self.fault = True
 
-    def watch(self, stop):
-        bad = 0
-        while not stop.is_set():
+    def refresh(self, *, tick=False):
+        # Startup also samples synchronously. Serialize the entire read/publish
+        # pair so an older watcher sample cannot overwrite a newer ready check.
+        with self.sample_lock:
             data = sample()
             if "swap_mib" in data:
                 if self.swap is None:
                     self.swap = data["swap_mib"]
                 data["swap_mib"] = max(0, data["swap_mib"] - self.swap)
             level = data.get("pressure", 0)
-            bad = bad + 1 if level >= 2 else 0
             with self.lock:
                 self.system = data
-                if level >= 4 or (bad >= 3 and data.get("swap_mib", 0) > 3072):
+                if level < 2:
+                    self.bad = 0
+                elif tick:
+                    self.bad += 1
+                if level >= 4 or (self.bad >= 3 and data.get("swap_mib", 0) > 3072):
                     self.abort = True
+                return data
+
+    def watch(self, stop):
+        while not stop.is_set():
+            self.refresh(tick=True)
             stop.wait(2 if self.current else 4)
 
 
