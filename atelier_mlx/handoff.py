@@ -224,17 +224,34 @@ class Handoff:
             + json.dumps(status, sort_keys=True, separators=(",", ":"))
         )
 
-    def begin(self, next_request, *, count=None, budget=None, last_exchange=None, inspect=()):
+    def begin(
+        self,
+        next_request,
+        *,
+        count=None,
+        budget=None,
+        last_exchange=None,
+        inspect=(),
+        single_request=False,
+    ):
         """Explicit new phase. The client supplies the *current* task and every
         ongoing user condition in its contract. No automatic message deletion.
         """
         if not isinstance(next_request, str) or not next_request.strip():
             raise ValueError("Supply the next request")
-        messages = [
-            dict(role="user", content=self.contract),
-            dict(role="assistant", content=self.summary(inspect=inspect)),
-            dict(role="user", content=next_request),
-        ]
+        if type(single_request) is not bool:
+            raise ValueError("Expected a boolean request layout flag")
+        summary = self.summary(inspect=inspect)
+        if single_request:
+            # Only caller-authored text and compact, validated status fields.
+            # Never elevate tool output to user text, even during a rescue.
+            messages = [dict(role="user", content="\n\n".join((self.contract, summary, next_request)))]
+        else:
+            messages = [
+                dict(role="user", content=self.contract),
+                dict(role="assistant", content=summary),
+                dict(role="user", content=next_request),
+            ]
         if last_exchange is not None:
             messages.extend(complete_exchange(last_exchange))
         if count is not None or budget is not None:

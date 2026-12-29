@@ -90,6 +90,12 @@ class AgentResultsTests(TestCase):
         self.assertEqual(a["lookup4"]["0/rewrite"], [125.77, 177.32, 180.19])
         self.assertLess(max(v["completed"] for v in a["phases4"].values()), 4)
         self.assertEqual(a["phases4"]["feedback"]["refused"], 1)
+        layout = a["layouts4"]
+        for restart in (0, 1):
+            self.assertEqual([layout[f"0/{restart}/{one}/0"]["completed"] for one in (0, 1)], [3, 4])
+            self.assertEqual([layout[f"1/{restart}/{one}/0"]["completed"] for one in (0, 1)], [2, 2])
+        self.assertEqual(layout["1/1/1/1"]["followups"], 1)
+        self.assertEqual(layout["1/1/1/1"]["completed"], 2)
         self.assertEqual(a["edits"]["qwen27"]["prepend"], [75.604, 3.943, 14, 89975])
         self.assertEqual(a["edits"]["qwen4"]["replace"][-2:], [45001, 84153])
 

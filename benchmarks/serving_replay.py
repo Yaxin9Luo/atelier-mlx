@@ -172,6 +172,53 @@ def phases(root):
     return result
 
 
+def layouts(root):
+    rows = table("layout4", "reverse restart one follow phase", root)
+    result = {}
+    n = 0
+    for reverse in (0, 1):
+        for restart in (0, 1):
+            for one in (0, 1):
+                for follow in range(1 + reverse * restart * one):
+                    jobs = ["shipping.py", "booking.py", "quota.py", "renewal.py"][
+                        :: (-1 if reverse else 1)
+                    ]
+                    series = []
+                    for i, expected in enumerate(jobs, 1):
+                        r = rows[reverse, restart, one, follow, i]
+                        require(r["target"] == expected and r["cuts"] == i - 1, "Wrong phase")
+                        require(r["restored"] == int(i == 3 and restart), "Wrong client restart")
+                        require(r["remarks"] <= follow and 1 <= r["requests"] <= 8, "Invalid follow-up")
+                        require(
+                            r["input"] - r["reused"] + r["output"] == r["used_tokens"], "Invalid work"
+                        )
+                        if r["passed"]:
+                            events = r["events"].split()
+                            require(
+                                r["stop"] == "done" and "edit" in events and "pass" in events,
+                                "Invalid finish",
+                            )
+                            before = events[: events.index("edit")]
+                            require("policy" in before and "source" in before, "Missing reads")
+                            require(
+                                "pass" in events[len(events) - events[::-1].index("edit") :],
+                                "Missed tests",
+                            )
+                        series.append(r)
+                        if not r["passed"]:
+                            break
+                    n += len(series)
+                    result[f"{reverse}/{restart}/{one}/{follow}"] = dict(
+                        completed=sum_field(series, "passed"),
+                        output=sum_field(series, "output"),
+                        fresh=work(series),
+                        requests=sum_field(series, "requests"),
+                        followups=sum_field(series, "remarks"),
+                    )
+    require(n == len(rows), "Extraneous phases")
+    return result
+
+
 def file_edits(root):
     trials = table("files", "version model case", root)
     require(len(trials) == 28, "Missing file edit measurements")
@@ -202,6 +249,7 @@ def analyze(root=EVIDENCE):
         lookup4=lookup("4", root),
         ops4=operations("4", root),
         phases4=phases(root),
+        layouts4=layouts(root),
         edits=file_edits(root),
     )
 

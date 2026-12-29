@@ -60,6 +60,25 @@ In this fixture a fresh handoff preserves 766 positions. A rewritten log preserv
 
 On a machine with room for the full target, `python -m scripts.measure_roots qwen27` compares the old one-anchor policy to the dual policy. It checks both log cuts and handoffs, exact retry, policy changes and scope isolation. It stops on an output mismatch. For the RAM bound and SSD trade-off see [the memory guide](../docs/agent-memory.md).
 
+### When an explicit handoff changes the answer
+
+A separate [paired client test](agent/layout4.csv) holds Qwen3-4B, the system message, tool catalog, goals, phase checks, eight-call limit and 768-token output cap fixed. One variant uses a synthetic assistant turn for the host's checkpoint. The other packs the same contract, status and current instruction into one caller message. The last real tool exchange, if needed, remains separate. The server never changes roles. A restart reopens the manifest in a new scope before phase three. It does not reload the model.
+
+| File order | Client restart | Assistant turn, phases passed | Single request, phases passed | Output tokens in each run |
+|---|---|---:|---:|---:|
+| Original | No | 3/4 | 4/4 | 2,407 → 1,674 |
+| Original | Yes | 3/4 | 4/4 | 2,267 → 1,696 |
+| Reversed | No | 2/4 | 2/4 | 1,384 → 1,314 |
+| Reversed | Yes | 2/4 | 2/4 | 1,429 → 1,190 |
+
+Runs stop at the first failure. The reverse runs never attempted the fourth task. The original layout with a restart reached passing public tests on its last turn but did not finish within the limit. Both reversed layouts stopped after a failed edit on booking. In one additional reversed, restarted trial the client asked once for a correction after a failed check. Output grew from 1,190 to 2,180 tokens and the second attempt hit the cap. This diagnostic remains off by default. One run per cell on the same four small files is insufficient to recommend a default for other projects or models.
+
+Use `--context 4096 --max-output 768 --compact-tools` on the 4B server. Run each condition on its own clean service. Omit `--single-request` for the assistant checkpoint, add `--no-restart` to keep the scope constant, and add `--reverse` for the second order. Only the extra diagnostic uses `--follow-up`.
+
+```sh
+python -m scripts.check_long_agent --max-tokens 768 --focused --verify-reads --single-request
+```
+
 ## Edits inside one file
 
 CPU only. We put a 3,000-row synthetic code manifest in a single message. The control caches at message boundaries. The new path checks the exact tokenizer configuration, splits large messages at isolated newlines, caches lexical blocks and indexes intact messages. Six interleaved repetitions per input. Elapsed is the median for rendering, tokenization and commit in milliseconds. All token IDs matched the original full-template path, including 128 randomized boundary tests per tokenizer. The fixtures exceed typical serving windows and were never submitted to a model.

@@ -165,6 +165,7 @@ class Release:
                 isinstance(old, str)
                 and isinstance(new, str)
                 and old
+                and old != new
                 and source.count(old) == 1
                 and len(new) < 1024
             ):
@@ -199,14 +200,30 @@ class Release:
         )
 
     def passed(self):
-        before = self.events[: self.events.index("edit")] if "edit" in self.events else []
+        if "edit" not in self.events:
+            return False
+        before = self.events[: self.events.index("edit")]
+        last = len(self.events) - self.events[::-1].index("edit")
         return (
             "policy" in before
             and "source" in before
-            and "pass" in self.events
+            and "pass" in self.events[last:]
             and self.memory.verified(self.focus)
             and self.test(self.focus, final=True) == "PASS"
         )
+
+    def outstanding(self):
+        """Only report visible, verified client facts. No holdout in the loop."""
+        if self.focus in self.memory.checks and not self.memory.checks[self.focus]:
+            return (
+                f"The last run_tests for {self.focus} failed. The task is not complete. "
+                "Check the current code against the release rule, correct it and run_tests again."
+            )
+        if "edit" in self.events and not self.memory.verified(self.focus):
+            return (
+                f"No test pass is recorded for the current {self.focus}. Run the tests before finishing."
+            )
+        return None
 
 
 def trial(
@@ -221,6 +238,9 @@ def trial(
     cap=384,
     focused=False,
     verify_reads=False,
+    single_request=False,
+    reverse=False,
+    follow_up=False,
 ):
     """Explicit task boundaries, no automatic insertion of text by the server."""
     if not 1 <= phases <= len(CASES):
@@ -237,7 +257,10 @@ def trial(
         history = [dict(role="user", content=GOAL)]
         reports = []
         scope = "release-0"
-        for i, target in enumerate(list(project.targets)[:phases]):
+        targets = list(project.targets)[:phases]
+        if reverse:
+            targets.reverse()
+        for i, target in enumerate(targets):
             start = time.monotonic()
             task = project.start(target, verify_reads=verify_reads)
             start_over = bool(i and cut and restart and i == phases // 2)
@@ -282,19 +305,27 @@ def trial(
             inspect = ("release.txt", target) if focused else ()
             # Never send forgotten history after a cold restoration.
             if cut and i and (start_over or not adaptive or window.rotate(size(candidate))):
-                history = project.memory.begin(task, count=size, budget=limit, inspect=inspect)
+                history = project.memory.begin(
+                    task, count=size, budget=limit, inspect=inspect, single_request=single_request
+                )
             else:
                 history = candidate
             del candidate
             rows = []
             stop = "turn_limit"
             rescues = 0
+            followups = 0
             for _ in range(max_turns):
                 n = size(history)
                 if n > limit and cut and adaptive and rows and rescues < 2:
                     try:
                         history = project.memory.begin(
-                            task, count=size, budget=limit, last_exchange=history[-2:], inspect=inspect
+                            task,
+                            count=size,
+                            budget=limit,
+                            last_exchange=history[-2:],
+                            inspect=inspect,
+                            single_request=single_request,
                         )
                     except ValueError:
                         stop = "protected_group_too_large"
@@ -325,17 +356,40 @@ def trial(
                 calls = [p for p in parts if p["type"] == "tool_use"]
                 if not calls:
                     stop = "done" if any(p.get("text", "").strip() for p in parts) else "empty"
+                    # The example client may make one more request within the
+                    # original turn limit. Never dispatch on a length stop or
+                    # malformed tool output. A follow-up never executes tools.
+                    if (
+                        follow_up
+                        and not followups
+                        and len(rows) < max_turns
+                        and stop == "done"
+                        and not row.get("tool_rejected")
+                        and (note := project.outstanding())
+                    ):
+                        continued = history + [dict(role="user", content=note)]
+                        if size(continued) <= limit:
+                            history = continued
+                            followups += 1
+                            stop = "turn_limit"
+                            continue
                     break
                 if len(calls) > 6:
                     stop = "call_limit"
                     break
                 results = [project.result(p) for p in calls]
                 history.append(dict(role="user", content=results))
-            passed = bool(stop == "done" and project.passed())
+            checks_passed = project.passed()
+            passed = stop == "done" and checks_passed
             if passed and rows:
                 window.observe(rows[0]["input"], max(r["input"] for r in rows))
             info = dict(
                 phase=i + 1,
+                target=target,
+                single_request=single_request,
+                reverse=reverse,
+                followups=followups,
+                checks_passed=checks_passed,
                 focused=focused,
                 verify_reads=verify_reads,
                 passed=passed,
@@ -358,7 +412,7 @@ def trial(
             len(reports) == phases
             and all(r["passed"] for r in reports)
             and (project.root / "release.txt").read_text() == RULES
-            and all(project.test(path, final=True) == "PASS" for path in list(project.targets)[:phases])
+            and all(project.test(path, final=True) == "PASS" for path in targets)
         )
         return dict(success=success, phases=len(reports), cuts=project.memory.cuts)
 
@@ -372,15 +426,31 @@ def main():
     group.add_argument("--adaptive", action="store_true", help="use recent tool growth to choose cuts")
     p.add_argument("--max-tokens", type=int, default=384)
     p.add_argument("--no-restart", action="store_true")
+    p.add_argument("--reverse", action="store_true", help="Reverse the selected phases")
+    p.add_argument(
+        "--follow-up",
+        action="store_true",
+        help="Allow one reminder per phase after an unverified early finish, within the same request limit",
+    )
+    p.add_argument(
+        "--single-request",
+        action="store_true",
+        help="Put the client checkpoint between the contract and task in one user turn",
+    )
     p.add_argument("--verify-reads", action="store_true", help="reject edits on unseen or stale inputs")
     p.add_argument(
         "--focused", action="store_true", help="list the current phase's required files at handoff"
     )
     a = p.parse_args()
+    if a.no_handoff and a.single_request:
+        p.error("Select a handoff mode before changing the request layout")
     result = trial(
         Local(a.port),
         phases=a.phases,
         restart=not a.no_restart,
+        single_request=a.single_request,
+        reverse=a.reverse,
+        follow_up=a.follow_up,
         cut=not a.no_handoff,
         adaptive=a.adaptive,
         focused=a.focused,

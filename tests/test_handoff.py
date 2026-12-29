@@ -9,6 +9,27 @@ from .support import HomeTest
 
 
 class ContinuityTests(HomeTest):
+    def test_progress_check_uses_only_current_public_checks(self):
+        project = Release(self.folder)
+        path = "shipping.py"
+        project.start(path)
+        self.assertIsNone(project.outstanding())
+        for item in ("release.txt", path):
+            project.perform("read_file", dict(path=item))
+        self.assertNotEqual(project.perform("run_tests", {}), "PASS")
+        self.assertIn("failed", project.outstanding())
+        project.perform("edit_file", dict(path=path, old="> 5000", new="> 5000"))
+        self.assertEqual(project.events[-1], "invalid")
+        project.perform("edit_file", dict(path=path, old="> 5000", new=">= 5000"))
+        self.assertIn("No test pass", project.outstanding())
+        self.assertFalse(project.passed())
+        self.assertEqual(project.perform("run_tests", {}), "PASS")
+        self.assertIsNone(project.outstanding())
+        self.assertTrue(project.passed())
+        project.perform("edit_file", dict(path=path, old=">= 5000", new="> 5000"))
+        self.assertFalse(project.passed())
+        self.assertIn("No test pass", project.outstanding())
+
     def test_edits_require_current_bytes_and_a_previous_tool_turn(self):
         project = Release(self.folder)
         path = "shipping.py"
@@ -79,6 +100,43 @@ class ContinuityTests(HomeTest):
         for pair in ((0, 100), (190, 115), (1200, 1921)):
             with self.assertRaises(ValueError):
                 b.observe(*pair)
+
+    def test_single_request_separates_facts_from_real_tool_output(self):
+        w = self.work
+        w.observe("main.py", b"private bytes", edited=True)
+        w.tested("unit", False)
+        pre = w.summary(inspect=("main.py",))
+        pair = [
+            dict(role="assistant", content=[dict(type="tool_use", id="x", name="read_file", input={})]),
+            dict(role="user", content=[dict(type="tool_result", tool_use_id="x", content="raw log")]),
+        ]
+        seen = []
+
+        def count(messages):
+            seen.append(messages)
+            return 42
+
+        msgs = w.begin(
+            "Next action",
+            single_request=True,
+            inspect=("main.py",),
+            last_exchange=pair,
+            count=count,
+            budget=42,
+        )
+        self.assertIs(seen[0], msgs)
+        self.assertEqual(
+            msgs[0], dict(role="user", content=self.goal + "\n\n" + pre + "\n\nNext action")
+        )
+        self.assertIn('"unit":"fail"', msgs[0]["content"])
+        self.assertNotIn("private bytes", msgs[0]["content"])
+        self.assertNotIn("raw log", msgs[0]["content"])
+        self.assertEqual(msgs[1:], pair)
+        with self.assertRaises(ValueError):
+            w.begin("Next action", single_request=True, count=count, budget=41)
+        with self.assertRaises(ValueError):
+            w.begin("Next action", single_request="no")
+        self.assertEqual(w.cuts, 1)
 
     def setUp(self):
         super().setUp()
