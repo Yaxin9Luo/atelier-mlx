@@ -289,6 +289,8 @@ def exercise(
     standby=False,
     bits=16,
     max_identical_rounds=0,
+    max_failed_rounds=0,
+    tiled_verify=False,
     trace_counts=False,
     dependencies=False,
     test_line=False,
@@ -299,7 +301,10 @@ def exercise(
     spec = resolve(alias)
     require_runtime(spec, hw)
     plan = replace(
-        policy(spec, hw, context, cap, kv_bits=bits), cache_edits=spec.vision, compact_tools=excerpts
+        policy(spec, hw, context, cap, kv_bits=bits),
+        cache_edits=spec.vision,
+        compact_tools=excerpts,
+        tiled_verify=tiled_verify,
     )
     requests = []
     receipts = set()
@@ -336,6 +341,7 @@ def exercise(
                             ],
                             repeats=turn.repeated_batches,
                             identical=turn.identical_rounds,
+                            failed=turn.failed_rounds,
                             errors=turn.tool_errors,
                             before_edit=sorted(evidence),
                             failures=sorted(failures),
@@ -386,6 +392,7 @@ def exercise(
             start_standby=standby,
             standby_after=2 if standby else 0,
             max_identical_rounds=max_identical_rounds,
+            max_failed_rounds=max_failed_rounds,
         )
         ports = []
         worker = pool.submit(serve, app, 0, Observed, ports.append)
@@ -413,6 +420,7 @@ def exercise(
                 failures.clear()
                 before = app.monitor.total
                 stops = app.monitor.info.get("repeat_refusals", 0)
+                error_stops = app.monitor.info.get("failed_refusals", 0)
                 with tempfile.TemporaryDirectory() as directory:
                     top = Path(directory).resolve()
                     for name in ("work", "config", "tmp"):
@@ -447,6 +455,7 @@ def exercise(
                 if not rows or not requests:
                     raise RuntimeError("No completed local forward")
                 refused = app.monitor.info.get("repeat_refusals", 0) - stops
+                stopped = app.monitor.info.get("failed_refusals", 0) - error_stops
                 item = dict(
                     model=alias,
                     case=case,
@@ -467,11 +476,16 @@ def exercise(
                     failure_kinds=sorted(failures),
                     max_identical_rounds=max_identical_rounds,
                     repeat_refusals=refused,
+                    max_failed_rounds=max_failed_rounds,
+                    failed_refusals=stopped,
+                    max_failed_seen=max(r.get("failed_rounds", 0) for r in rows),
+                    tiled_verify=tiled_verify,
                     max_repeated_batches=max(r.get("repeated_batches", 0) for r in rows),
                     max_identical_seen=max(r.get("identical_rounds", 0) for r in rows),
                     complete=(
                         code == 0
                         and not refused
+                        and not stopped
                         and all(r["status"] == 200 for r in rows)
                         and bool(result["reference"])
                         and receipts == {"read_source", "read_test", "edited_source"}
@@ -547,6 +561,8 @@ if __name__ == "__main__":
         help="Include package sources and test helpers alongside the two-file fixture. Verify all are untouched.",
     )
     p.add_argument("--max-identical-rounds", type=int, default=0)
+    p.add_argument("--max-failed-rounds", type=int, default=0)
+    p.add_argument("--tiled-verify", action="store_true")
     p.add_argument(
         "--trace-counts",
         action="store_true",
@@ -568,6 +584,8 @@ if __name__ == "__main__":
             excerpts=a.compact_tools,
             bits=a.kv_bits,
             max_identical_rounds=a.max_identical_rounds,
+            max_failed_rounds=a.max_failed_rounds,
+            tiled_verify=a.tiled_verify,
             trace_counts=a.trace_counts,
             dependencies=a.dependencies,
             test_line=a.test_line,

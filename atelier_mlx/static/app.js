@@ -307,6 +307,7 @@
       if (q.output_limit) notes.push("输出用尽");
       if (q.tool_rejected) notes.push("工具未解析");
       if (q.tool_errors) notes.push("历史含 " + number(q.tool_errors) + " 条工具报错");
+      if (q.failed_rounds) notes.push("连续 " + number(q.failed_rounds) + " 轮工具全部报错");
       if (q.identical_rounds) notes.push("工具调用和回执连续 " + number(q.identical_rounds) + " 轮相同");
       else if (q.repeated_batches) notes.push("相同工具参数连续出现 " + number(q.repeated_batches) + " 轮");
       if (q.pressure_trim) notes.push("内存退让");
@@ -354,6 +355,10 @@
       ...(data.info.max_identical_rounds ? [
         ["相同工具往返上限", "连续 " + number(data.info.max_identical_rounds) + " 轮"],
         ["重复往返拦截", number(data.info.repeat_refusals || 0) + " 次"],
+      ] : []),
+      ...(data.info.max_failed_rounds ? [
+        ["工具全部报错上限", "连续 " + number(data.info.max_failed_rounds) + " 轮"],
+        ["连续报错拦截", number(data.info.failed_refusals || 0) + " 次"],
       ] : []),
       ["断开后保留已计算的文本输入", p.resume_input ? "已启用" : "关闭"],
       ["旧工具结果摘录", p.compact_tools ? "启用 · 有损" : "关闭"],
@@ -495,6 +500,7 @@
       }
       if (r.repeated_batches) stats.push(["末尾相同工具参数", number(r.repeated_batches) + " 轮"]);
       if (r.identical_rounds) stats.push(["其中回复和回执也相同", number(r.identical_rounds) + " 轮"]);
+      if (r.failed_rounds) stats.push(["末尾工具全部报错", number(r.failed_rounds) + " 轮"]);
       if (Number.isFinite(r.common) && Number.isFinite(r.reused)) {
         stats.push(["公共前缀 · 重算", number(r.common) + " · " + number(r.common - r.reused) + " token"]);
       }

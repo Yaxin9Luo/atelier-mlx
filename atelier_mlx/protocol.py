@@ -220,6 +220,25 @@ def _join_tools(messages, images):
             del msg["_reply"], msg["_media"]
 
 
+def failed_rounds(messages):
+    """Count only complete trailing batches with every receipt marked as an error."""
+    end = len(messages)
+    count = 0
+    while end and messages[end - 1]["role"] == "tool" and count < 64:
+        start = end
+        while start and messages[start - 1]["role"] == "tool":
+            if not messages[start - 1].get("_failed"):
+                return count
+            start -= 1
+        if not start or messages[start - 1]["role"] != "assistant":
+            return count
+        if len(messages[start - 1].get("tool_calls", ())) != end - start:
+            return count
+        count += 1
+        end = start - 1
+    return count
+
+
 def tool_repeats(messages):
     """Count the run at the tip of this text history, never across user turns.
 
@@ -348,6 +367,8 @@ def normalized(route, body, *, receipt_stats=None):
         # Before dropping the flag distinguish an actual failure from a
         # successful result whose text happens to contain the same marker.
         receipt_stats["repeated_batches"], receipt_stats["identical_rounds"] = tool_repeats(msgs)
+        if errors and route == MESSAGE:
+            receipt_stats["failed_rounds"] = failed_rounds(msgs)
     if errors:
         for msg in msgs:
             msg.pop("_failed", None)
@@ -378,6 +399,7 @@ class Turn:
     tool_errors: int | None = field(default=None, compare=False)
     repeated_batches: int = field(default=0, compare=False)
     identical_rounds: int = field(default=0, compare=False)
+    failed_rounds: int = field(default=0, compare=False)
 
 
 def parse(route, body, spec, plan, default="off", scope="local"):

@@ -464,6 +464,29 @@ def rounds(root):
     return {name: sum_field(data.values(), name) for name in ("generations", "finished", "refused")}
 
 
+def failure_stops(root):
+    data = table("failure_stops", "case failure_limit", root)
+    require(len(data) == 3, "Missing varying-error controls")
+    for case, limit, steps, errors, consecutive in (
+        ("changing-errors", 0, 7, 6, 6),
+        ("changing-errors", 3, 3, 2, 2),
+        ("recovery", 3, 7, 4, 2),
+    ):
+        row = data[case, limit]
+        require(row["limit"] == 3 and not row["refused"], "Wrong repeat configuration")
+        require(row["same_calls"] == row["identical"] == 0, "Expected different paths")
+        require(row["errors"] == errors and row["max_failed_seen"] == consecutive, "Bad error run")
+        require(row["generations"] == steps, "Unexpected responder invocations")
+        stop = steps == 3
+        require(row["finished"] == int(not stop) and bool(row["exit"]) == stop, "Wrong CLI exit")
+        require(row["failed_refusals"] >= 0 and bool(row["failed_refusals"]) == stop, "Wrong stop")
+    return dict(
+        uncapped=data["changing-errors", 0]["generations"],
+        capped=data["changing-errors", 3]["generations"],
+        recovery=data["recovery", 3]["finished"],
+    )
+
+
 def repair_evidence(root):
     rows = table("repair_evidence", "model trial", root)
     groups = defaultdict(list)
@@ -541,6 +564,7 @@ def analyze(root=EVIDENCE):
         edits=file_edits(root),
         repairs4=repairs("4", root, 3),
         rounds=rounds(root),
+        failure_stops=failure_stops(root),
         evidence=repair_evidence(root),
     )
 

@@ -8,7 +8,7 @@ import time
 from .protocol import CHAT, MESSAGE, RESPONSES, compact
 
 
-def error_body(route, code):
+def error_body(route, code, *, failed_tools=False):
     names = {
         400: ("invalid_request_error", "Invalid or unsupported request"),
         401: ("authentication_error", "Local credentials required"),
@@ -24,6 +24,11 @@ def error_body(route, code):
         503: ("overloaded_error", "Local model unavailable"),
     }
     name, message = names.get(code, ("api_error", "Local inference failed"))
+    if code == 422 and failed_tools:
+        message = (
+            "Every tool failed for consecutive rounds at the configured local limit. "
+            "Check tool access or send new instructions before retrying."
+        )
     obj = {"error": dict(type=name, message=message)}
     if route in (MESSAGE, MESSAGE + "/count_tokens"):
         obj["type"] = "error"

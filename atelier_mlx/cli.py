@@ -159,6 +159,12 @@ def parser():
     )
     launch.add_argument("--no-profile", action="store_true")
     launch.add_argument(
+        "--max-failed-rounds",
+        type=number(2, 64),
+        default=0,
+        help="Stop after N consecutive text Messages batches in which every tool explicitly failed. Off by default.",
+    )
+    launch.add_argument(
         "--compact-tools",
         action="store_true",
         help="allow lossy excerpts of older, completed text tool results near the context limit",
@@ -742,6 +748,7 @@ def execute(a):
                 start_standby=a.start_standby,
                 reserve_mib=a.reserve_mib,
                 max_identical_rounds=a.max_identical_rounds,
+                max_failed_rounds=a.max_failed_rounds,
                 tuned=bool(profile),
             )
             if a.ssd_step and (not a.ssd_mib or a.ssd_step < 512):

@@ -1,0 +1,4 @@
+case,limit,failure_limit,generations,same_calls,identical,errors,max_failed_seen,refused,failed_refusals,exit,finished
+changing-errors,3,0,7,0,0,6,6,0,0,0,1
+changing-errors,3,3,3,0,0,2,2,0,3,1,0
+recovery,3,3,7,0,0,4,2,0,0,0,1

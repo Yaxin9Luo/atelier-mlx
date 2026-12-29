@@ -228,6 +228,7 @@ class AgentResultsTests(TestCase):
             a["evidence"]["qwen4"], dict(trials=7, observed=5, both=1, interrupted=0, complete=0)
         )
         self.assertEqual(a["evidence"]["qwen27"]["interrupted"], 1)
+        self.assertEqual(a["failure_stops"], dict(uncapped=7, capped=3, recovery=1))
         repairs = a["repairs4"]
         self.assertEqual((repairs["requests"], repairs["status_errors"]), (31, 0))
         self.assertEqual((repairs["edited_source"], repairs["changed"], repairs["complete"]), (8, 8, 0))

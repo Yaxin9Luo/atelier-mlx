@@ -30,6 +30,40 @@ PNG = "data:image/png;base64,dGVzdA=="
 
 
 class RequestTests(unittest.TestCase):
+    def test_failed_rounds_require_an_unbroken_run_of_explicit_errors(self):
+        user = dict(role="user", content="First instruction")
+
+        def batch(i, flags):
+            calls = [dict(ARGS, id=f"{i}-{j}", input={"part": i + j}) for j in range(len(flags))]
+            results = [
+                dict(
+                    type="tool_result",
+                    tool_use_id=call["id"],
+                    is_error=flag,
+                    content="[tool_result is_error=true]\nchanging " + str(i),
+                )
+                for call, flag in zip(calls, flags, strict=True)
+            ]
+            return [dict(role="assistant", content=calls), dict(role="user", content=results[::-1])]
+
+        def adverse(*tail):
+            body = dict(messages=[user, *tail], tools=[TOOL])
+            return parse(MESSAGE, body, TEXT, PLAN)
+
+        e1, e2 = batch(1, [True]), batch(2, [True, True])
+        bad = adverse(*e1, *e2)
+        self.assertEqual((bad.failed_rounds, bad.tool_errors, bad.repeated_batches), (2, 3, 0))
+        self.assertEqual(adverse(*e1, *batch(3, [True, False])).failed_rounds, 0)
+        self.assertEqual(adverse(*e1, *batch(3, [False, True]), *e2).failed_rounds, 1)
+        self.assertEqual(adverse(*e1, *e2, user).failed_rounds, 0)
+        self.assertEqual(adverse(*e1, user, *e2).failed_rounds, 1)
+        body = dict(messages=[user, *e1, *e2], tools=[TOOL])
+        count = parse(COUNT, body, TEXT, PLAN)
+        self.assertEqual(count.failed_rounds, 0)
+        self.assertEqual(count.messages, bad.messages)
+        long = [m for i in range(70) for m in batch(i, [True])]
+        self.assertEqual(adverse(*long).failed_rounds, 64)
+
     def test_identical_rounds_pair_results_by_id_and_stop_at_new_input(self):
         def exchange(index, text="unchanged"):
             keys = [f"{index}-{j}" for j in (0, 1)]

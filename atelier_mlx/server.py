@@ -61,6 +61,7 @@ class Job:
     cancel: threading.Event = dataclasses.field(default_factory=threading.Event)
     short_count: bool = False
     wake: WakeInput | None = dataclasses.field(default=None, repr=False)
+    failed_tool_limit: bool = False
 
     def send(self, kind, data):
         if self.cancel.is_set():
@@ -111,12 +112,18 @@ class Gateway:
         start_standby=False,
         reserve_mib=0,
         max_identical_rounds=0,
+        max_failed_rounds=0,
     ):
         if type(max_identical_rounds) is not int or (
             max_identical_rounds != 0 and not 2 <= max_identical_rounds <= 64
         ):
             raise ValueError("Use 0 to disable repeated tool stops, or choose 2 to 64 rounds")
         self.max_identical_rounds = max_identical_rounds
+        if type(max_failed_rounds) is not int or (
+            max_failed_rounds != 0 and not 2 <= max_failed_rounds <= 64
+        ):
+            raise ValueError("Use 0 to disable failed tool stops, or choose 2 to 64 rounds")
+        self.max_failed_rounds = max_failed_rounds
         if type(reserve_mib) is not int or reserve_mib < 0:
             raise ValueError("Invalid memory reserve")
         wake_floor = reserve_mib + wake_budget(spec, policy, 2)
@@ -155,6 +162,7 @@ class Gateway:
                 start_standby=start_standby,
                 reserve_mib=reserve_mib,
                 max_identical_rounds=max_identical_rounds,
+                max_failed_rounds=max_failed_rounds,
                 wake_floor_mib=wake_floor,
             ),
             record,
@@ -201,6 +209,15 @@ class Gateway:
 
     def submit(self, job):
         with self.monitor.lock:
+            if (
+                self.max_failed_rounds
+                and job.route == MESSAGE
+                and job.turn.failed_rounds >= self.max_failed_rounds
+            ):
+                job.failed_tool_limit = True
+                info = self.monitor.info
+                info["failed_refusals"] = info.get("failed_refusals", 0) + 1
+                return 422
             # Stateless and opt-in. Never start another decode or wake a
             # model for this exact suffix. A count probe is always allowed.
             if (
@@ -931,6 +948,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         del raw, body
         job = Job(turn, self.route, short_count=small)
         status = self.app.submit(job)
+        if job.failed_tool_limit:
+            return self.respond(status, error_body(self.route, status, failed_tools=True))
         if status != 200:
             return self.failure(status)
         wire = None if self.route == COUNT else Wire(self.route, self.app.spec.alias, turn.usage)

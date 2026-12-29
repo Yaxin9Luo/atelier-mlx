@@ -23,8 +23,8 @@ else:
     from check_clients import Echo, claude_options, executable, invoke
 
 
-def exercise(case, limit):
-    if case not in ("missing", "same", "changing", "different"):
+def exercise(case, limit, failures=0):
+    if case not in ("missing", "same", "changing", "different", "changing-errors", "recovery"):
         raise ValueError("Unknown read control")
     path = executable("claude")
     rows = []
@@ -41,15 +41,18 @@ def exercise(case, limit):
                 i = len(rows)
                 if i > 6 or turn.scope != "fixture":
                     raise RuntimeError("Unexpected conversation")
-                rows.append((turn.repeated_batches, turn.identical_rounds, turn.tool_errors))
+                rows.append(
+                    (turn.repeated_batches, turn.identical_rounds, turn.tool_errors, turn.failed_rounds)
+                )
                 if i == 6:
                     return super().run(turn, update, emit)
                 file = target
                 if case == "changing":
                     target.write_text("new value " + str(i) + "\n" + "x" * i)
-                if case == "different":
+                if case in ("different", "changing-errors", "recovery"):
                     file = target.with_name("file-" + str(i) + ".txt")
-                    file.write_text("same value\n")
+                    if case == "different" or (case == "recovery" and i in (2, 5)):
+                        file.write_text("same value\n")
                 parts = [
                     dict(
                         type="tool_use", id=f"fixture_{i}", name="Read", input=dict(file_path=str(file))
@@ -65,6 +68,7 @@ def exercise(case, limit):
             Hardware("fixture", 1, True),
             record=False,
             max_identical_rounds=limit,
+            max_failed_rounds=failures,
         )
         ports = []
         worker = threading.Thread(target=serve, args=(app, 0, Probe, ports.append), daemon=True)
@@ -93,6 +97,7 @@ def exercise(case, limit):
             ]
             code, out, _ = invoke(path, top, port, env, args, timeout=45)
             refused = app.monitor.info.get("repeat_refusals", 0)
+            stopped = app.monitor.info.get("failed_refusals", 0)
             success = not code and out.strip().lower() == b"apricot"
         finally:
             app.stopping.set()
@@ -111,12 +116,21 @@ def exercise(case, limit):
         exit=code,
         finished=success,
     )
+    if case in ("changing-errors", "recovery") or failures:
+        result.update(
+            failure_limit=failures, failed_refusals=stopped, max_failed_seen=max(r[3] for r in rows)
+        )
     print(json.dumps(result), flush=True)
-    if limit and case in ("missing", "same"):
+    if failures and case == "changing-errors":
+        if success or not code or refused or not stopped or len(rows) != failures:
+            raise RuntimeError("Changing errors were not stopped")
+    elif limit and case in ("missing", "same"):
         if success or not code or not refused or len(rows) != limit:
             raise RuntimeError("Duplicate requests were not stopped")
-    elif not success or refused or len(rows) != 7:
+    elif not success or refused or stopped or len(rows) != 7:
         raise RuntimeError("Fresh work was blocked")
+    if case == "recovery" and (result["max_failed_seen"] != 2 or result["errors"] != 4):
+        raise RuntimeError("The intervening successes were not tracked")
     return result
 
 
@@ -128,5 +142,8 @@ if __name__ == "__main__":
         ("same", 3),
         ("changing", 3),
         ("different", 3),
+        ("changing-errors", 3),
+        ("changing-errors", 3, 3),
+        ("recovery", 3, 3),
     ):
         exercise(*pair)

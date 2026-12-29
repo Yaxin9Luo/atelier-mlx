@@ -22,7 +22,7 @@ FIELDS = frozenset(
     """
 id at seconds wait_s exact input reused common output prepare_s ttft_s visible_s decode_s decode_tps
 step block images image_hits image_runs calls tool_results tool_errors accepted proposed
-repeated_batches identical_rounds
+repeated_batches identical_rounds failed_rounds
 peak_mib active_mib prefill_done status tools disk_hits disk_mib disk_saved disk_errors disk_s
 requested_output headroom context_full excerpts compacted compact_round saved_tokens elided_bytes
 request_floor_mib credited_mib memory_refused
@@ -192,6 +192,8 @@ class Monitor:
                     repeated_batches=job.turn.repeated_batches,
                     identical_rounds=job.turn.identical_rounds,
                 )
+            if getattr(job.turn, "failed_rounds", 0):
+                self.current["failed_rounds"] = job.turn.failed_rounds
 
     def progress(self, **stats):
         with self.lock:

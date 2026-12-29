@@ -35,6 +35,8 @@ def run():
             deferred_loads=1,
             max_identical_rounds=4,
             repeat_refusals=2,
+            max_failed_rounds=3,
+            failed_refusals=3,
         )
         fixture["info"]["policy"].update(
             compact_tools=True,
@@ -56,6 +58,7 @@ def run():
             tool_results=3,
             repeated_batches=3,
             identical_rounds=2,
+            failed_rounds=1,
             request_floor_mib=1188,
             credited_mib=32,
             compacted=1,
@@ -208,6 +211,7 @@ def run():
             assert "其中客户端标记失败" in page.locator("#detail").inner_text()
             assert "末尾相同工具参数" in page.locator("#detail").inner_text()
             assert "其中回复和回执也相同" in page.locator("#detail").inner_text()
+            assert "末尾工具全部报错" in page.locator("#detail").inner_text()
             assert "已验证前缀抵扣" in page.locator("#detail").inner_text()
             assert "免读快照" in page.locator("#detail").inner_text()
             assert "分块对齐重算" in page.locator("#detail").inner_text()
@@ -232,6 +236,7 @@ def run():
             assert "MTP" in page.locator("#config").inner_text()
             assert "二次缩短旧摘录" in page.locator("#config").inner_text()
             assert "重复往返拦截" in page.locator("#config").inner_text()
+            assert "连续报错拦截" in page.locator("#config").inner_text()
             assert "34.0 KiB" in page.locator("#config").inner_text()
             assert "4.91 s" in page.locator("#config").inner_text()
             assert "闲置卸载权重" in page.locator("#config").inner_text()

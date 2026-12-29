@@ -173,6 +173,55 @@ class HTTPTests(HomeTest):
             with self.assertRaises(ValueError):
                 Gateway(TEXT, PLAN, MAC, max_identical_rounds=value)
 
+    def test_consecutive_tool_errors_do_not_wake_a_worker_under_opt_in_limit(self):
+        msgs = [dict(role="user", content="Check.")]
+        for i in range(3):
+            key = str(i)
+            msgs.extend(
+                [
+                    dict(
+                        role="assistant",
+                        content=[
+                            dict(
+                                type="tool_use",
+                                name="Read",
+                                id=key,
+                                input={"path": "private-input-" + key},
+                            )
+                        ],
+                    ),
+                    dict(
+                        role="user",
+                        content=[
+                            dict(
+                                type="tool_result",
+                                tool_use_id=key,
+                                content="private-result-" + key,
+                                is_error=True,
+                            )
+                        ],
+                    ),
+                ]
+            )
+        body = dict(messages=msgs, max_tokens=2)
+        self.app.max_identical_rounds = 2
+        self.assertEqual(self.call(MESSAGE, body)[0], 200)
+        self.assertEqual(self.app.monitor.snapshot()["rows"][-1]["failed_rounds"], 3)
+        self.app.max_failed_rounds = 3
+        status, reason = self.call(MESSAGE, dict(body, stream=True))
+        self.assertEqual(status, 422)
+        self.assertIn("Every tool failed", reason)
+        self.assertNotIn("private-", reason + json.dumps(self.app.monitor.snapshot()["rows"]))
+        self.assertEqual(self.call(COUNT, body)[0], 200)
+        self.assertEqual(len(self.worker.seen), 1)
+        self.assertEqual(self.app.monitor.info["failed_refusals"], 1)
+        msgs.append(dict(role="user", content="New instruction"))
+        self.assertEqual(self.call(MESSAGE, body)[0], 200)
+        self.assertEqual(len(self.worker.seen), 2)
+        for value in (True, -1, 1, 65, "2"):
+            with self.assertRaises(ValueError):
+                Gateway(TEXT, PLAN, MAC, max_failed_rounds=value)
+
     def test_history_errors_count_explicit_receipts_and_do_not_record_payloads(self):
         calls = [dict(type="tool_use", id=i, name="Read", input={}) for i in ("a", "b")]
         replies = [

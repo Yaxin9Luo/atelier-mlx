@@ -101,6 +101,8 @@ Claude Code ran six local sessions with a scripted responder and temporary files
 
 The request containing the third completed round never reaches the responder. The optional limit can also stop intentional polling, so it defaults to off. The measurement only tests client behavior. [Raw counts](agent/rounds.csv) · `.venv/bin/python -m scripts.check_repeats` · [configuration](../docs/agent-memory.md#判断工具调用有没有进展)
 
+The same script exercises [three additional controls](agent/failure_stops.csv) with a different path on every read. With only the identical-round limit, six missing files led to seven scripted responses. Adding `--max-failed-rounds 3` ended the CLI after three responses. The CLI sent three rejected HTTP attempts, none of which invoked the responder. When the third and sixth reads succeeded, the CLI finished all seven responses despite four errors. These are real client reads against scripted tool choices. There are no generated repairs in this control.
+
 ## Copying and editing are different outcomes
 
 [Prompt lookup](agent/lookup4.csv) on Qwen3-4B, greedy warm decode, two laps per case, throughput computed as total tokens after the first divided by total decode seconds.
