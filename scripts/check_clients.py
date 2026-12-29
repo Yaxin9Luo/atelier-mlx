@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import http.client
 import json
 import os
 import shutil
@@ -20,6 +21,7 @@ import threading
 import time
 from pathlib import Path
 
+from atelier_mlx.cli import claude_limits, codex_provider, compact_at
 from atelier_mlx.config import Hardware, Model, Policy, load_json
 from atelier_mlx.engine import Completion
 from atelier_mlx.protocol import MESSAGE, RESPONSES
@@ -98,6 +100,44 @@ def claude_options(path, top, root_url, alias, token, cap=512):
     return env, args
 
 
+def codex_options(path, top, port, alias, token, scope, context, cap):
+    env = base_env(path, top)
+    env.update(
+        CODEX_HOME=str(top / "config"),
+        ATELIER_LOCAL_TOKEN=token,
+        ATELIER_SESSION=scope,
+    )
+    args = [
+        "exec",
+        "--web-search",
+        "disabled",
+        "--ephemeral",
+        "--skip-git-repo-check",
+        "--no-subagents",
+        "--sandbox",
+        "read-only",
+        "--ignore-user-config",
+        "--color",
+        "never",
+        "--model",
+        alias,
+        "-c",
+        'model_provider="atelier"',
+        "-c",
+        codex_provider(port),
+    ]
+    if context:
+        args += [
+            "-c",
+            f"model_context_window={context}",
+            "-c",
+            f"model_auto_compact_token_limit={compact_at(context, cap)}",
+            "-c",
+            'model_auto_compact_token_limit_scope="total"',
+        ]
+    return env, args
+
+
 def invoke(path, top, port, env, args, *, timeout):
     install_root = path.parent.parent if path.parent.name == "bin" else path.parent
     if install_root == Path.home() or Path.home().is_relative_to(install_root):
@@ -128,6 +168,16 @@ def run(client, port, session, *, coding=None, full_system=False):
     if session["url"] != root_url:
         raise RuntimeError("Unexpected local address")
     alias = session["model"]
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    try:
+        conn.request("GET", "/v1/models", headers={"Authorization": "Bearer " + session["token"]})
+        model = json.loads(conn.getresponse().read())["data"][0]
+        if model["id"] != alias:
+            raise ValueError("Unexpected local model")
+        context, cap = model["context_window"], model["max_output_tokens"]
+    finally:
+        conn.close()
+    scope = "client-" + client
     with tempfile.TemporaryDirectory() as tmp:
         top = Path(tmp).resolve()
         for sub in ("config", "tmp", "work"):
@@ -139,7 +189,13 @@ def run(client, port, session, *, coding=None, full_system=False):
             task = TASKS[coding]
             materialize(work, task)
         if client == "claude":
-            env, args = claude_options(path, top, root_url, alias, session["token"])
+            env, args = claude_options(path, top, root_url, alias, session["token"], min(512, cap))
+            env.update(
+                ANTHROPIC_CUSTOM_HEADERS=f"X-Atelier-Session: {scope}",
+                CLAUDE_CODE_ATTRIBUTION_HEADER="0",
+            )
+            with contextlib.suppress(ValueError):
+                env.update(claude_limits(context, cap))
             if coding:
                 args.extend(["--tools", "Read,Edit", "--allowedTools", "Read", "Edit"])
                 if not full_system:
@@ -161,32 +217,8 @@ def run(client, port, session, *, coding=None, full_system=False):
             else:
                 args.extend(["--tools", "", "--system-prompt", "Answer briefly.", "-p", TEST])
         elif client == "codex":
-            env = base_env(path, top)
-            env.update(CODEX_HOME=str(top / "config"), ATELIER_LOCAL_TOKEN=session["token"])
-            provider = (
-                '{ name = "Atelier", base_url = "' + root_url + '/v1", env_key = "ATELIER_LOCAL_TOKEN", '
-                'wire_api = "responses", supports_websockets = false, request_max_retries = 0, stream_max_retries = 0 }'
-            )
-            args = [
-                "exec",
-                "--web-search",
-                "disabled",
-                "--ephemeral",
-                "--skip-git-repo-check",
-                "--no-subagents",
-                "--sandbox",
-                "read-only",
-                "--ignore-user-config",
-                "--color",
-                "never",
-                "--model",
-                alias,
-                "-c",
-                'model_provider="atelier"',
-                "-c",
-                "model_providers.atelier=" + provider,
-                TEST,
-            ]
+            env, args = codex_options(path, top, port, alias, session["token"], scope, context, cap)
+            args.append(TEST)
         else:
             raise ValueError(client)
         code, out, err = invoke(path, top, port, env, args, timeout=360 if coding else 65)
@@ -252,10 +284,17 @@ class Echo:
 
 
 def contract(clients):
+    observed = []
+
+    class ScopedEcho(Echo):
+        def run(self, turn, update, emit):
+            observed.append(turn.scope)
+            return super().run(turn, update, emit)
+
     spec = Model("local", Path("."), None, "qwen3", 4, 1, 32768, 4096, "fixture")
     app = Gateway(spec, Policy(32768, 4096, 512, 1, 1), Hardware("fixture", 1, True), record=False)
     ports = []
-    listener = threading.Thread(target=serve, args=(app, 0, Echo, ports.append), daemon=True)
+    listener = threading.Thread(target=serve, args=(app, 0, ScopedEcho, ports.append), daemon=True)
     listener.start()
     try:
         deadline = time.monotonic() + 5
@@ -265,12 +304,16 @@ def contract(clients):
             raise RuntimeError("Could not start isolated test gateway")
         for client in clients:
             before = app.monitor.total
+            observed.clear()
             ok = run(client, ports[0], load_json(session_path(ports[0])))
             route = MESSAGE if client == "claude" else RESPONSES
             if not ok or not any(
                 r["id"] > before and r["route"] == route and r["status"] == 200 for r in app.monitor.rows
             ):
                 raise RuntimeError("Client protocol smoke did not complete")
+            if set(observed) != {"client-" + client}:
+                raise RuntimeError("Client did not apply its isolated cache scope")
+            print(client, "cache scope verified")
     finally:
         app.stopping.set()
         listener.join(6)

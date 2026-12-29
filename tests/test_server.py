@@ -2,8 +2,10 @@ import gzip
 import http.client
 import io
 import json
+import shlex
 import threading
 import time
+import tomllib
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stderr, redirect_stdout
 from unittest.mock import patch
@@ -283,6 +285,15 @@ class HTTPTests(HomeTest):
             if client == "claude":
                 self.assertIn("X-Atelier-Session: review-a", text)
                 self.assertIn("CLAUDE_CODE_MAX_OUTPUT_TOKENS=" + str(PLAN.output), text)
+            elif client == "codex":
+                line = next(
+                    row for row in text.splitlines() if row.startswith("export ATELIER_CODEX_PROVIDER=")
+                )
+                override = shlex.split(line)[1].split("=", 1)[1]
+                provider = tomllib.loads(override)["model_providers"]["atelier"]
+                self.assertEqual(provider["env_http_headers"], {"X-Atelier-Session": "ATELIER_SESSION"})
+                self.assertEqual(provider["base_url"], f"http://127.0.0.1:{self.port}/v1")
+                self.assertNotIn(self.app.token, override)
 
 
 class GuardTests(HomeTest):

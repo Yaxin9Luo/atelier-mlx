@@ -27,7 +27,7 @@ def ask(prompt):
     )
     head = {
         "Content-Type": "application/json",
-        "X-Atelier-Session": "example",
+        "X-Atelier-Session": os.environ.get("ATELIER_SESSION", "example"),
         "Authorization": "Bearer " + os.environ["OPENAI_API_KEY"],
     }
     conn = http.client.HTTPConnection("127.0.0.1", url.port, timeout=120)

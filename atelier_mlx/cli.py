@@ -226,6 +226,25 @@ def claude_limits(context, cap):
     return dict(CLAUDE_CODE_AUTO_COMPACT_WINDOW="100000", CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=str(percent))
 
 
+def codex_provider(port):
+    """One TOML override referencing the token and scope by environment name.
+
+    Keep the bearer token out of shell arguments, config files and process lists.
+    """
+    if type(port) is not int or not 1024 <= port <= 65535:
+        raise ValueError("Invalid local port")
+    return (
+        'model_providers.atelier={name="Atelier",'
+        f'base_url="http://127.0.0.1:{port}/v1",env_key="ATELIER_LOCAL_TOKEN",'
+        'wire_api="responses",supports_websockets=false,request_max_retries=0,stream_max_retries=0,'
+        'env_http_headers={"X-Atelier-Session"="ATELIER_SESSION"}}'
+    )
+
+
+def compact_at(context, cap):
+    return max(1, (context - cap) * 4 // 5)
+
+
 def client(a):
     path = session_path(a.port)
     if not path.exists():
@@ -283,7 +302,10 @@ def client(a):
                 )
             elif a.client == "codex":
                 values = dict(
-                    ATELIER_LOCAL_TOKEN=token, ATELIER_MODEL=name, ATELIER_BASE_URL=url + "/v1"
+                    ATELIER_LOCAL_TOKEN=token,
+                    ATELIER_MODEL=name,
+                    ATELIER_BASE_URL=url + "/v1",
+                    ATELIER_CODEX_PROVIDER=codex_provider(a.port),
                 )
             else:
                 values = dict(OPENAI_API_KEY=token, OPENAI_BASE_URL=url + "/v1", ATELIER_MODEL=name)
@@ -291,7 +313,7 @@ def client(a):
                 ATELIER_SESSION=scope,
                 ATELIER_CONTEXT=str(context),
                 ATELIER_OUTPUT=str(cap),
-                ATELIER_COMPACT_AT=str((context - cap) * 4 // 5 or 1),
+                ATELIER_COMPACT_AT=str(compact_at(context, cap)),
             )
             for k, v in values.items():
                 print("export " + k + "=" + shlex.quote(v))

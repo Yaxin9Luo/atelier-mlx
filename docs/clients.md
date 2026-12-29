@@ -38,17 +38,22 @@ macOS 上可用下面两条命令。第一条使用临时回声服务，第二�
 ```sh
 (
   set +x
-  settings=$(./atelier env codex) || exit 1
+  settings=$(./atelier env codex --session project-a) || exit 1
   eval "$settings"
   codex exec --ephemeral --skip-git-repo-check --no-subagents \
     --web-search disabled --sandbox read-only --ignore-user-config \
     --model "$ATELIER_MODEL" -c 'model_provider="atelier"' \
-    -c "model_providers.atelier={name='Atelier',base_url='$ATELIER_BASE_URL',env_key='ATELIER_LOCAL_TOKEN',wire_api='responses',supports_websockets=false,request_max_retries=0,stream_max_retries=0}" \
+    -c "$ATELIER_CODEX_PROVIDER" \
+    -c "model_context_window=$ATELIER_CONTEXT" \
+    -c "model_auto_compact_token_limit=$ATELIER_COMPACT_AT" \
+    -c 'model_auto_compact_token_limit_scope="total"' \
     'Reply with the word apricot. Do not use tools.'
 )
 ```
 
-使用 HTTP Responses，禁用 WebSocket。客户端必须随请求提供完整历史。接口将命名空间中的函数映射为 `space__function`，在返回调用和接收历史时还原对应关系。普通工具与映射后的名称冲突时，整次请求返回 400。[Codex 配置参考](https://developers.openai.com/codex/config-reference)与[函数分组说明](https://developers.openai.com/api/docs/guides/function-calling)。
+该配置使 Codex 在本次进程使用本地 HTTP Responses。服务端的上下文上限和约 80% 可用输入阈值传入客户端，计数包括固定前缀。Codex 自行决定何时总结，仍可能被单次大型工具结果挤出窗口。`ATELIER_CODEX_PROVIDER` 只含回环地址与环境变量名。它通过 `env_http_headers` 转发项目标签。只执行 `eval` 而漏传 `-c` 参数不会启用该提供商。
+
+客户端须随请求提供当前完整历史。接口将命名空间中的函数映射为 `space__function`，在返回调用和接收历史时还原对应关系。普通工具与映射后的名称冲突时，整次请求返回 400。[Codex 配置参考](https://developers.openai.com/codex/config-reference)与[函数分组说明](https://developers.openai.com/api/docs/guides/function-calling)。
 
 ### Python 标准库
 
