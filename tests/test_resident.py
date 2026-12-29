@@ -3,6 +3,7 @@ from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from atelier_mlx.cache import Checkpoints
 from atelier_mlx.config import MIB, policy
 from atelier_mlx.resident import Branches, Prompt, parking_limit
 
@@ -29,6 +30,58 @@ def entry(tag, num=320, kib=384, marks=None):
 
 
 class BranchTests(unittest.TestCase):
+    def test_large_fork_previews_the_exact_affordable_boundary(self):
+        # An active hybrid branch can be much larger than the idle cap.
+        bank = Checkpoints("owner")
+        bank.ids = [9] * 4100
+        layer = SimpleNamespace(
+            offset=4100,
+            step=256,
+            keys=SimpleNamespace(shape=(1, 1, 4352, 1)),
+            nbytes=272 * MIB,
+        )
+        bank.state = [layer]
+        bank.prompt_end = 4100
+        bank.marks = {
+            n: [(object, [SimpleNamespace(nbytes=147 * MIB)], None, None)]
+            for n in (256, 1536, 4099, 4100)
+        }
+        current = Prompt(bank.ids, bank, 860 * MIB, tuple(bank.marks))
+        self.assertEqual(current.parkable(320 * MIB), 1536)
+        self.assertEqual(current.parkable(512 * MIB), 4099)
+        self.assertEqual(current.parkable(160 * MIB), 0)
+        backend = Backend()
+        backend.active = current
+        trial = Branches(320)
+        with (
+            patch.object(current, "fork", return_value=entry(5)) as split,
+            patch.object(trial, "park") as park,
+        ):
+            trial.switch(backend, "a", turn("a"), [9] * 1400 + [2] * 15, {})
+            split.assert_not_called()
+            park.assert_not_called()
+            # This detour shares a much shallower root, so preserving the
+            # 1,536 checkpoint can save more than 512 prefill positions.
+            trial.switch(backend, "a", turn("a"), [9] * 330 + [2] * 15, {})
+            split.assert_called_once_with(256)
+            park.assert_called_once()
+        self.assertEqual(layer.offset, 4100)
+        self.assertEqual(tuple(bank.marks), current.marks)
+
+    def test_preview_plain_text_respects_page_rounding(self):
+        layer = SimpleNamespace(
+            offset=2741,
+            step=256,
+            keys=SimpleNamespace(shape=(1, 8, 2816, 128)),
+            nbytes=396 * MIB,
+            is_trimmable=lambda: True,
+        )
+        main = Prompt([7] * 2741, [layer], layer.nbytes)
+        self.assertEqual(main.parkable(180 * MIB), 1024)
+        self.assertEqual(main.parkable(144 * MIB), 768)
+        self.assertEqual(main.parkable(0), 0)
+        self.assertEqual(layer.offset, 2741)
+
     def test_branch_clock_is_independent_of_other_traffic(self):
         pool = Branches(1)
         a, b = entry(3, kib=20), entry(4, kib=23)

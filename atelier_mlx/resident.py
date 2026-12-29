@@ -105,29 +105,24 @@ class Prompt:
         split.boundary, split.prompt_end = n, n + 1
         return Prompt(ids, split, split.bytes(), (n,))
 
-    def fit(self, limit):
-        """Reduce an exclusively owned, idle cache to a useful exact prefix.
-
-        Full attention can trim at a page. Hybrid needs a complete matching
-        mark. Keep one recurrent state, preferably the exact retry boundary.
-        Never manufacture a recurrent state from neighboring tokens.
-        """
+    def parkable(self, limit):
+        """Preview the largest useful idle cursor, without allocating or trimming."""
         if self.charge <= limit:
-            return self
+            return len(self.ids)
         bank = self.payload if isinstance(self.payload, Checkpoints) else None
         state = bank.state if bank else self.payload
         if not isinstance(state, list) or not state or limit <= ENTRY_OVERHEAD:
-            return None
+            return 0
         layers = [c for c in state if hasattr(c, "offset")]
         if not layers or any(c.keys is None for c in layers):
-            return None
+            return 0
         page = layers[0].step
         if any(c.step != page for c in layers):
-            return None
+            return 0
         slope = sum(c.nbytes // capacity(c) for c in layers)
         if bank:
             if bank.images or bank.pin:
-                return None
+                return 0
             # An exact retry needs the logits of the final token again.
             candidates = sorted(bank.marks, key=lambda n: (n == bank.prompt_end - 1, n), reverse=True)
             for n in candidates:
@@ -137,9 +132,24 @@ class Prompt:
                     ENTRY_OVERHEAD + TOKEN_OVERHEAD * n + ((n + page - 1) // page) * page * slope + fixed
                 )
                 if 32 <= n <= len(self.ids) and needed <= limit:
-                    break
-            else:
-                return None
+                    return n
+            return 0
+        n = min(len(self.ids), ((limit - ENTRY_OVERHEAD) // (slope + TOKEN_OVERHEAD) // page) * page)
+        if n < page or any(not c.is_trimmable() or c.offset < n for c in layers):
+            return 0
+        return n
+
+    def fit(self, limit):
+        """Trim only an exclusively owned idle branch at the planned cursor."""
+        if self.charge <= limit:
+            return self
+        n = self.parkable(limit)
+        if not n:
+            return None
+        bank = self.payload if isinstance(self.payload, Checkpoints) else None
+        state = bank.state if bank else self.payload
+        if bank:
+            mark = bank.marks[n]
             # This branch has left the active slot. Invalidate all later
             # positions before any of its attention buffers can be reused.
             bank.rewind(n)
@@ -151,13 +161,10 @@ class Prompt:
             bank.prompt_end = min(bank.prompt_end, n + 1)
             shrink(state, n, force=True)
             return Prompt(bank.ids, bank, bank.bytes(), (n,))
-        n = min(len(self.ids), ((limit - ENTRY_OVERHEAD) // (slope + TOKEN_OVERHEAD) // page) * page)
-        if n < page or any(not c.is_trimmable() or c.offset < n for c in layers):
-            return None
-        for layer in layers:
+        for layer in state:
             layer.trim(layer.offset - n)
         shrink(state, n, force=True)
-        return Prompt(self.ids[:n], state, sum(c.nbytes for c in layers))
+        return Prompt(self.ids[:n], state, sum(c.nbytes for c in state))
 
     def layout(self):
         bank = self.payload if isinstance(self.payload, Checkpoints) else None
@@ -250,16 +257,17 @@ class Branches:
             and (overlap < 32 or (not best and overlap * 2 < len(current.ids)))
         )
         # A summary, file lookup or small parallel task can have the same
-        # system/tools but diverge far before the active tip. Restrict copying
-        # to large rewinds where the original fits and a smaller job follows.
+        # system/tools but diverge far before the active tip. A large original
+        # may still have a much deeper *parkable* prefix than the fork itself.
+        # Check this without moving either cursor or assigning a second owner.
         side = (
             found is None
             and same
             and current
             and best >= 32
-            and current.charge <= self.budget
             and len(current.ids) - overlap >= 512
             and 2 * (len(ids) - overlap) <= len(current.ids) - overlap
+            and current.parkable(self.budget) - overlap >= 512
         )
         if found is None and same and not (fork or side):
             return
