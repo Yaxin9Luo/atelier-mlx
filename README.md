@@ -1,123 +1,120 @@
-![Atelier MLX, local Qwen on Apple silicon. On a changed synthetic prompt, median engine time fell from 2.698 s to 0.885 s with prefix reuse on Qwen3 4B, M4 Max.](docs/atelier.svg)
+![Atelier MLX runs Qwen on Apple silicon. Qwen3.8-27B decoded tool calls at 16.38 tokens/s with single steps and 24.47 with MTP width 3 on an M4 Max.](docs/atelier.svg)
 
-[中文](README.zh-CN.md) · [Setup](docs/quickstart-en.md) · [4B](benchmarks/README.md) · [27B agents](benchmarks/agent27.md) · [Clients](docs/clients.md) · [MIT](LICENSE)
+[简体中文](README.zh-CN.md) · [Setup](docs/quickstart-en.md) · [Connect a client](docs/clients.md) · [27B results](benchmarks/agent27.md) · [4B results](benchmarks/README.md) · [MIT](LICENSE)
 
-**Atelier MLX runs Qwen on your Mac for Claude Code, Codex CLI and other local clients.** Keep a project warm while you switch tasks, check whether the next tool result will fit and release model memory while you wait for tests. A local dashboard shows where the time and memory went.
+**Atelier MLX runs Qwen locally for coding agents on Apple silicon.** Use Claude Code, Codex CLI or your own client. Keep a project warm across interruptions, check whether the next tool result will fit, and release the model while your tests run. The dashboard shows what the engine actually reused and where each request spent its time.
 
-## How much time does reuse save?
+## What changes on a 36 GiB Mac?
 
-We gave Qwen3 4B a 144-row table, then changed the starting row in the last instruction. With **2,184 of 2,198 input positions reused**, the median wait for the first token fell from **1.844 s to 45 ms**. Generating the remaining tokens still took about 0.84 s.
+We tested 4-bit Qwen3.8-27B on one M4 Max. These are separate experiments with different baselines.
 
-| Input | First token | Total time | Speedup |
-| --- | ---: | ---: | ---: |
-| Repeat | 1.715 → 0.016 s | 2.560 → 0.856 s | **2.98×** |
-| New suffix | 1.844 → 0.045 s | 2.698 → 0.885 s | **3.03×** |
+| Workload | Baseline | With the change |
+| --- | ---: | ---: |
+| Decode the next tool call | 16.38 tok/s | **24.47 tok/s** with MTP 3 |
+| Return to the same prompt after a detour | 13.973 s to first token | **54 ms** with a 320 MiB idle cache |
+| Fit a four-file task in 2,304 positions | 3/4 phases with full history | **4/4** with one client handoff |
 
-Apple M4 Max, 36 GiB · Qwen3-4B-Instruct-2507, 4-bit · 96 tokens out · RAM only. Each row compares an empty prompt cache with reuse on a resident model. Times are medians of three runs per condition. Speedup is the median of the three paired ratios. **All six pairs produced identical greedy token IDs.**
+**What held up.** Multi-token prediction (MTP) improved decode throughput by 49%. All 30 warm generations across five settings matched their greedy references. Every setting picked the intended tool on just **4 of 6** trials. The fast return reused 1,836 of 1,837 positions while the model was resident. A changed prefix can miss the cache. The small-window task used our test client, one run per setting. [Inspect the runs and failures](benchmarks/agent27.md)
 
-The gain comes from avoiding repeated prefill. A new prompt with little overlap, a long answer or a different model can give very different results. [Inspect all 12 measurements](benchmarks/m4-max-qwen3-4b.csv) or [read the method](benchmarks/README.md).
+## Replay a real Claude Code session
 
-## What changes for a 27B coding agent?
-
-On a **36 GiB M4 Max** with 4-bit Qwen3.8-27B, we measured three different parts of a coding session. Each row is a separate local experiment.
-
-| Question | Control | With Atelier |
-| --- | --- | --- |
-| How fast can it generate a tool call? | Single step · 16.38 tok/s | MTP width 3 · **24.47 tok/s** (1.49×) |
-| How long until the first token after a detour? | No parked cache · 13.973 s | 320 MiB budget · **54 ms**, 1,836 of 1,837 positions reused |
-| Can it finish a four-file change in a 2,304-token window? | Full history · 3/4 phases | Client handoff before overflow · **4/4**, one cut |
-
-All 30 warm decodes matched the cold greedy tokens. DFlash 2 reached 25.03 tok/s at width 5. Every mode picked the expected action on **4 of 6** trials. The return latency requires a matching branch in RAM. The four-file result comes from one run per condition with a test client. It does not establish a general success rate. [Inspect the tasks, timings and misses](benchmarks/agent27.md) · [Serving tests](benchmarks/serving.md) · [Memory tests](benchmarks/memory.md)
-
-<details>
-<summary>Same-prompt retries and earlier prototype measurements</summary>
-
-With the full 4-bit Qwen3.8-27B resident, an exact retry of a 2,203-token prompt reused **2,202 positions**. Against the previous engine, median time to first token fell from **1.093 s to 59 ms**. Generating a 48-token answer took **2.678 → 1.726 s**. The six paired retries matched token for token. Cold prompts and a single suffix edit showed no clear first-token gain. [See the 20 calls and test conditions](benchmarks/prefix27.md).
-
-A separate **earlier prototype** tested multi-token prediction (MTP) on Qwen3.8-27B. With 7,077 input positions and greedy decoding, the median went from **20.24 to 32.05 tokens/s** with a verification width of three. At 5,029 positions, width two was slightly faster than three. [See all five conditions and the verifier fix](benchmarks/mtp27.md). These historical decode rates are separate from the 4B prefix measurements above.
-
-</details>
-
-## Try it
-
-Clone once. To explore the measurements without a model, run the replay with Python 3.11+. It uses the standard library and opens a local HTML file.
+From a clone, Python 3.11+ can open the measured sessions as a standalone HTML file. No model, server or API key is required.
 
 ```sh
 git clone https://github.com/Yaxin9Luo/atelier-mlx.git
 cd atelier-mlx
-python3 -m benchmarks.replay27 --open
+python3 -m benchmarks.replay_native --open
 ```
 
-Switch among all five measured 27B runs in this file. Select **上下文** to locate each handoff. The original 4B replay uses `python3 -m benchmarks.replay --open`. If the system Python is older, [uv](https://docs.astral.sh/uv/) can select or install a compatible interpreter with `uv run --no-project --python 3.12 -m benchmarks.replay27 --open`.
+In the Chinese dashboard, switch from **27B 常规** to **27B 提前摘要**. Select request **#005**. That summary took 75.32 seconds and hit the 1,536-token output limit.
 
-To inspect [native Claude Code](benchmarks/serving.md#when-native-compaction-loses-the-task), run `python3 -m benchmarks.replay_native --open`. Switch between the two 27B runs and click a request to see the time spent on summaries, Read and Edit calls, and whether the ticket was present. The offline report covers 132 requests across 12 runs.
+![Offline replay of the 27B early-compaction run. Requests 3 and 5 were summaries. Request 5 reached the output cap.](docs/overview.png)
 
-**Run your own model** in a native arm64 terminal on an Apple silicon Mac with uv or CPython 3.12. The installer creates `.venv`. The explicit `fetch` downloads about 2.3 GB. If you already have the [text checkpoint](https://huggingface.co/mlx-community/Qwen3-4B-Instruct-2507-4bit), replace `fetch` with `./atelier link qwen4 /path/to/model`.
+**Faster decoding can still mean a longer job.** The installed Claude Code client used only Read and Edit on a controlled four-file task. Both runs passed all four external file checks. The aligned run took **109.13 s**. Forcing earlier summaries took **213.11 s** and broke the requested reply format. The two summaries consumed 131.59 s. Edit batching also changed. Each configuration ran once. [Inspect the 14 requests](benchmarks/agent27.md#native-claude-code)
+
+The replay contains 12 runs and 132 requests, including [4B retries](benchmarks/serving.md#when-native-compaction-loses-the-task). Run `python3 -m benchmarks.replay27 --open` for 60 more requests covering handoffs and project switches. Select **上下文** to compare input, reused positions and reply space. Older system Python? Use `uv run --no-project --python 3.12 -m benchmarks.replay_native --open`.
+
+## Run on your Mac
+
+Use a native arm64 terminal with [uv](https://docs.astral.sh/uv/) or CPython 3.12. From the checkout, choose one model. The installer creates `.venv`. Only `fetch` downloads model weights.
+
+### Start small with Qwen3 4B
 
 ```sh
 ./install.sh text
 ./atelier fetch qwen4
-./atelier doctor
 ./atelier serve qwen4 --open --idle 600
 ```
 
-Wait for `Ready`, then run these from the checkout in another terminal.
+The [text preset](https://huggingface.co/mlx-community/Qwen3-4B-Instruct-2507-4bit) downloads about 2.3 GB. For an existing checkpoint, replace `fetch` with `./atelier link qwen4 /path/to/model`. After `Ready`, open a second terminal in the checkout.
 
 ```sh
 ./atelier ask 'Explain prefix caching in two sentences.'
 ./atelier status
 ```
 
-The [dashboard](http://127.0.0.1:8765/) opens on the same Mac. Ctrl+C unloads the model. With `--idle 600`, ten minutes without inference also stops it. To measure your Mac, stop the server and run `./atelier bench qwen4 --repeat 3 --open`.
+The [live dashboard](http://127.0.0.1:8765/) is local to this Mac. Ctrl+C shuts down the service. This example also stops after ten idle minutes.
 
-### Keep the endpoint available between tasks
+### Use Qwen3.8-27B with a memory reserve
 
-Stop the previous service. This profile starts a CPU token counter and loads weights on the first valid generation. It drops idle caches after two minutes and unloads the model after five. The port stays open.
+Stop the 4B service first. The vision preset downloads about 16.3 GB for the [model](https://huggingface.co/mlx-community/Qwen3.8-27B-4bit) and [MTP head](https://huggingface.co/mlx-community/Qwen3.8-27B-MTP-4bit). For existing files, replace `fetch` with `./atelier link qwen27 /path/to/model --draft /path/to/mtp`.
 
 ```sh
-./atelier serve qwen4 --start-standby --cache-idle 120 --standby-after 300 --no-record --open
+./install.sh vision
+./atelier fetch qwen27
+./atelier doctor
+./atelier plan qwen27 --context 16384 --max-output 2048 --reserve-mib 5632
 ```
 
-From a second terminal, preview the request, including a 512-token reply and a possible 3,000-token next turn. Counting needs no generation. Use `--request` on a full Messages payload for the actual tool and history cost.
+`plan` estimates a cold start without loading weights. If the estimated input limit is zero, free memory first. The following example leaves a 5.5 GiB margin for other apps. A sudden memory spike can still interrupt a request.
+
+```sh
+./atelier serve qwen27 --context 16384 --max-output 2048 --reserve-mib 5632 \
+  --start-standby --cache-idle 120 --standby-after 300 --no-record --open
+```
+
+The CPU counter starts first. Weights load on the first admitted generation. Idle prefixes expire after two minutes and weights unload after five. The endpoint stays up. Add `--hot-mib 320` to keep small idle branches when RAM permits. Use a distinct session label per project.
 
 ```sh
 ./atelier count 'Explain this diff.' --max-tokens 512 --next-tokens 3000 --session project-a
 ```
 
-**If the window is tight**, save the goal, changed paths and latest checks on the client, then hand them to a fresh turn. The server can reuse only the identical prefix. **If the Mac is short of RAM**, the wake check can refuse generation while still allowing counts. Reducing the context limit alone cannot free the model weights. [27B setup and memory planning](docs/quickstart-en.md) · [Client configuration](docs/clients.md) · [Long tasks (中文)](docs/agent-memory.md)
+This probe only counts the text shown. For the cost of real tools and history, send a complete Messages payload with `count --request`. [Connect Claude Code](docs/clients.md#claude-code) · [Connect Codex CLI](docs/clients.md#codex-cli) · [Plan a longer session](docs/quickstart-en.md)
 
-## Read a request
+## Who owns the memory?
 
-![4B replay of 12 synthetic requests on M4 Max. Request 007 reused 99.4% of its input.](docs/overview.png)
+**The client keeps the task. Atelier caches the computation.** If the model forgets a requirement after a summary, a cache hit cannot bring it back.
 
-The dashboard is in Chinese. In this **4B replay**, select **首字** for first-token latency and click **#007**. Its input reuse is 99.4%. The 49.8% at the top includes the six empty-cache controls. In service records with queue timing, the solid line includes waiting and wake-up. The dashed line measures engine time. Both end at the first model token. Visible text can come later. Select **上下文** to inspect reusable positions, reply space, cache bytes and which branches were evicted.
-
-## How it works
-
-- **Serve one model.** Messages, Chat Completions and stateless Responses share a bounded queue and one model worker. The client sends the full history and executes tools. Streaming and function calls are supported on a [documented subset of each protocol](docs/clients.md).
-- **Resume at a valid boundary.** For text, Atelier trims the attention cache to the shared token prefix and recomputes at least one position. For hybrid models it restores attention cursors and recurrent state together. A changed image limits reuse even if the placeholder tokens match.
-- **Keep or discard state.** The active prefix lives in RAM. Optional SSD snapshots can restore a matching prefix across restarts. In a separate 4B test, the next process recovered 805 of 806 positions. Changing the session scope gave zero hits.
-- **Tune against a baseline.** `./atelier tune qwen4` tests prefill chunk sizes on synthetic table and code inputs. It kept 512 on this Mac. A replacement must preserve output IDs, avoid slowing either input and reach a geometric mean speedup of at least 1.05×.
-
-[How to run and tune](docs/quickstart-en.md) · [Cache rollback and memory limits (中文)](docs/architecture.md) · [Validation notes (中文)](docs/verification.md)
-
-## What has been tested?
-
-| Path | Evidence |
+| Component | Responsibility |
 | --- | --- |
-| `qwen4` · MLX-LM | 4-bit text, streaming, function calls, cancellation, cross-process recovery and [idle release and wake-up](benchmarks/memory.md). Claude Code and Codex CLI passed local transport checks. |
-| `qwen27` · MLX-VLM · experimental | [Qwen3.8-27B](https://huggingface.co/mlx-community/Qwen3.8-27B-4bit) with an optional [MTP draft head](https://huggingface.co/mlx-community/Qwen3.8-27B-MTP-4bit). The vision tower is evaluated on the first image. For repeated edits to the last question, see [the optional edit checkpoint](docs/quickstart-en.md). |
+| Claude Code, Codex CLI or your own agent | Sends current history and tool definitions, grants permissions, runs tools, returns results and decides when to summarize. The installed clients are unmodified. |
+| [Atelier server](atelier_mlx/server.py) | Counts inputs, admits work, runs the model, validates supported tool-call formats and streams replies. Optional `--compact-tools` excerpts older tool results for inference. It can lose detail. |
+| [Local cache](atelier_mlx/cache.py) | Restores matching attention KV and recurrent GDN state at the same boundary. RAM branches and SSD recovery have separate opt-in budgets. |
+| [Optional handoff helpers](docs/quickstart-en.md#pick-up-after-a-reset) | `handoff save`, `check` and `brief` track file fingerprints and reported checks. The caller supplies the task, runs tests and passes the checked note to a new session. |
 
-Checkpoints are [pinned by revision and weight digest](atelier_mlx/catalog.py). Model files, client binaries and cloud credentials are excluded. Native Claude Code completed a [separate four-file 27B task](benchmarks/agent27.md). The scripted long-window client checks isolate context handling. Start with full tool results and native KV precision. Tool excerpts and low-bit KV can lose information or change outputs.
+After a change to any tracked file, `brief` withholds stale results. Files outside the manifest are invisible to it. Our [experimental client](scripts/check_long_agent.py) uses [WindowBudget and Handoff](atelier_mlx/handoff.py) to rotate at a complete tool boundary. Starting the server alone never enables that policy in Claude Code.
 
-## Local data
+## Measure the trade-offs
 
-The server binds to `127.0.0.1` and issues a temporary credential. Keep `./atelier env` output private. The metrics journal retains up to 240 requests per run and omits prompt text, answers, images and tool arguments. Use `--no-record` for memory-only metrics.
+- **Prefix reuse.** On Qwen3-4B-Instruct-2507, changing only the last instruction reused 2,184 of 2,198 positions. Median engine time fell from 2.698 s to 0.885 s for 96 output tokens. The median of three paired speedups was **3.03×** with the changed ending and **2.98×** on exact retries. [Method](benchmarks/README.md) · [Raw timings](benchmarks/m4-max-qwen3-4b.csv) · `python3 -m benchmarks.replay --open`
+- **Memory.** At 11,058 positions the 27B attention buffer used 704 MiB at native precision and 198 MiB at 4 bits. The last extension took longer with packed KV. Recurrent state needs a separate budget. Start with native precision and full tool results. [Cache measurements](benchmarks/agent27.md) · [Evidence retention](benchmarks/memory.md)
+- **Decoding.** A separately registered DFlash 2 draft reached 25.03 tok/s on the tool prompts. It needed about 0.8 GiB more weight storage than MTP. The experimental copy path helped file rewrites and slowed fresh code in a short probe. [Serving experiments](benchmarks/serving.md) · [Earlier prototype](benchmarks/mtp27.md) · [Engine revisions](benchmarks/prefix27.md)
 
-**SSD snapshots are off by default and unencrypted when enabled.** Treat them as sensitive. Keep the data directory private. Inference has no cloud fallback. Third-party clients control their own network access and logs. See [security and storage](SECURITY.md).
+<details>
+<summary>Why did an earlier 27B run reach 32.05 tok/s?</summary>
 
-## Contribute
+The [earlier prototype](benchmarks/mtp27.md) used a different prompt with 7,077 input positions. Its greedy decode median rose from **20.24** to **32.05 tok/s** with MTP width 3. The tool-call test above uses three shorter prompts. The prototype is a separate measurement, and its speedup cannot be multiplied by the 4B prefix result.
 
-[Contributor guide](CONTRIBUTING.md) · [Report a bug](https://github.com/Yaxin9Luo/atelier-mlx/issues) · [MIT license](LICENSE)
+</details>
 
-Atelier builds on [MLX](https://github.com/ml-explore/mlx), [MLX-LM](https://github.com/ml-explore/mlx-lm) and [MLX-VLM](https://github.com/Blaizzy/mlx-vlm). Dependencies and model weights retain their own licenses.
+With the service stopped, use `./atelier bench qwen4 --repeat 3 --open` for a paired local benchmark. `./atelier tune qwen4` tests prefill chunk sizes. For a recorded session, run `./atelier report latest --open`. Reports distinguish queue time, first model token and decoding. The first visible character may come later.
+
+## Local data and limits
+
+One model worker serves a bounded queue on `127.0.0.1`. Messages, Chat Completions and stateless Responses implement [documented subsets](docs/clients.md). The 27B path is experimental. The four-file tests do not establish reliability on long, unconstrained repository tasks.
+
+Keep `./atelier env` output private. The journal stores up to 240 metric records per run and omits prompts, replies, images and tool arguments. `--no-record` keeps metrics in RAM. **SSD snapshots are off by default and unencrypted when enabled.** Handoff manifests can also reveal file names. Inference has no cloud fallback. Third-party clients have their own network and logging settings. [Security and storage](SECURITY.md)
+
+[Contribute](CONTRIBUTING.md) · [Report a bug](https://github.com/Yaxin9Luo/atelier-mlx/issues) · [MIT license](LICENSE)
+
+Atelier builds on [MLX](https://github.com/ml-explore/mlx), [MLX-LM](https://github.com/ml-explore/mlx-lm) and [MLX-VLM](https://github.com/Blaizzy/mlx-vlm). The [presets](atelier_mlx/catalog.py) pin revisions and weight digests. Model files and client binaries are distributed separately under their own licenses.

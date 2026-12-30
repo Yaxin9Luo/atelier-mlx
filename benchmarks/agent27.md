@@ -32,7 +32,21 @@ A separate isolated test ran a real client with only Read and Edit on a four-fil
 | Native client, aligned limit | 4/4 | Yes | Yes | 0 | 0 s | 109.13 s |
 | Forced early compaction | 4/4 | Yes | No | 2 | 131.59 s | 213.11 s |
 
-The second run used 2,892 summary output tokens. One summary hit the cap. The two paths batched edits differently, so the difference in total times cannot be attributed solely to compaction. A subsequent 3,072-token stress run was stopped during unrelated system memory contention. It is excluded from completed trials. The [per-turn data](agent/client.csv) and [outcomes](agent/client-result.csv) predate the new burst guard.
+The two paths batched edits differently, so the difference in total times cannot be attributed solely to compaction. A subsequent 3,072-token stress run was stopped during system memory contention. It is excluded from completed trials. The [per-turn data](agent/client.csv) and [outcomes](agent/client-result.csv) predate the new burst guard.
+
+Open `python3 -m benchmarks.replay_native --open` and switch between the first two runs. Each one has seven model requests. The client used a 100,000-position reference to set its summary trigger. The aligned run used 8% and the stress run 3%. Both used the same 12,288-position server limit.
+
+| Per-run accounting | Aligned | Early |
+| --- | ---: | ---: |
+| Aggregate decode tokens/s | 14.04 | 27.37 |
+| Newly computed input positions | 3,691 | 10,249 |
+| Generated tokens | 1,076 | 3,960 |
+| Of which, summaries | 0 | 2,892 |
+| All other generated tokens | 1,076 | 1,068 |
+
+The higher decode rate came with a much larger workload. Requests 3 and 5 generated summaries in 56.27 s and 75.32 s respectively. The latter exhausted the reply budget. The model still returned the ticket but added text. The caller had asked for the ticket alone.
+
+To reproduce the table from [client.csv](agent/client.csv), group rows by `variant`. Sum `input - reused` for new positions and `output` for generated tokens. Filter `action == "summary"` for summary cost. Decode throughput is the sum of `output - 1` over the sum of `decode_s`. Wall time comes from the external timer in [client-result.csv](agent/client-result.csv). It includes the client. These observations do not predict the throughput of a new session.
 
 ## Which optimizations paid off?
 
@@ -60,7 +74,7 @@ At the last extension all three reused 7,357 positions. The [original 4-bit meas
 
 **Process restart.** With incremental SSD checkpoints, the 27B extension wrote 1,170 extra attention rows and a complete new recurrent state, 219.95 MiB compared with 262.64 MiB for a full write. After a fresh process load, two parts restored 1,853 of 1,981 positions. A distinct scope restored zero. All three outputs matched exactly. macOS reported a warning, so the [restart observations](agent/restart.csv) support no 27B latency claim. The 4B run restored 1,848 of 1,976 positions, writing 164.54 vs 259.88 MiB. Model startup and identity hashing are extra.
 
-**Decoding the next tool action.** A single resident target with both assistants loaded was primed on each prompt. A rotated order followed by its reverse yielded two observations per prompt and mode. All 30 warm requests matched the corresponding cold single-step token IDs. Compute throughput as the sum of output tokens after the first divided by the sum of decode seconds. This omits prefill and tool execution.
+**Decoding the next tool action.** On macOS 27.3 with CPython 3.12.8, the [comparison script](../scripts/measure_tools.py) used one resident target with both draft models loaded. It primed each prompt, used a 4,096-position window and requested up to 192 output tokens with greedy decoding. Three prompts in two orders produced six measurements per setting. All 30 warm requests matched the corresponding cold single-step token IDs. Compute throughput as the sum of output tokens after the first divided by the sum of decode seconds. This excludes prefill and tool execution.
 
 | Strategy | Single | MTP 2 | MTP 3 | DFlash 2 width 5 | DFlash 2 width 8 |
 | --- | ---: | ---: | ---: | ---: | ---: |

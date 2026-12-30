@@ -1,6 +1,6 @@
 # 本地验收与复现
 
-2026-12-29 · Apple M4 Max · 36 GiB 统一内存 · CPython 3.12.8。使用 [macOS 依赖约束](../constraints-macos-312.txt) 中的 MLX 0.33.0、MLX-LM 0.32.2、MLX-VLM 0.8.6 和 Transformers 5.27.1。以下为单台机器上的工程验收，未做跨机器性能排名。
+2026-12-29 至 12-30 · Apple M4 Max · 36 GiB 统一内存 · macOS 27.3 · CPython 3.12.8。使用 [macOS 依赖约束](../constraints-macos-312.txt) 中的 MLX 0.33.0、MLX-LM 0.32.2、MLX-VLM 0.8.6 和 Transformers 5.27.1。以下为单台机器上的工程验收，未做跨机器性能排名。
 
 ## 不加载模型复算结果
 
